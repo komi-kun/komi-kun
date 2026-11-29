@@ -65,6 +65,10 @@ internal class HttpPageLoader(
     private var chunkProcessJob: Job? = null
     private val downloadJobs = ConcurrentHashMap<Int, Job>()
 
+    /** The page being read, which downloads are planned around. */
+    @Volatile
+    private var selectedIndex = -1
+
     override var isLocal: Boolean = false
 
     /**
@@ -86,7 +90,8 @@ internal class HttpPageLoader(
                 // KUN -->
                 // Start loading the first pages in the background. The aggressive-loading option widens the
                 // window inside loadByRollingChunked.
-                it.loadByRollingChunked(minOf(chapter.requestedPage, it.lastIndex), 1, 1)
+                selectedIndex = minOf(chapter.requestedPage, it.lastIndex)
+                it.loadByRollingChunked(selectedIndex, 1, 1)
                 // KUN <--
             }
         // SY <--
@@ -96,7 +101,43 @@ internal class HttpPageLoader(
      * Loads a page through the rolling chunk schedule. Handles re-enqueueing pages if they were evicted
      * from the cache.
      */
-    override suspend fun loadPage(page: ReaderPage) = withContext(Dispatchers.IO) {
+    override suspend fun loadPage(page: ReaderPage) {
+        withContext(Dispatchers.IO) {
+            requeueIfNeeded(page)
+            // Others wait for the selected page rather than for the chain, which reaches pages before it last, and
+            // without load ahead only those near it
+            downloadJobs[selectedIndex]?.join()
+            launchLoadOnce(page)
+        }
+    }
+
+    override fun onPageSelected(page: ReaderPage) {
+        selectedIndex = page.index
+        scope.launch {
+            requeueIfNeeded(page)
+            synchronized(chunkProcessLock) {
+                // A newer selection plans instead, else this one would cancel its downloads
+                if (page.index != selectedIndex) return@launch
+                // Planning the chunks walks the whole chapter, so don't make the page being read wait on it
+                launchLoadOnce(page)
+                // Alone in the first chunk, so it has the connection to itself and shows sooner
+                // KUN -->
+                // A flat chunk size: the reader thread semaphore already bounds how many downloads run at once.
+                chapter.pages.orEmpty().loadByRollingChunked(page.index, 1, 5) { chunks ->
+                    // KUN <--
+                    val continueLoading = chunks.take(3).flatten().map { it.index }.toSet()
+                    // Not removed: a cancelled download keeps its page's status until it ends, so a new one queues
+                    // behind it
+                    downloadJobs.filterKeys { it !in continueLoading }.values.forEach { it.cancel() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Puts [page] back in the queue if it failed or its image was evicted from the cache.
+     */
+    private suspend fun requeueIfNeeded(page: ReaderPage) {
         val imageUrl = page.imageUrl
 
         // Check if the image has been deleted
@@ -107,18 +148,6 @@ internal class HttpPageLoader(
         // Automatically retry failed pages when subscribed to this page
         if (page.status is Page.State.Error) {
             page.status = Page.State.Queue
-        }
-
-        // Start the page being read before anything else. Planning the chunks walks the whole chapter and takes
-        // chunkProcessLock, and the chain only reaches this page once it has, so don't make it wait on either.
-        launchLoadOnce(page)
-
-        val pages = page.chapter.pages.orEmpty()
-        if (page.index !in pages.indices) return@withContext
-        pages.loadByRollingChunked(page.index, 3, 5) { chunks ->
-            val continueLoading = chunks.take(2).flatten().map { it.index }.toSet()
-            // Not removed: a cancelled download keeps its page's status until it ends, so a new one queues behind it
-            downloadJobs.filterKeys { it !in continueLoading }.values.forEach { it.cancel() }
         }
     }
 
@@ -236,8 +265,9 @@ internal class HttpPageLoader(
         // KUN <--
         val chunks = buildList {
             items.getOrNull(index)?.let(::add)
-            items.getOrNull(index - 1)?.let(::add)
+            // Next before previous, as reading goes forward
             items.getOrNull(index + 1)?.let(::add)
+            items.getOrNull(index - 1)?.let(::add)
             // `items.lastIndex`, not the list being built, whose lastIndex is at most 2 here
             if (index < items.lastIndex - 1) {
                 items.subList(index + 2, items.size).let(::addAll)
@@ -250,7 +280,7 @@ internal class HttpPageLoader(
             .rollingChunked(chunkStartSize, chunkEndSize)
             .also(onNewChunks)
 
-        // Every visible page holder calls loadPage, so this runs concurrently
+        // getPages and selections plan from different threads
         synchronized(chunkProcessLock) {
             chunkProcessJob?.cancel()
             chunkProcessJob = scope.launch {
