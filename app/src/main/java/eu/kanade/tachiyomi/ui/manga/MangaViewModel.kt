@@ -75,6 +75,7 @@ import eu.kanade.tachiyomi.ui.manga.RelatedManga.Companion.isLoading
 import eu.kanade.tachiyomi.ui.manga.RelatedManga.Companion.removeDuplicates
 import eu.kanade.tachiyomi.ui.manga.RelatedManga.Companion.sorted
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.selection.selectionBounds
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
 import eu.kanade.tachiyomi.util.removeCovers
 import eu.kanade.tachiyomi.util.system.getBitmapOrNull
@@ -1799,6 +1800,14 @@ class MangaViewModel(
         if ((item.id in selectedIds) == selected) return
 
         val firstSelection = chapters.none { it.id in selectedIds }
+        // KMK -->
+        // The list can change between two selections (reload, filter, sort), so read the first and last
+        // selected index from it rather than trusting the ones stored at the last selection.
+        // KUN: the two lookups live in `selectionBounds`, which is unit-tested.
+        val bounds = chapters.selectionBounds({ it.id }, selectedIds)
+        selectedPositions[0] = bounds.first
+        selectedPositions[1] = bounds.last
+        // KMK <--
         selectedIds.addOrRemove(item.id, selected)
 
         if (selected && fromLongPress) {
