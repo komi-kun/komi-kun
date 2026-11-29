@@ -86,7 +86,7 @@ internal class HttpPageLoader(
                 // KUN -->
                 // Start loading the first pages in the background. The aggressive-loading option widens the
                 // window inside loadByRollingChunked.
-                it.loadByRollingChunked(0, 1, 1)
+                it.loadByRollingChunked(minOf(chapter.requestedPage, it.lastIndex), 1, 1)
                 // KUN <--
             }
         // SY <--
