@@ -308,6 +308,13 @@ class ReaderOcrBlockLoaderTest {
     // ---------------------------------------------------------------- embedded `.mokuro`
 
     /**
+     * The chapter artifact's size and modification time, answerable **per call** so a test can
+     * simulate the same chapter being re-downloaded (the reader's `.mokuro` memo is keyed on them).
+     */
+    private var chapterSize = 100L
+    private var chapterModified = 1L
+
+    /**
      * A CBZ-shaped chapter (`Chapter 1.cbz`): not a directory, so a `.mokuro` is only reachable
      * through the archive. [siblings] maps the names listed next to it to their text.
      */
@@ -328,8 +335,8 @@ class ReaderOcrBlockLoaderTest {
         every { chapter.name } returns "Chapter 1.cbz"
         every { chapter.isDirectory } returns false
         every { chapter.parentFile } returns parent
-        every { chapter.length() } returns 100L
-        every { chapter.lastModified() } returns 1L
+        every { chapter.length() } answers { chapterSize }
+        every { chapter.lastModified() } answers { chapterModified }
         // `Uri` is an android.jar stub: a relaxed mock is the memo key's stable stand-in.
         every { chapter.uri } returns mockk(relaxed = true)
         return chapter
@@ -457,9 +464,12 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * The archive is opened **once per chapter artifact**, not once per page: the lookup is
-     * memoised, and `invalidate()` (the queue observer, a finished re-download) drops the memo so a
-     * newly baked `.mokuro` is read.
+     * The archive is opened **once per chapter artifact**, not once per page — and `invalidate()`
+     * (the queue observer, a finished re-download) drops the memo so a newly baked `.mokuro` is read.
+     *
+     * The two pages are driven **sequentially**: the memo is a plain get→put, so two concurrent loads
+     * of one chapter may legally both miss it. What this pins is the steady state, which is what the
+     * per-frame reader drive produces.
      */
     @Test
     fun `the archive is consulted once per chapter and again after invalidate`(): Unit = runBlocking {
@@ -479,9 +489,13 @@ class ReaderOcrBlockLoaderTest {
         )
 
         val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+        verify(exactly = 1) { archiveAccess.entryNames(chapter) }
+
         val second = downloadedPage(index = 1)
-        loader.ensureLoaded(listOf(first, second))
-        awaitSettled { loader.blocksFor(first).isNotEmpty() && loader.blocksFor(second).isNotEmpty() }
+        loader.ensureLoaded(listOf(second))
+        awaitSettled { loader.blocksFor(second).isNotEmpty() }
 
         loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
         verify(exactly = 1) { archiveAccess.entryNames(chapter) }
@@ -490,6 +504,44 @@ class ReaderOcrBlockLoaderTest {
         loader.ensureLoaded(listOf(first))
         awaitSettled { loader.blocksFor(first).isNotEmpty() }
 
+        verify(exactly = 2) { archiveAccess.entryNames(chapter) }
+    }
+
+    /**
+     * The memo is keyed by the artifact's **size and modification time**, not just its uri: a
+     * re-download that bakes a `.mokuro` into the same path must be read again, without waiting for
+     * `invalidate()`. A uri-only key answers the stale (negative) result here.
+     */
+    @Test
+    fun `a re-downloaded chapter is looked up again without invalidate`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns mokuroVolume(2)
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+        verify(exactly = 1) { archiveAccess.entryNames(chapter) }
+
+        // The same chapter is downloaded again (a bigger file with a new mtime).
+        chapterSize = 250L
+        chapterModified = 2L
+        val second = downloadedPage(index = 1)
+        loader.ensureLoaded(listOf(second))
+        awaitSettled { loader.blocksFor(second).isNotEmpty() }
+
+        loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
         verify(exactly = 2) { archiveAccess.entryNames(chapter) }
     }
     // KUN <--

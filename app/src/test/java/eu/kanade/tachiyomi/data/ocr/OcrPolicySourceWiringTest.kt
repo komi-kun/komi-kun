@@ -79,6 +79,8 @@ class OcrPolicySourceWiringTest {
      * `OcrManagerDownloadedPageTest` (one page); this pins only that `downloadChapter` still **calls**
      * them in the one safe order:
      *
+     *  * a session is **opened** for the chapter before the pages are fanned out (a `null` here
+     *    silently disables the whole feature);
      *  * each page is handed over after it was written, and from the page's own coroutine — whose
      *    slot is released on completion, so the recognition never holds a download slot;
      *  * the bake runs **after** the `isDownloadSuccessful` guard returned (a `.mokuro` counted as a
@@ -99,10 +101,23 @@ class OcrPolicySourceWiringTest {
             check(it >= 0) { "missing from downloadChapter: $needle" }
         }
 
-        // Per page, after the image itself was written.
-        val downloaded = indexOf("getOrDownloadImage(")
-        val submit = indexOf("inlineOcr?.submit(")
-        check(submit > downloaded) { "the page is submitted to inline OCR before it is downloaded" }
+        // A session is opened before the page loop (whose result the per-page submits use).
+        val started = indexOf("inlineChapterOcr.start(")
+        check(started < indexOf("pageList.forEach")) {
+            "the inline OCR session is not opened before the pages are fanned out"
+        }
+
+        // Per page, after the image itself was written — and **inside the page's own coroutine**:
+        // moved after the fan-out (say, a second pass over the temp directory) it would no longer
+        // overlap the remaining downloads, and this guard is the only thing that says so.
+        val pageCoroutine = functionBody(chapterDownload, "launch(Dispatchers.IO) {")
+        val pageBody = pageCoroutine.indexOf("getOrDownloadImage(").also {
+            check(it >= 0) { "the page coroutine no longer downloads the page" }
+        }
+        val submitted = pageCoroutine.indexOf("inlineOcr?.submit(")
+        check(submitted > pageBody) {
+            "the finished page is not submitted to inline OCR from its own download coroutine"
+        }
 
         // After the download validated, and contained.
         val successCheck = indexOf("isDownloadSuccessful(download, tmpDir)")

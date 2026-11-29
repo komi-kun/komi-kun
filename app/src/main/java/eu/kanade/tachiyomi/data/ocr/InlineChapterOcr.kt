@@ -216,7 +216,9 @@ class InlineOcrSession internal constructor(
             return false
         }
 
-        val ordered = if (pageCount <= 0 || failedPages.isNotEmpty() || pages.size != pageCount) {
+        // A page lands in exactly one of the two collections, so `pages.size` alone decides: a
+        // failed page is a page that was not stored. `failedPages` is kept for the log line below.
+        val ordered = if (pageCount <= 0 || pages.size != pageCount) {
             emptyList()
         } else {
             (0 until pageCount).mapNotNull { pages[it] }

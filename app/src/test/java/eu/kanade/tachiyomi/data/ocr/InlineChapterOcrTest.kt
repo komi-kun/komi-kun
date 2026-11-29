@@ -199,18 +199,43 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a cancelled session writes nothing`(): Unit = runBlocking {
-        val neverRecognised = CompletableDeferred<MokuroPage?>()
+        // The recognition is parked until the test releases it, so the session is cancelled **while a
+        // page is in flight** and the result arrives afterwards. Without the cancel the page would be
+        // stored and baked (see the complete-run test), so this discriminates.
+        val recognitionStarted = CompletableDeferred<Unit>()
+        val pageResult = CompletableDeferred<MokuroPage?>()
         coEvery {
             ocrManager.recognizeDownloadedPage(any(), any(), any(), any(), any(), any())
-        } coAnswers { neverRecognised.await() }
+        } coAnswers {
+            recognitionStarted.complete(Unit)
+            pageResult.await()
+        }
         val fake = FakeDir(listOf("0001.jpg"))
         val session = session()
 
         session.submit(page(0), fake.file("0001.jpg"))
+        recognitionStarted.await()
         session.cancel()
-        session.bake(fake.dir, "Chapter 1", pageCount = 1) shouldBe false
+        pageResult.complete(
+            MokuroPage("0001.jpg", 1000, 2000, listOf(MokuroBlock(listOf(1f, 2f, 3f, 4f), false, listOf("late")))),
+        )
 
+        session.bake(fake.dir, "Chapter 1", pageCount = 1) shouldBe false
         verify(exactly = 0) { fake.dir.createFile(any()) }
+    }
+
+    @Test
+    fun `a bake that cannot write its file fails without throwing`(): Unit = runBlocking {
+        // A provider that refuses the new file (or throws while opening its stream) must not escape
+        // into `downloadChapter`: the download stays successful, it just has no baked sidecar.
+        recogniseWith(recognisable = setOf(0))
+        val fake = FakeDir(listOf("0001.jpg"))
+        every { fake.dir.createFile(any()) } returns null
+        val session = session()
+
+        session.submit(page(0), fake.file("0001.jpg"))
+
+        session.bake(fake.dir, "Chapter 1", pageCount = 1) shouldBe false
     }
 
     @Test
@@ -296,6 +321,9 @@ class InlineChapterOcrTest {
         val probe = start(enabled = true)
 
         probe.session.shouldNotBeNull()
+        // The cache key is built from (sourceId, mangaId, chapterId) in that order: a swap would
+        // file the chapter's pages under another manga's key, where the reader never looks.
+        verify { ocrManager.cacheKey(1L, 2L, 3L) }
         probe.session?.cancel()
     }
 

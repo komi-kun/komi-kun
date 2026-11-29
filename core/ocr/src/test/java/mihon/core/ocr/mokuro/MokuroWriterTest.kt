@@ -154,17 +154,18 @@ class MokuroWriterTest {
     }
 
     /**
-     * `lines` and `lines_coords` are index-aligned in `OcrTextBlock`, and the writer must not break
-     * that: a line whose text is blank is **kept** when its geometry is usable (it is real, just not
-     * recognised), and a line with no usable geometry keeps its text. Only a line with neither goes.
+     * A blank line is dropped **with its polygon**, so the file's `lines` and `lines_coords` stay the
+     * same length — the reader's converter filters blank `lines` and maps `linesCoords`
+     * unconditionally, so a polygon without its text line made it read back more geometries than
+     * lines and its geometry-derived line order bailed out.
      */
     @Test
-    fun `a line is dropped only when both its text and its geometry are unusable`() {
+    fun `a blank line is dropped together with its polygon`() {
         val mixed = block.copy(
             lines = listOf("あ", "   ", "", "い"),
             lineGeometries = listOf(
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
-                // Blank text, but a real box: kept, so the text list keeps its position.
+                // Blank text with a real box: dropped, and so is this polygon.
                 OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.3f, ymax = 0.3f),
                 // Neither: dropped.
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.1f, ymax = 0.2f),
@@ -174,16 +175,69 @@ class MokuroWriterTest {
 
         val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(mixed)).blocks.single()
 
-        written.lines shouldBe listOf("あ", "   ", "い")
+        written.lines shouldBe listOf("あ", "い")
         // One polygon per kept line, in the same order.
         written.linesCoords shouldHaveSize written.lines.size
-        written.linesCoords[1] shouldBe listOf(
-            listOf(210f, 400f),
-            listOf(300f, 400f),
-            listOf(300f, 600f),
-            listOf(210f, 600f),
+        written.linesCoords[0] shouldBe listOf(
+            listOf(100f, 400f),
+            listOf(200f, 400f),
+            listOf(200f, 600f),
+            listOf(100f, 600f),
         )
-        written.linesCoords[2][1] shouldBe listOf(300f, 620f)
+        written.linesCoords[1][1] shouldBe listOf(300f, 620f)
+    }
+
+    /**
+     * The assertion that would have caught the blank-line defect: the file must **round-trip** —
+     * `parseMokuro` then `convertMokuroBlocks` — with `lines` and the per-line geometry of the same
+     * length (or no geometry at all), never more polygons than lines.
+     */
+    @Test
+    fun `a mixed block round-trips through the parser with aligned lines and geometry`() {
+        val mixed = block.copy(
+            vertical = false,
+            lines = listOf("あ", "   ", "い"),
+            lineGeometries = listOf(
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
+                OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.3f, ymax = 0.3f),
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.31f, xmax = 0.3f, ymax = 0.4f),
+            ),
+        )
+        val json = MokuroWriter.encode(
+            volume(listOf(MokuroWriter.page("0001.jpg", 1000, 2000, listOf(mixed)))),
+        )
+
+        val readBack = convertMokuroBlocks(parseMokuro(json).shouldNotBeNull().pages.single()).single()
+
+        readBack.lines shouldBe listOf("あ", "い")
+        val geometries = readBack.lineGeometries.orEmpty()
+        // Either no per-line geometry at all, or exactly one box per line — never more boxes than
+        // lines (which is what a kept-together blank line produced).
+        geometries shouldHaveSize readBack.lines.size
+        // ...and the geometry-derived reading order still works over it.
+        readBack.orderedLineIndices() shouldBe listOf(0, 1)
+    }
+
+    /**
+     * The all-or-nothing half of the rule: one kept line without usable geometry drops
+     * `lines_coords` for the whole block (a shorter polygon array would misalign it), while the text
+     * of every line survives.
+     */
+    @Test
+    fun `a non-blank line without usable geometry keeps its text and drops the coords`() {
+        val partlyDegenerate = block.copy(
+            lines = listOf("あ", "い"),
+            lineGeometries = listOf(
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
+                // Zero-width: unusable.
+                OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.21f, ymax = 0.3f),
+            ),
+        )
+
+        val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(partlyDegenerate)).blocks.single()
+
+        written.lines shouldBe listOf("あ", "い")
+        written.linesCoords.shouldBeEmpty()
     }
 
     @Test

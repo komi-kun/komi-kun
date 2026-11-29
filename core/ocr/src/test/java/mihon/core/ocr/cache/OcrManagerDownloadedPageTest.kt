@@ -17,7 +17,10 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldEndWith
+import io.kotest.matchers.string.shouldNotContain
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
@@ -44,18 +47,36 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class OcrManagerDownloadedPageTest {
 
-    /** An engine whose availability the test decides, and which counts its inferences. */
-    private class FakeEngine(var available: Boolean = true) : OcrEngine {
+    /**
+     * An engine whose availability the test decides, and which counts its inferences.
+     *
+     * [identity] can be made to move **during** a recognition (`changeIdentityOnRecognize`), exactly
+     * like a model download landing mid-inference: the cache variant must then still be the one the
+     * engine had when the page was read, not the one it has afterwards.
+     */
+    private class FakeEngine(
+        var available: Boolean = true,
+        private val changeIdentityOnRecognize: Boolean = false,
+    ) : OcrEngine {
         val recognitions = AtomicInteger(0)
+
+        /** The installed-weights identity, as `modelBytesIdentity()` reports it. */
+        var identity: String = IDENTITY_A
 
         override suspend fun recognize(bytes: ByteArray, language: OcrLanguage): List<EngineLine> {
             recognitions.incrementAndGet()
+            if (changeIdentityOnRecognize) identity = IDENTITY_B
             return listOf(line)
         }
 
         override fun isAvailable(): Boolean = available
 
-        override fun modelBytesIdentity(): String? = "release-a|det:100:200"
+        override fun modelBytesIdentity(): String? = identity
+
+        companion object {
+            const val IDENTITY_A = "release-a|det:100:200"
+            const val IDENTITY_B = "release-b|det:300:400"
+        }
     }
 
     private val cacheManager = mockk<OcrCacheManager>(relaxed = true)
@@ -121,7 +142,8 @@ class OcrManagerDownloadedPageTest {
         )
 
         engine.recognitions.get() shouldBe 0
-        savedVariants shouldHaveSize 0
+        // The page was already cached: nothing is written a second time.
+        coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
         val baked = page.shouldNotBeNull()
         baked.imgPath shouldBe "0005.jpg"
         // The page is emitted in `.mokuro` pixel space, against the decoded page size.
@@ -171,7 +193,7 @@ class OcrManagerDownloadedPageTest {
         ).shouldBeNull()
 
         engine.recognitions.get() shouldBe 0
-        savedVariants shouldHaveSize 0
+        coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -190,7 +212,30 @@ class OcrManagerDownloadedPageTest {
         ).shouldBeNull()
 
         engine.recognitions.get() shouldBe 0
-        savedVariants shouldHaveSize 0
+        // An empty answer from an engine that cannot run must never be persisted as "no text here".
+        coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the variant is pinned before the inference, not read after it`(): Unit = runBlocking {
+        // The model download lands *during* the recognition: `modelBytesIdentity()` changes between
+        // the read that keys the page and the write that stores it. A variant computed afterwards
+        // would file a page the old weights produced under the new identity — permanently.
+        val engine = FakeEngine(changeIdentityOnRecognize = true)
+        coEvery { cacheManager.load(any(), any(), any()) } returns null
+        coEvery { cacheManager.save(any(), any(), any(), any(), capture(savedVariants)) } returns Unit
+
+        manager(engine).recognizeDownloadedPage(
+            key = key,
+            pageIndex = 0,
+            imgPath = "0001.jpg",
+            bytes = ByteArray(16),
+            language = OcrLanguage.JAPANESE,
+            source = ReaderOcrSource.AUTOMATIC,
+        ).shouldNotBeNull()
+
+        savedVariants.single() shouldEndWith FakeEngine.IDENTITY_A
+        savedVariants.single().shouldNotContain(FakeEngine.IDENTITY_B)
     }
 
     private companion object {

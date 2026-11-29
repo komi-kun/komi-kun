@@ -37,30 +37,6 @@ object MokuroChapterLoader {
         return Mokuro.convertMokuroBlocks(page).takeIf { it.isNotEmpty() }
     }
 
-    /**
-     * Picks the `.mokuro` name to use from the [presentNames] available around a chapter location.
-     *
-     * Priority (fix B1 discovery): the exact chapter name (`<name>.mokuro`), then the stem for an
-     * archive (`<stem>.mokuro`, e.g. `Chapter 1.cbz` → `Chapter 1.mokuro`), then any `.mokuro`
-     * (sorted, so a directory holding a single sidecar resolves deterministically).
-     */
-    fun selectSidecar(
-        chapterName: String,
-        presentNames: Collection<String>,
-    ): String? {
-        val exact = "$chapterName$MOKURO_EXTENSION"
-        presentNames.firstOrNull { it.equals(exact, ignoreCase = true) }?.let { return it }
-
-        val stem = chapterName.substringBeforeLast('.', missingDelimiterValue = chapterName)
-        if (stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true)) {
-            val byStem = "$stem$MOKURO_EXTENSION"
-            presentNames.firstOrNull { it.equals(byStem, ignoreCase = true) }?.let { return it }
-        }
-
-        return presentNames
-            .filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
-            .minOrNull()
-    }
     // KUN -->
 
     /**
@@ -77,10 +53,13 @@ object MokuroChapterLoader {
      * the chapter, which matches by stem for a CBZ (`Chapter 1.cbz` → `Chapter 1.mokuro`) or exactly
      * for a directory, so the embedded copy wins over a stale sibling the user dropped next to it.
      *
-     * The order is **exact name → archive stem → any `.mokuro`**, and each arm is resolved inside the
-     * artifact first and beside it second. That is deliberate: [selectSidecar]'s last arm is "any
-     * `.mokuro`, sorted", so asking it for the inside set first let an unrelated `foo.mokuro` inside
-     * the chapter outrank a correctly named sibling `Chapter 1.mokuro`.
+     * The priority is **exact chapter name → archive stem → any `.mokuro`** (the last arm sorted, so a
+     * directory holding a single sidecar resolves deterministically), and each arm is resolved inside
+     * the artifact first and beside it second. Resolving arm by arm is what keeps an unrelated
+     * `foo.mokuro` inside the chapter from outranking a correctly named `Chapter 1.mokuro` sibling.
+     *
+     * This is the **only** sidecar selector: it used to sit beside a single-set `selectSidecar` that
+     * re-implemented the same three arms, and the two disagreed about that priority.
      */
     fun selectSidecarLocation(
         chapterName: String,

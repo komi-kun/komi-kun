@@ -87,23 +87,24 @@ object MokuroWriter {
         UUID.nameUUIDFromBytes("komi-kun:mokuro:$identity".encodeToByteArray()).toString()
 }
 
+/**
+ * One block in `.mokuro` shape, or null when the reader would discard it.
+ *
+ * `lines` and `lines_coords` must end up **index-aligned**: `MokuroConverter.convertMokuroBlocks`
+ * filters `lines` for blanks and maps `linesCoords` unconditionally, so a polygon without its text
+ * line made it emit more geometries than lines and the reader's geometry-derived line order bailed
+ * out. A line is therefore dropped when its **text** is blank, together with its polygon, and
+ * `lines_coords` is emitted only when **every** kept line has usable geometry (all-or-nothing) — a
+ * polygon array shorter than `lines` would misalign them, which is worse than none at all.
+ */
 private fun OcrTextBlock.toMokuroBlock(width: Float, height: Float): MokuroBlock? {
     if (xmax <= xmin || ymax <= ymin) return null
 
-    // `OcrTextBlock` documents `lines` and `lineGeometries` as index-aligned, so the writer keeps
-    // them that way: a line is dropped only when **both** its text and its geometry carry nothing.
-    // Filtering on blankness alone (with the polygons filtered independently) emitted two lists of
-    // different lengths for a block whose line texts and geometries disagree.
     val geometries = lineGeometries.orEmpty()
-    val aligned = geometries.size == lines.size
-    val kept = lines.indices.filter { i ->
-        lines[i].isNotBlank() || geometries.getOrNull(i)?.isUsable() == true
-    }
+    val kept = lines.indices.filter { lines[it].isNotBlank() }
     if (kept.isEmpty()) return null
 
-    // Per-line polygons are emitted only when every kept line has one — a `lines_coords` array that
-    // is shorter than `lines` would misalign them, which is worse than no per-line geometry at all.
-    val polygons = if (aligned) {
+    val polygons = if (geometries.size == lines.size) {
         kept.mapNotNull { i -> geometries[i].takeIf { it.isUsable() }?.toPolygon(width, height) }
     } else {
         emptyList()

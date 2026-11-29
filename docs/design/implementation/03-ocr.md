@@ -336,13 +336,16 @@ OCRed-away parts (ignore Lens-only cases).
   **exact name → archive stem → any `.mokuro`**, and each arm is resolved **inside the artifact
   first** — a CBZ entry read through `ArchiveReader` (encryption is handled by
   `ArchiveInputStream`), or a file in a directory chapter — **then** the sibling file in the manga
-  directory. Resolving arm by arm (rather than "inside, then sibling") matters: `selectSidecar`'s
-  last arm is "any `.mokuro`, sorted", so an unrelated `foo.mokuro` inside the chapter must not
-  outrank a correctly named `Chapter 1.mokuro` beside it. The bake's `<chapterDirName>.mokuro`
-  matches the stem arm for a CBZ and the exact arm for a directory. The lookup is done once per
-  chapter artifact — keyed by uri + size + mtime — and remembered for the reader session (including
-  the negative answer), because finding an embedded entry opens the archive. A sibling `.mokuro` is **never** written by the app: a
-  manga-directory entry that no chapter resolves is deletable to `OrphanedDownloadScanner`.
+  directory. Resolving arm by arm (rather than "inside, then sibling") matters: the last arm is "any
+  `.mokuro`, sorted", so an unrelated `foo.mokuro` inside the chapter must not outrank a correctly
+  named `Chapter 1.mokuro` beside it. `selectSidecarLocation` is the **only** sidecar selector — the
+  single-set `selectSidecar` beside it re-implemented the same arms and disagreed about that
+  priority, and was deleted with its cases folded into the location tests. The bake's
+  `<chapterDirName>.mokuro` matches the stem arm for a CBZ and the exact arm for a directory. The
+  lookup is done once per chapter artifact — keyed by uri + size + mtime — and remembered for the
+  reader session (including the negative answer), because finding an embedded entry opens the
+  archive. A sibling `.mokuro` is **never** written by the app: a manga-directory entry that no
+  chapter resolves is deletable to `OrphanedDownloadScanner`.
 
 - **Sidecar download:** `MokuroSidecarCopier` (`:18-105`) runs after download
   (`Downloader.kt:465`) and `MokuroOcrInterceptor` (`core/common/.../MokuroOcrInterceptor.kt:19-73`)

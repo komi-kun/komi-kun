@@ -78,37 +78,64 @@ class MokuroChapterLoaderTest {
     }
 
     @Test
-    fun `prefers the exact chapter sidecar name`() {
-        val present = listOf("other.mokuro", "Chapter 1.mokuro", "Chapter 1.cbz.mokuro")
+    fun `prefers the exact chapter sidecar name over the archive stem`() {
+        // `Chapter 1.cbz.mokuro` is the exact name of the artifact; `Chapter 1.mokuro` is only its
+        // stem. As a sibling, the exact name must win (the sidecar selector is the only one, so this
+        // is where the old `selectSidecar` cases live now).
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = emptyList(),
+            siblingNames = listOf("other.mokuro", "Chapter 1.mokuro", "Chapter 1.cbz.mokuro"),
+        )
 
-        MokuroChapterLoader.selectSidecar("Chapter 1.cbz", present) shouldBe "Chapter 1.cbz.mokuro"
+        location?.name shouldBe "Chapter 1.cbz.mokuro"
+        location?.insideChapter shouldBe false
     }
 
     @Test
     fun `falls back to the archive stem`() {
-        val present = listOf("other.mokuro", "Chapter 1.mokuro")
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = emptyList(),
+            siblingNames = listOf("other.mokuro", "Chapter 1.mokuro"),
+        )
 
-        MokuroChapterLoader.selectSidecar("Chapter 1.cbz", present) shouldBe "Chapter 1.mokuro"
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe false
     }
 
     @Test
     fun `falls back to any sidecar deterministically`() {
-        val present = listOf("zzz.mokuro", "aaa.mokuro", "cover.jpg")
+        // Nothing named after the chapter: the wildcard arm picks the sorted first.
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1",
+            insideNames = emptyList(),
+            siblingNames = listOf("zzz.mokuro", "aaa.mokuro", "cover.jpg"),
+        )
 
-        MokuroChapterLoader.selectSidecar("Chapter 1", present) shouldBe "aaa.mokuro"
+        location?.name shouldBe "aaa.mokuro"
     }
 
     @Test
     fun `matches sidecar names case-insensitively`() {
-        val present = listOf("CHAPTER 1.CBZ.MOKURO")
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "chapter 1.cbz",
+            insideNames = listOf("CHAPTER 1.CBZ.MOKURO"),
+            siblingNames = emptyList(),
+        )
 
-        MokuroChapterLoader.selectSidecar("chapter 1.cbz", present) shouldBe "CHAPTER 1.CBZ.MOKURO"
+        location?.name shouldBe "CHAPTER 1.CBZ.MOKURO"
+        location?.insideChapter shouldBe true
     }
 
     @Test
-    fun `returns null when no sidecar is present`() {
-        MokuroChapterLoader.selectSidecar("Chapter 1", emptyList()).shouldBeNull()
-        MokuroChapterLoader.selectSidecar("Chapter 1", listOf("cover.jpg")).shouldBeNull()
+    fun `returns null when no sidecar is present on either side`() {
+        MokuroChapterLoader.selectSidecarLocation("Chapter 1", emptyList(), emptyList()).shouldBeNull()
+        MokuroChapterLoader.selectSidecarLocation(
+            "Chapter 1",
+            listOf("001.jpg"),
+            listOf("cover.jpg"),
+        ).shouldBeNull()
     }
 
     @Test
