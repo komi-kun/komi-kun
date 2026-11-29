@@ -33,6 +33,7 @@ import tachiyomi.domain.history.repository.PendingHistoryDeletion
 import tachiyomi.i18n.MR
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -56,7 +57,14 @@ class SyncYomiSyncService(
         private val client by lazy { OkHttpClient() }
 
         // SY -->
-        val TIMEOUT = 30.seconds
+        // KUN -->
+        // A dead server should be given up on quickly; a legitimate request should not.
+        val CONNECT_TIMEOUT = 30.seconds
+        // The SyncYomi server bounds one sync request at ten minutes. The client must not give up
+        // before the server does: a slow merge aborted at 30 s leaves the delta unacknowledged and
+        // the whole of it is re-sent on the next attempt.
+        val SYNC_TIMEOUT = 10.minutes
+        // KUN <--
         val FULL_SYNC_INTERVAL = 24.hours
         // SY <--
     }
@@ -306,9 +314,11 @@ class SyncYomiSyncService(
 
     // SY -->
     private fun syncClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(TIMEOUT)
-        .readTimeout(TIMEOUT)
-        .writeTimeout(TIMEOUT)
+        // KUN -->
+        .connectTimeout(CONNECT_TIMEOUT)
+        .readTimeout(SYNC_TIMEOUT)
+        .writeTimeout(SYNC_TIMEOUT)
+        // KUN <--
         .build()
     // SY <--
 
