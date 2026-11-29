@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package eu.kanade.tachiyomi.ui.reader.ocr
 
+import android.content.Context
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.reader.ocr.impl.ArchiveChapterAccess
+import eu.kanade.tachiyomi.ui.reader.ocr.impl.ChapterArchiveAccess
 import eu.kanade.tachiyomi.ui.reader.ocr.impl.ReaderOcrBlockLoader
 import kotlinx.coroutines.CoroutineScope
 import mihon.core.metro.AppCoroutineScope
@@ -40,6 +43,10 @@ object OcrHostBindings {
         // KUN --> the combined dictionary/OCR opt-in gates the loader's work entry points.
         dictionaryOcrPreferences: DictionaryOcrPreferences,
         // KUN <--
+        // KUN --> entry access so a `.mokuro` baked inside the chapter artifact is discovered.
+        context: Context,
+        archiveAccess: ChapterArchiveAccess,
+        // KUN <--
         @AppCoroutineScope scope: CoroutineScope,
     ): ReaderOcrBlockLoader = ReaderOcrBlockLoader(
         ocrManager = ocrManager,
@@ -51,6 +58,17 @@ object OcrHostBindings {
         scope = scope,
         // KUN -->
         dictionaryOcrPreferences = dictionaryOcrPreferences,
+        archiveAccess = archiveAccess,
         // KUN <--
     )
+
+    // KUN -->
+    /**
+     * Reads `.mokuro` entries out of a downloaded chapter. `@Provides` rather than `@Inject` so the
+     * loader (and its tests) depend on the interface while the app gets the archive-backed reader.
+     */
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideChapterArchiveAccess(context: Context): ChapterArchiveAccess = ArchiveChapterAccess(context)
+    // KUN <--
 }

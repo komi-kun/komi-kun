@@ -61,4 +61,31 @@ object MokuroChapterLoader {
             .filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
             .minOrNull()
     }
+    // KUN -->
+
+    /**
+     * Where a chapter's `.mokuro` lives: its name and whether it is *inside* the chapter artifact (a
+     * CBZ entry, or a file in the chapter directory) rather than beside it.
+     */
+    data class SidecarLocation(val name: String, val insideChapter: Boolean)
+
+    /**
+     * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact.
+     *
+     * [insideNames] are the names the artifact itself holds (a CBZ's entries, or the files of a
+     * chapter directory) and [siblingNames] the names beside it. A bake writes `<stem>.mokuro` into
+     * the chapter, which [selectSidecar] then matches by stem for a CBZ (`Chapter 1.cbz` →
+     * `Chapter 1.mokuro`) or exactly for a directory, so the embedded copy wins over a stale sibling
+     * the user dropped next to it by hand.
+     */
+    fun selectSidecarLocation(
+        chapterName: String,
+        insideNames: Collection<String>,
+        siblingNames: Collection<String>,
+    ): SidecarLocation? {
+        selectSidecar(chapterName, insideNames)?.let { return SidecarLocation(it, insideChapter = true) }
+        selectSidecar(chapterName, siblingNames)?.let { return SidecarLocation(it, insideChapter = false) }
+        return null
+    }
+    // KUN <--
 }

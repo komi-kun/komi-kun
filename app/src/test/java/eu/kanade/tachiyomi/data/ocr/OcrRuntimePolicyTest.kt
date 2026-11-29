@@ -138,4 +138,78 @@ class OcrRuntimePolicyTest {
         OcrRuntimePolicy.workerFailureDisposition(OcrRuntimePolicy.OCR_WORKER_MAX_ATTEMPTS + 5) shouldBe
             OcrWorkerFailure.FAIL
     }
+
+    /**
+     * The inline (during-download) OCR gate. Each input is a way the bake could go wrong, so every
+     * one of them must close the gate on its own — a missing model release, for instance, would bake
+     * chapters with the previous release's detector, permanently.
+     */
+    @Test
+    fun `inline OCR needs the switch, the preference, the policy, the models and the engine`() {
+        fun gate(
+            enabled: Boolean = true,
+            autoOnDownload: Boolean = true,
+            persistsResults: Boolean = true,
+            modelsReady: Boolean = true,
+            engineAvailable: Boolean = true,
+        ) = OcrRuntimePolicy.shouldOcrInline(
+            enabled = enabled,
+            autoOnDownload = autoOnDownload,
+            persistsResults = persistsResults,
+            modelsReady = modelsReady,
+            engineAvailable = engineAvailable,
+        )
+
+        gate() shouldBe true
+        // Off: the switch is the master gate for every OCR action.
+        gate(enabled = false) shouldBe false
+        // On, but the user never asked for OCR-on-download.
+        gate(autoOnDownload = false) shouldBe false
+        // A MOKURO-only source policy means "read the sidecar, never run the engine".
+        gate(persistsResults = false) shouldBe false
+        // The selected release is not installed (or a superseded one is).
+        gate(modelsReady = false) shouldBe false
+        // Models installed but the engine cannot initialise: it would answer "no text" for every page.
+        gate(engineAvailable = false) shouldBe false
+        // No single input can carry it: everything has to hold together.
+        OcrRuntimePolicy.shouldOcrInline(
+            enabled = false,
+            autoOnDownload = false,
+            persistsResults = false,
+            modelsReady = false,
+            engineAvailable = false,
+        ) shouldBe false
+    }
+
+    @Test
+    fun `a complete inline run drops the queue task instead of queueing the chapter again`() {
+        // Every page was recognised during the download: queueing it would only re-read cache hits,
+        // and starting the worker would raise a notification for nothing.
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = true,
+            autoOnDownload = true,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = true)
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = false,
+            autoOnDownload = false,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = true)
+        // The bake only ever happens behind the switch, but the table stays total: off never acts.
+        OcrRuntimePolicy.downloadActions(
+            enabled = false,
+            promoted = false,
+            autoOnDownload = true,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = false)
+        // A partial or failed bake changes nothing about today's behaviour.
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = false,
+            autoOnDownload = true,
+            inlineBaked = false,
+        ) shouldBe DownloadOcrActions(queue = true, startWorker = true, dropTask = false)
+    }
 }

@@ -11,6 +11,7 @@
 // KUN <--
 package eu.kanade.tachiyomi.ui.reader.ocr.impl
 
+import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.reader.RedoOcrResult
@@ -90,6 +91,7 @@ class ReaderOcrBlockLoaderTest {
         },
         // KUN -->
         engine: OcrEngine = mockk(relaxed = true),
+        archiveAccess: ChapterArchiveAccess = NoArchiveAccess,
         // KUN <--
     ): ReaderOcrBlockLoader = ReaderOcrBlockLoader(
         ocrManager = ocrManager,
@@ -101,7 +103,8 @@ class ReaderOcrBlockLoaderTest {
         scope = scope,
         // KUN -->
         dictionaryOcrPreferences = dictionaryOcr,
-        // KUN <--
+        archiveAccess = archiveAccess,
+        // KUN --
         loadTimeoutMs = loadTimeoutMs,
     ).also { loaders += it }
 
@@ -756,3 +759,15 @@ class ReaderOcrBlockLoaderTest {
         private const val NEGATIVE_WINDOW_MS = 1_000L
     }
 }
+
+// KUN -->
+/**
+ * No archive behind the loader: every test here stops at `GetManga.await`, long before a chapter
+ * artifact is opened, so this stands in for the real (archive-backed) access.
+ */
+private object NoArchiveAccess : ChapterArchiveAccess {
+    override fun entryNames(chapterFile: UniFile): List<String> = emptyList()
+
+    override fun readEntryText(chapterFile: UniFile, entryName: String): String? = null
+}
+// KUN <--

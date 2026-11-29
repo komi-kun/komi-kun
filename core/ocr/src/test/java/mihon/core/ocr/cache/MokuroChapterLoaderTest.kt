@@ -62,8 +62,18 @@ class MokuroChapterLoaderTest {
     }
 
     @Test
+    fun `resolves a downloaded chapter positionally`() {
+        // A downloaded chapter has no page URLs, so it passes an empty image list — the arm the
+        // resolver gained for exactly this case.
+        val blocks = MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 1)
+
+        blocks.shouldNotBeNull()
+        blocks.first().lines shouldBe listOf("b")
+    }
+
+    @Test
     fun `returns null when the page cannot be resolved`() {
-        MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 0).shouldBeNull()
+        MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 2).shouldBeNull()
         MokuroChapterLoader.blocksForPage(volumeJson, images, 9).shouldBeNull()
     }
 
@@ -99,5 +109,53 @@ class MokuroChapterLoaderTest {
     fun `returns null when no sidecar is present`() {
         MokuroChapterLoader.selectSidecar("Chapter 1", emptyList()).shouldBeNull()
         MokuroChapterLoader.selectSidecar("Chapter 1", listOf("cover.jpg")).shouldBeNull()
+    }
+
+    @Test
+    fun `prefers a sidecar inside the chapter artifact over a sibling one`() {
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = listOf("0001.jpg", "0002.jpg", "Chapter 1.mokuro"),
+            siblingNames = listOf("Chapter 1.cbz", "Chapter 1.mokuro"),
+        )
+
+        // Same name in both places: the baked copy wins, a hand-dropped sibling can be stale.
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe true
+    }
+
+    @Test
+    fun `falls back to the sibling sidecar when the artifact holds none`() {
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = listOf("0001.jpg", "0002.jpg"),
+            siblingNames = listOf("Chapter 1.cbz", "Chapter 1.mokuro"),
+        )
+
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe false
+    }
+
+    @Test
+    fun `a directory chapter finds the baked sidecar among its own files`() {
+        // Folder mode: the bake writes `<chapterDirName>.mokuro` inside the chapter directory, whose
+        // name carries no extension, so the exact-name arm matches it.
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1",
+            insideNames = listOf("001.jpg", "002.jpg", "Chapter 1.mokuro"),
+            siblingNames = listOf("Chapter 1", "Other Chapter"),
+        )
+
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe true
+    }
+
+    @Test
+    fun `no sidecar anywhere resolves to null`() {
+        MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = listOf("0001.jpg"),
+            siblingNames = listOf("Chapter 1.cbz"),
+        ).shouldBeNull()
     }
 }

@@ -306,20 +306,41 @@ OCRed-away parts (ignore Lens-only cases).
 
 ---
 
-## 4. `.mokuro` — parsing, resolution, rendering, discovery, download
+## 4. `.mokuro` — parsing, writing, resolution, rendering, discovery, download
 
 - **Parse:** `parseMokuro` (`MokuroParser.kt:10-14`) with lenient JSON; models
   `MokuroVolume/MokuroPage/MokuroBlock` (`MokuroModels.kt:6-30`). Copy as-is.
 - **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:9-35`) matches by
-  `img_path` suffix, then basename, then positional fallback.
+  `img_path` suffix, then basename, then positional fallback. A **downloaded** chapter has no page
+  URLs, so the caller passes an empty image list and the volume is walked positionally
+  (`pages.getOrNull(pageIndex)`) — the state that made every downloaded chapter resolve nothing
+  before the bake existed.
 - **Convert to IR:** `convertMokuroBlocks` → `OcrTextBlock` normalized
   (`MokuroConverter.kt:3-45`, polygon bbox at `:47-73`). Copy.
+- **Write:** `MokuroWriter` (`mokuro/MokuroWriter.kt`) is the write half: per-page engine results →
+  `MokuroPage` with **pixel** boxes against the decoded (orientation-applied) page size, the page's
+  archived file name as `img_path`, `lines_coords` as four-corner polygons, and deterministic
+  name-based `title_uuid`/`volume_uuid` (`UUID.nameUUIDFromBytes` over the
+  source/manga/chapter identity, so a re-bake is the same volume). `encode` is plain UTF-8 JSON with
+  `encodeDefaults` so `lines_coords` and an empty page's `"blocks": []` are always present. A
+  write → parse → convert round trip reproduces the normalized blocks (pinned by
+  `MokuroWriterTest`).
 - **Discovery** (adapt, de-hack): Chimahon's reader looks inside the chapter folder, for a sibling
   `{base}.mokuro`, and inside the archive, stripping a `_[A-Za-z0-9]{6}$` hash
   (`ReaderViewModel.kt:2217` read, `:2275` base names, `:2280` exists-check). Keep the generic
   discovery; **extract the hash/`mokuro.moe` specifics into the extension**, not core (today it is a
   hardcoded `source.name == "Mokuro"` check at `MokuroSidecarCopier.kt:69` and
   `ReaderViewModel.kt:2070`, and a `mokuro.moe` URL builder — that is extension policy).
+
+  Implemented precedence (`ReaderOcrBlockLoader` + `MokuroChapterLoader.selectSidecarLocation`):
+  **inside the artifact first** — a CBZ entry read through `ArchiveReader` (encryption is handled by
+  `ArchiveInputStream`), or a file in a directory chapter — then the sibling file in the manga
+  directory. The bake's `<chapterDirName>.mokuro` matches the `<stem>.mokuro` arm of
+  `selectSidecar` for a CBZ and the exact arm for a directory. The lookup is done once per chapter
+  artifact and remembered for the reader session (including the negative answer), because finding
+  an embedded entry opens the archive. A sibling `.mokuro` is **never** written by the app: a
+  manga-directory entry that no chapter resolves is deletable to `OrphanedDownloadScanner`.
+
 - **Sidecar download:** `MokuroSidecarCopier` (`:18-105`) runs after download
   (`Downloader.kt:465`) and `MokuroOcrInterceptor` (`core/common/.../MokuroOcrInterceptor.kt:19-73`)
   caches any `.mokuro` HTTP response by URL hash. Port the **generic** sidecar-copy hook (source/
@@ -383,6 +404,40 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
   `dictionaryPreferences.parallelOcrLimit` (`OcrManager.kt:304`) → move to an OCR-owned preference.
 - Download integration: `Downloader` calls `markChapterReadyForOcr`/`queueChapters`
   (`Downloader.kt:465-474`); port into komi-kun's `Downloader` with `// KUN` markers.
+
+  **Inline OCR + bake (implemented).** Because the queue path re-opens the finished chapter and runs
+  the engine over it a second time, `Downloader.downloadChapter` additionally recognises each page
+  **as it lands in the temp directory**, concurrently with the remaining downloads, and bakes the
+  result into the chapter:
+
+  - Gate (`OcrRuntimePolicy.shouldOcrInline`, read once per chapter): the combined
+    `DictionaryOcrPreferences.isEnabled()` opt-in, `OcrPreferences.autoOnDownload` (the existing
+    "OCR on download" switch — no new setting), a source policy that `persistsOcrResults`, the
+    selected model release installed (`ModelDownloader.isPaddleDownloaded`) and a working engine
+    (`OcrEngine.isAvailable()`). Any one of them missing means no inline run, i.e. the pre-existing
+    pipeline unchanged.
+  - `InlineChapterOcr` opens one `InlineOcrSession` per download. Each finished page is submitted
+    from its own download coroutine, and the recognition runs on the session's scope under
+    `Semaphore(parallelOcrLimit)` — **not** the downloader's page slots, so the slot is released as
+    soon as the page is written and recognition of page N overlaps the download of page N+1.
+    `PaddleOcrEngine` already bounds native inference.
+  - Each page goes through `OcrManager.recognizeDownloadedPage`: the internal cache entry when the
+    page is already cached, otherwise the engine, persisted under the same cache key/variant the
+    reader and the queue use (so nothing is duplicated and a later queue run finds cache hits). An
+    unavailable engine aborts the page instead of persisting "no text".
+  - After `isDownloadSuccessful` and before `createComicInfoFile`, a chapter whose **every** page was
+    recognised gets `<chapterDirName>.mokuro` written into the temp directory: `archiveChapter`
+    packages it as a CBZ entry, the folder rename keeps it in the chapter directory. It is written
+    after the page-count check and excluded from that count, so it can never be mistaken for a page.
+    A partial run writes nothing — the volume is mapped by position, so a missing page would shift
+    every page after it.
+  - Failure isolation: the session start, the per-page recognition and the bake are all contained
+    and logged; no OCR error reaches `downloadChapter`'s `catch`, so a download is never marked
+    `ERROR` by OCR. A failed or cancelled download cancels the session.
+  - Queue consistency: a complete run makes `OcrRuntimePolicy.downloadActions(inlineBaked = true)`
+    drop the task the metadata just promoted (`OcrManager.clearPendingChapters`) and start no
+    worker — `PENDING` would otherwise redo work that is already cached. An incomplete run leaves
+    today's behaviour exactly as it was (queue + worker), and the chapter is simply not baked.
 
 ### 5.5 DB schema: `ocr_ready`
 

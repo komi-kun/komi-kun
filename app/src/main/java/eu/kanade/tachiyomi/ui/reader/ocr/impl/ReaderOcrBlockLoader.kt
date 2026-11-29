@@ -86,6 +86,11 @@ class ReaderOcrBlockLoader(
      * OCR cache and never runs the engine — "off" is inert, not just invisible.
      */
     private val dictionaryOcrPreferences: DictionaryOcrPreferences,
+    /**
+     * Entry access to a chapter artifact, so a `.mokuro` baked **into** a downloaded CBZ is found
+     * without the loader owning a `Context` (see [mokuroContent]).
+     */
+    private val archiveAccess: ChapterArchiveAccess,
     // KUN <--
     /**
      * Watchdog for one page's [load] (F2). Generous on purpose: the first OCR run of a session
@@ -108,6 +113,15 @@ class ReaderOcrBlockLoader(
      */
     private val inFlight = ConcurrentHashMap<OcrPageKey, Any>()
     // KUN <--
+
+    // KUN -->
+    /**
+     * The `.mokuro` text of each chapter artifact, keyed by its uri (`""` = "this chapter has none"),
+     * so the lookup — which opens the archive — happens once per chapter instead of once per page.
+     * Cleared with the session and with [invalidate].
+     */
+    private val mokuroContentByChapter = ConcurrentHashMap<String, String>()
+    // KUN --
 
     /** Earliest retry time (ns) for a page that could not be resolved yet; bounded retry rate. */
     private val retryAfter = ConcurrentHashMap<OcrPageKey, Long>()
@@ -190,6 +204,9 @@ class ReaderOcrBlockLoader(
         inFlight.clear()
         retryAfter.clear()
         timeoutLogged.clear()
+        // KUN --> the sidecar lookup is per chapter artifact: a new session re-reads it.
+        mokuroContentByChapter.clear()
+        // KUN <--
         _blocks.update { emptyMap() }
     }
 
@@ -324,6 +341,9 @@ class ReaderOcrBlockLoader(
         inFlight.clear()
         retryAfter.clear()
         timeoutLogged.clear()
+        // KUN --> a `.mokuro` that was baked in the meantime (a finished re-download) is re-read.
+        mokuroContentByChapter.clear()
+        // KUN <--
     }
 
     /**
@@ -508,7 +528,12 @@ class ReaderOcrBlockLoader(
 
     // ---------------------------------------------------------------- mokuro
 
-    /** Loads the page's blocks from a `.mokuro` sidecar, or null when none applies. */
+    /**
+     * Loads the page's blocks from a `.mokuro` sidecar, or null when none applies.
+     *
+     * Precedence inside the sidecar path: a `.mokuro` **inside** the chapter artifact (the entry a
+     * download bake wrote, or a file in the chapter directory) wins over a sibling file beside it.
+     */
     private suspend fun loadMokuroBlocks(page: ReaderPage, manga: Manga): List<OcrTextBlock>? {
         val chapter = page.chapter.chapter
         val source = sourceManager.get(manga.source) ?: return null
@@ -520,35 +545,65 @@ class ReaderOcrBlockLoader(
             source = source,
         ) ?: return null
 
-        val sidecar = findMokuroSidecar(chapterFile) ?: return null
-        val content = runCatching {
-            sidecar.openInputStream().use { it.readBytes().decodeToString() }
-        }.getOrElse { e ->
-            logcat(LogPriority.WARN, e) { "ReaderOcr: failed to read mokuro sidecar ${sidecar.name}" }
-            return null
-        }
-
+        // KUN -->
+        val content = mokuroContent(chapterFile) ?: return null
+        // KUN <--
         val imageFiles = page.chapter.pages.orEmpty().mapNotNull { it.toImageFileInfo() }
         return MokuroChapterLoader.blocksForPage(content, imageFiles, page.index)
     }
 
+    // KUN -->
     /**
-     * Finds a chapter's `.mokuro` sidecar: inside a directory chapter, or beside a directory/CBZ
-     * chapter (sibling file). Returned as a `UniFile` so it also works on storage-access-framework
-     * locations where no plain path exists.
+     * The chapter's `.mokuro` text, discovered once per chapter artifact and remembered for the
+     * session — including the **negative** answer.
+     *
+     * The reader asks once per page (and again on every retry), and finding an embedded sidecar means
+     * opening the archive, so a chapter without one would otherwise pay an archive open per page.
+     * The map is cleared with the session ([endSession]) and with [invalidate], so a sidecar that
+     * arrives later (a re-download that bakes one) is picked up.
      */
-    private fun findMokuroSidecar(chapterFile: UniFile): UniFile? {
-        val parent = chapterFile.parentFile
-        val presentNames = buildSet {
-            if (chapterFile.isDirectory) {
-                chapterFile.listFiles().orEmpty().mapNotNullTo(this) { it.name }
-            }
-            parent?.listFiles().orEmpty().mapNotNullTo(this) { it.name }
-        }
+    private fun mokuroContent(chapterFile: UniFile): String? {
+        val cacheKey = chapterFile.uri.toString()
+        mokuroContentByChapter[cacheKey]?.let { return it.takeIf(String::isNotEmpty) }
 
-        val chosen = MokuroChapterLoader.selectSidecar(chapterFile.name.orEmpty(), presentNames) ?: return null
-        val inside = if (chapterFile.isDirectory) chapterFile.findFile(chosen) else null
-        return inside ?: parent?.findFile(chosen)
+        val resolved = resolveMokuroContent(chapterFile)
+        mokuroContentByChapter[cacheKey] = resolved.orEmpty()
+        return resolved
+    }
+
+    /**
+     * Reads the chapter's `.mokuro`: the entry/file inside the artifact first
+     * ([MokuroChapterLoader.selectSidecarLocation]), then the sibling beside it.
+     */
+    private fun resolveMokuroContent(chapterFile: UniFile): String? {
+        val insideNames = if (chapterFile.isDirectory) {
+            chapterFile.listFiles().orEmpty().mapNotNull { it.name }
+        } else {
+            archiveAccess.entryNames(chapterFile)
+        }
+        val parent = chapterFile.parentFile
+        val siblingNames = parent?.listFiles().orEmpty().mapNotNull { it.name }
+
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = chapterFile.name.orEmpty(),
+            insideNames = insideNames,
+            siblingNames = siblingNames,
+        ) ?: return null
+
+        return when {
+            location.insideChapter && chapterFile.isDirectory ->
+                chapterFile.findFile(location.name)?.let(::readMokuroText)
+            location.insideChapter ->
+                archiveAccess.readEntryText(chapterFile, location.name)
+            else -> parent?.findFile(location.name)?.let(::readMokuroText)
+        }
+    }
+
+    private fun readMokuroText(file: UniFile): String? = runCatching {
+        file.openInputStream().use { it.readBytes().decodeToString() }
+    }.getOrElse { e ->
+        logcat(LogPriority.WARN, e) { "ReaderOcr: failed to read mokuro sidecar ${file.name}" }
+        null
     }
 
     private fun ReaderPage.toImageFileInfo(): ImageFileInfo? {

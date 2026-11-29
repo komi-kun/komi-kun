@@ -25,6 +25,13 @@ data class DownloadOcrActions(
     val queue: Boolean,
     /** Kick [OcrWorker] so a promoted/queued task drains. */
     val startWorker: Boolean,
+    // KUN -->
+    /**
+     * Drop the chapter's queue task: the inline run already recognised every page, so the task
+     * would only re-read a chapter whose results (and baked `.mokuro`) are already there.
+     */
+    val dropTask: Boolean = false,
+    // KUN <--
 )
 
 /** What a failed queue run reports back to WorkManager (see [OcrRuntimePolicy.workerFailureDisposition]). */
@@ -65,12 +72,25 @@ object OcrRuntimePolicy {
      * metadata, not a policy decision (there is deliberately no `enabled` argument here that could
      * gate it, and `OcrManagerOptInTest` pins that it still works while off). [promoted] is that
      * call's result; [autoOnDownload] is the user's queue-on-download preference.
+     *
+     * [inlineBaked] is the inline run's outcome (`InlineOcrSession.bake`): true means every page of
+     * the chapter was already recognised during its download and baked into it. Nothing is left for
+     * the queue to do, so the task the metadata just promoted is dropped instead of being run a
+     * second time.
      */
     fun downloadActions(
         enabled: Boolean,
         promoted: Boolean,
         autoOnDownload: Boolean,
+        // KUN -->
+        inlineBaked: Boolean = false,
+        // KUN <--
     ): DownloadOcrActions = when {
+        // KUN -->
+        // A complete inline run supersedes every other rule: re-running the queue over a chapter that
+        // is already fully recognised (and baked) would only spend the engine on cache hits.
+        inlineBaked -> DownloadOcrActions(queue = false, startWorker = false, dropTask = enabled)
+        // KUN <--
         // Off: the metadata was already updated, but nothing may run.
         !enabled -> DownloadOcrActions(queue = false, startWorker = false)
         // A task queued earlier is now ready: it is already in the queue, just drain it.
@@ -78,6 +98,35 @@ object OcrRuntimePolicy {
         autoOnDownload -> DownloadOcrActions(queue = true, startWorker = true)
         else -> DownloadOcrActions(queue = false, startWorker = false)
     }
+
+    // KUN -->
+    /**
+     * Whether a chapter's pages may be OCR'd **while they download** and baked into the chapter as a
+     * `.mokuro` (`InlineChapterOcr`).
+     *
+     * Every input is a hard requirement, and each one stands for a way the bake could go wrong:
+     *  * [enabled] — the combined dictionary/OCR opt-in. Off means no engine work at all, so a
+     *    download stays byte-for-byte what it was.
+     *  * [autoOnDownload] — the user's "OCR on download" preference. It is the only place the user
+     *    asks for a chapter to be recognised without opening it, and this is that recognition, one
+     *    step earlier; no new setting is introduced.
+     *  * [persistsResults] — the per-manga source policy. A `.mokuro`-only policy means "read the
+     *    sidecar, never run the engine", so baking engine output would contradict the user's choice
+     *    (and its pages could not be cached under the reader's variant either).
+     *  * [modelsReady] — `ModelDownloader.isPaddleDownloaded`: every release publishes identically
+     *    named files, so only the marker proves the *selected* detector/recogniser is installed. A
+     *    superseded install would bake chapters with the previous detector, permanently.
+     *  * [engineAvailable] — the engine can actually run (its `.so` and weights initialise). Without
+     *    it `recognizePage` answers an empty list, which must never be baked as "no text here".
+     */
+    fun shouldOcrInline(
+        enabled: Boolean,
+        autoOnDownload: Boolean,
+        persistsResults: Boolean,
+        modelsReady: Boolean,
+        engineAvailable: Boolean,
+    ): Boolean = enabled && autoOnDownload && persistsResults && modelsReady && engineAvailable
+    // KUN <--
 
     /**
      * Whether a queue run may be started ([OcrWorker.start] / `OcrWorker.doWork` / the launch-time
