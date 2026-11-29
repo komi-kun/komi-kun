@@ -13,7 +13,7 @@ How to update / review: [.agents/skills/cherrypick-log/README.md](.agents/skills
 |---|--:|--:|--:|--:|--:|--:|
 | mihon | 909 | 29 | 73 | 334 | 0 | 1345 |
 | tachiyomiSY | 955 | 3 | 22 | 368 | 0 | 1348 |
-| komikku | 98 | 0 | 14 | 0 | 0 | 112 |
+| komikku | 99 | 0 | 13 | 0 | 0 | 112 |
 
 ## Commits
 
@@ -1008,7 +1008,7 @@ How to update / review: [.agents/skills/cherrypick-log/README.md](.agents/skills
 |   | [1682962703](https://github.com/jobobby04/TachiyomiSY/commit/1682962703ac0580a1bb33995ffaa5674099a6c9) | ↳ tachiyomiSY | 2026-04-06 | Add `gradle.properties` to `build-logic` synced with root `gradle.properties` (#3159) | ArthurKun | pick of mihon `25d4bf5e2f` [pr+title] | AI checked 2026-10-28: not applicable - no included build, so no build-logic/gradle.properties. The intent is mirrored at gradle.properties:3 |
 |   | [25d4bf5e2f](https://github.com/mihonapp/mihon/commit/25d4bf5e2ffdcb84f6469f5e0a81108777a98e85) | mihon | 2026-03-31 | Add `gradle.properties` to `build-logic` synced with root `gradle.properties` (#3159) | ArthurKun |  | AI checked 2026-10-28: not applicable - no included build, so no build-logic/gradle.properties. The intent is mirrored at gradle.properties:3 |
 |   | [d75db63258](https://github.com/mihonapp/mihon/commit/d75db6325852797bb5149c8a7b1891eedb059593) | mihon | 2026-03-30 | Run tests before compiling APK in CI (#3174) | MajorTanya |  |  |
-| X | [383ffaa816](https://github.com/komikku-app/komikku/commit/383ffaa81667f45fc6c2975edb1760a7606531d3) | komikku | 2026-11-02 | chore(upstream): Port partial-pick detection and new options to cherrypick-log (#1951) | Cuong-Tran | master `fd572f012a` [title] | cherry-pick tooling (cherrypick_log/AGENTS): Komikku's own workflow, not fork code |
+| O | [383ffaa816](https://github.com/komikku-app/komikku/commit/383ffaa81667f45fc6c2975edb1760a7606531d3) | komikku | 2026-11-02 | chore(upstream): Port partial-pick detection and new options to cherrypick-log (#1951) | Cuong-Tran | master `fd572f012a` [title] | AI checked 2026-11-29: ported as fd572f012a (squashed with the 2026-10-24+ upstream window); master's .agents/skills/cherrypick-log/update_cherrypick_log.py is byte-identical, README/SKILL/config/tests carry the new options. The old note's b5087846d2 is only on agent/ws-c-komikku, never on master |
 | O | [1656575e8f](https://github.com/komikku-app/komikku/commit/1656575e8fdaaef010c652f9758130c2a01d8890) | komikku | 2026-10-12 | refactor(MangaDex): Simplify request header plumbing (#1930) | Cuong-Tran | master `7797e850de` [hash of komikku] |  |
 | O | [411523a2a0](https://github.com/komikku-app/komikku/commit/411523a2a093750adb46e5422e60f6dbc17fac1b) | komikku | 2026-10-12 | Revert "fix(MangaDex): Fix MangaDex tracker's covers (#1782)" | Cuong-Tran | master `85d7d1fade` [hash of komikku] | AI checked 2026-10-28: already present on master before this sync (false negative) |
 | O | [c10081a5d6](https://github.com/komikku-app/komikku/commit/c10081a5d6f7173d95c2418a7c9948534ae7693b) | komikku | 2026-10-12 | Revert "chore(NetworkHelper): Allow disabling network handling for MangaDex cover images based on delegate source preferences (#1786)" | Cuong-Tran | master `85d7d1fade` [hash of komikku] | AI checked 2026-10-28: already present on master before this sync (false negative) |
