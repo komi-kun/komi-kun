@@ -349,6 +349,10 @@ class ReaderViewModel(
      */
     private var loader: ChapterLoader? = null
 
+    /** The chapter of the page last selected, the only one that loads ahead. */
+    @Volatile
+    private var activeChapter: ReaderChapter? = null
+
     /**
      * The time the chapter was started reading
      */
@@ -650,6 +654,7 @@ class ReaderViewModel(
                     chapterCache = chapterCache,
                     appScope = appScope,
                     canLoadAhead = ::canLoadAhead,
+                    isBeingRead = { it === activeChapter },
                     manga = manga,
                     source = source,
                     // SY -->
@@ -883,6 +888,7 @@ class ReaderViewModel(
 
         val selectedChapter = page.chapter
         val pages = selectedChapter.pages ?: return
+        activeChapter = selectedChapter
         selectedChapter.pageLoader?.onPageSelected(page)
 
         // Save last page read and mark as read if needed

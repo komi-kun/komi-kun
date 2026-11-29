@@ -38,6 +38,7 @@ internal class HttpPageLoader(
     private val chapterCache: ChapterCache,
     private val appScope: CoroutineScope,
     private val canLoadAhead: () -> Boolean,
+    private val isBeingRead: () -> Boolean,
     // SY -->
     private val readerPreferences: ReaderPreferences,
     sourcePreferences: SourcePreferences,
@@ -81,18 +82,12 @@ internal class HttpPageLoader(
         // SY -->
         return pages.mapIndexed { index, page ->
             // Don't trust sources and use our own indexing
-            ReaderPage(index, page.url, page.imageUrl).also {
-                // Loading starts below, before ChapterLoader gets to set this, and chapter is a lateinit
-                it.chapter = chapter
-            }
+            ReaderPage(index, page.url, page.imageUrl)
         }
             .also {
-                // KUN -->
-                // Start loading the first pages in the background. The aggressive-loading option widens the
-                // window inside loadByRollingChunked.
+                // Nothing loads ahead until the chapter is read, so a preloaded one only loads what the viewer asks
+                // for, near where it's being read
                 selectedIndex = minOf(chapter.requestedPage, it.lastIndex)
-                it.loadByRollingChunked(selectedIndex, 1, 1)
-                // KUN <--
             }
         // SY <--
     }
@@ -285,6 +280,8 @@ internal class HttpPageLoader(
             chunkProcessJob?.cancel()
             chunkProcessJob = scope.launch {
                 for (chunk in chunks) {
+                    // Left for another chapter, which gets the bandwidth
+                    if (!isBeingRead()) break
                     // KUN -->
                     val jobs = chunk.mapNotNull { page -> launchLoadOnce(page, force) }
                     // KUN <--

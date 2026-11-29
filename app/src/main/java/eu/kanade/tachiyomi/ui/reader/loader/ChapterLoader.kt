@@ -35,6 +35,7 @@ class ChapterLoader(
     private val chapterCache: ChapterCache,
     private val appScope: CoroutineScope,
     private val canLoadAhead: () -> Boolean,
+    private val isBeingRead: (ReaderChapter) -> Boolean,
     private val manga: Manga,
     private val source: Source,
     // SY -->
@@ -138,6 +139,7 @@ class ChapterLoader(
                         chapterCache,
                         appScope,
                         canLoadAhead,
+                        { isBeingRead(chapter) },
                         readerPrefs,
                         sourcePreferences,
                     )
@@ -182,7 +184,16 @@ class ChapterLoader(
                 downloadManager,
                 downloadProvider,
             )
-            source is HttpSource -> HttpPageLoader(chapter, source, chapterCache, appScope, canLoadAhead, readerPrefs, sourcePreferences)
+            source is HttpSource -> HttpPageLoader(
+                chapter,
+                source,
+                chapterCache,
+                appScope,
+                canLoadAhead,
+                { isBeingRead(chapter) },
+                readerPrefs,
+                sourcePreferences,
+            )
             source is StubSource -> error(context.stringResource(MR.strings.source_not_installed, source.toString()))
             else -> error(context.stringResource(MR.strings.loader_not_implemented_error))
         }
