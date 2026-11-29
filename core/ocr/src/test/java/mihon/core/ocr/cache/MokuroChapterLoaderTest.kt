@@ -151,6 +151,47 @@ class MokuroChapterLoaderTest {
     }
 
     @Test
+    fun `a correctly named sibling outranks an unrelated mokuro inside the artifact`() {
+        // The order is exact name → archive stem → any `.mokuro`, each resolved inside first. Asking
+        // for "any `.mokuro` inside" before the exact/stem arms let a stray `foo.mokuro` inside the
+        // chapter beat the correctly named sibling beside it.
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = listOf("0001.jpg", "foo.mokuro"),
+            siblingNames = listOf("Chapter 1.cbz", "Chapter 1.mokuro"),
+        )
+
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe false
+    }
+
+    @Test
+    fun `an exact name inside still wins over a stem match beside it`() {
+        // A directory chapter (`Chapter 1`, no extension): the exact arm matches its own sidecar,
+        // while the sibling set only has a stem candidate.
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1",
+            insideNames = listOf("001.jpg", "Chapter 1.mokuro"),
+            siblingNames = listOf("Chapter 1.mokuro", "Chapter 1.cbz.mokuro"),
+        )
+
+        location?.name shouldBe "Chapter 1.mokuro"
+        location?.insideChapter shouldBe true
+    }
+
+    @Test
+    fun `the wildcard arm still prefers the artifact's sidecar over a sibling one`() {
+        val location = MokuroChapterLoader.selectSidecarLocation(
+            chapterName = "Chapter 1.cbz",
+            insideNames = listOf("0001.jpg", "zzz.mokuro"),
+            siblingNames = listOf("aaa.mokuro"),
+        )
+
+        location?.name shouldBe "zzz.mokuro"
+        location?.insideChapter shouldBe true
+    }
+
+    @Test
     fun `no sidecar anywhere resolves to null`() {
         MokuroChapterLoader.selectSidecarLocation(
             chapterName = "Chapter 1.cbz",

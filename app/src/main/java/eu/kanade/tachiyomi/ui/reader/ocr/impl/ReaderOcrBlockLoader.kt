@@ -18,7 +18,7 @@ package eu.kanade.tachiyomi.ui.reader.ocr.impl
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.download.DownloadProvider
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.data.ocr.OcrLanguageResolver
 import eu.kanade.tachiyomi.ui.reader.RedoOcrResult
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import kotlinx.coroutines.CancellationException
@@ -73,7 +73,13 @@ class ReaderOcrBlockLoader(
     private val getManga: GetManga,
     private val downloadProvider: DownloadProvider,
     private val sourceManager: SourceManager,
-    private val dictionaryPreferences: DictionaryPreferences,
+    // KUN -->
+    /**
+     * Resolves the page's OCR language. Shared with the download-time inline run and the queue
+     * worker, so all three key and read the same cache entries in the same language.
+     */
+    private val languageResolver: OcrLanguageResolver,
+    // KUN <--
     // KUN -->
     /**
      * App-lifetime scope, used **only** by [observeOcrQueue]: page work that reads a chapter's
@@ -116,12 +122,13 @@ class ReaderOcrBlockLoader(
 
     // KUN -->
     /**
-     * The `.mokuro` text of each chapter artifact, keyed by its uri (`""` = "this chapter has none"),
-     * so the lookup — which opens the archive — happens once per chapter instead of once per page.
-     * Cleared with the session and with [invalidate].
+     * The `.mokuro` text of each chapter artifact, keyed by its uri **and its size + modification
+     * time** (`""` = "this chapter has none"), so the lookup — which opens the archive — happens once
+     * per chapter instead of once per page, while a re-download that bakes a sidecar into the same
+     * file is still read. Cleared with the session and with [invalidate].
      */
     private val mokuroContentByChapter = ConcurrentHashMap<String, String>()
-    // KUN --
+    // KUN <--
 
     /** Earliest retry time (ns) for a page that could not be resolved yet; bounded retry rate. */
     private val retryAfter = ConcurrentHashMap<OcrPageKey, Long>()
@@ -558,12 +565,15 @@ class ReaderOcrBlockLoader(
      * session — including the **negative** answer.
      *
      * The reader asks once per page (and again on every retry), and finding an embedded sidecar means
-     * opening the archive, so a chapter without one would otherwise pay an archive open per page.
-     * The map is cleared with the session ([endSession]) and with [invalidate], so a sidecar that
-     * arrives later (a re-download that bakes one) is picked up.
+     * opening the archive, so a chapter without one would otherwise pay an archive open per page. The
+     * key carries the artifact's size and modification time, so a re-download that bakes a sidecar
+     * into the same file is a different entry rather than a stale "no `.mokuro`"; the map is also
+     * cleared with the session ([endSession]) and with [invalidate].
      */
     private fun mokuroContent(chapterFile: UniFile): String? {
-        val cacheKey = chapterFile.uri.toString()
+        // Some providers throw on either call; an unavailable stamp only costs a re-lookup.
+        val stamp = runCatching { "${chapterFile.length()}:${chapterFile.lastModified()}" }.getOrDefault("")
+        val cacheKey = "${chapterFile.uri}:$stamp"
         mokuroContentByChapter[cacheKey]?.let { return it.takeIf(String::isNotEmpty) }
 
         val resolved = resolveMokuroContent(chapterFile)
@@ -669,15 +679,10 @@ class ReaderOcrBlockLoader(
         return runCatching { stream().use { it.readBytes() } }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage {
-        val profile = dictionaryPreferences.profileResolver.resolve(mangaId = mangaId, sourceId = sourceId)
-        return OcrLanguage.entries.firstOrNull { it.bcp47.equals(profile.languageCode, ignoreCase = true) }
-            ?: DEFAULT_LANGUAGE
-    }
+    private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage =
+        languageResolver.resolve(mangaId = mangaId, sourceId = sourceId)
 
     private companion object {
-        private val DEFAULT_LANGUAGE = OcrLanguage.JAPANESE
-
         /** No on-demand session has been started (chapter ids are row ids, so always positive). */
         private const val NO_CHAPTER = 0L
 

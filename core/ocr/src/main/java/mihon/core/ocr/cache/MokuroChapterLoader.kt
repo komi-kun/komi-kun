@@ -74,18 +74,39 @@ object MokuroChapterLoader {
      *
      * [insideNames] are the names the artifact itself holds (a CBZ's entries, or the files of a
      * chapter directory) and [siblingNames] the names beside it. A bake writes `<stem>.mokuro` into
-     * the chapter, which [selectSidecar] then matches by stem for a CBZ (`Chapter 1.cbz` →
-     * `Chapter 1.mokuro`) or exactly for a directory, so the embedded copy wins over a stale sibling
-     * the user dropped next to it by hand.
+     * the chapter, which matches by stem for a CBZ (`Chapter 1.cbz` → `Chapter 1.mokuro`) or exactly
+     * for a directory, so the embedded copy wins over a stale sibling the user dropped next to it.
+     *
+     * The order is **exact name → archive stem → any `.mokuro`**, and each arm is resolved inside the
+     * artifact first and beside it second. That is deliberate: [selectSidecar]'s last arm is "any
+     * `.mokuro`, sorted", so asking it for the inside set first let an unrelated `foo.mokuro` inside
+     * the chapter outrank a correctly named sibling `Chapter 1.mokuro`.
      */
     fun selectSidecarLocation(
         chapterName: String,
         insideNames: Collection<String>,
         siblingNames: Collection<String>,
     ): SidecarLocation? {
-        selectSidecar(chapterName, insideNames)?.let { return SidecarLocation(it, insideChapter = true) }
-        selectSidecar(chapterName, siblingNames)?.let { return SidecarLocation(it, insideChapter = false) }
+        val stem = chapterName.substringBeforeLast('.', missingDelimiterValue = chapterName)
+        val wantedNames = listOfNotNull(
+            "$chapterName$MOKURO_EXTENSION",
+            "$stem$MOKURO_EXTENSION".takeIf { stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true) },
+        )
+
+        wantedNames.forEach { wanted ->
+            insideNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = true) }
+            siblingNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = false) }
+        }
+
+        insideNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = true) }
+        siblingNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = false) }
         return null
     }
+
+    private fun Collection<String>.named(wanted: String): String? =
+        firstOrNull { it.equals(wanted, ignoreCase = true) }
+
+    private fun Collection<String>.mokuroNames(): List<String> =
+        filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
     // KUN <--
 }

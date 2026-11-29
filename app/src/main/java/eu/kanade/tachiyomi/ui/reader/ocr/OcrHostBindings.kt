@@ -7,7 +7,7 @@ import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadProvider
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.data.ocr.OcrLanguageResolver
 import eu.kanade.tachiyomi.ui.reader.ocr.impl.ArchiveChapterAccess
 import eu.kanade.tachiyomi.ui.reader.ocr.impl.ChapterArchiveAccess
 import eu.kanade.tachiyomi.ui.reader.ocr.impl.ReaderOcrBlockLoader
@@ -39,13 +39,14 @@ object OcrHostBindings {
         getManga: GetManga,
         downloadProvider: DownloadProvider,
         sourceManager: SourceManager,
-        dictionaryPreferences: DictionaryPreferences,
         // KUN --> the combined dictionary/OCR opt-in gates the loader's work entry points.
         dictionaryOcrPreferences: DictionaryOcrPreferences,
         // KUN <--
-        // KUN --> entry access so a `.mokuro` baked inside the chapter artifact is discovered.
+        // KUN --> entry access so a `.mokuro` baked inside the chapter artifact is discovered...
         context: Context,
         archiveAccess: ChapterArchiveAccess,
+        // ...and the one OCR-language resolver every OCR component shares.
+        languageResolver: OcrLanguageResolver,
         // KUN <--
         @AppCoroutineScope scope: CoroutineScope,
     ): ReaderOcrBlockLoader = ReaderOcrBlockLoader(
@@ -54,9 +55,9 @@ object OcrHostBindings {
         getManga = getManga,
         downloadProvider = downloadProvider,
         sourceManager = sourceManager,
-        dictionaryPreferences = dictionaryPreferences,
         scope = scope,
         // KUN -->
+        languageResolver = languageResolver,
         dictionaryOcrPreferences = dictionaryOcrPreferences,
         archiveAccess = archiveAccess,
         // KUN <--

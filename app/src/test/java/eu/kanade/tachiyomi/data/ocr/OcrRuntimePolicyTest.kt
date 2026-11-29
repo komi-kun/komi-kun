@@ -11,6 +11,7 @@ package eu.kanade.tachiyomi.data.ocr
 
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
 
 class OcrRuntimePolicyTest {
 
@@ -143,41 +144,74 @@ class OcrRuntimePolicyTest {
      * The inline (during-download) OCR gate. Each input is a way the bake could go wrong, so every
      * one of them must close the gate on its own — a missing model release, for instance, would bake
      * chapters with the previous release's detector, permanently.
+     *
+     * The two expensive inputs (the model manifest read and the native engine init) are suppliers:
+     * the gate must not even ask for them while a cheap input already says no, or a download that
+     * will not be OCR'd pays for engine initialisation on every chapter — the defect this pins.
      */
     @Test
     fun `inline OCR needs the switch, the preference, the policy, the models and the engine`() {
+        var modelsAsked = 0
+        var engineAsked = 0
         fun gate(
             enabled: Boolean = true,
             autoOnDownload: Boolean = true,
             persistsResults: Boolean = true,
+            usesMokuro: Boolean = true,
             modelsReady: Boolean = true,
             engineAvailable: Boolean = true,
         ) = OcrRuntimePolicy.shouldOcrInline(
             enabled = enabled,
             autoOnDownload = autoOnDownload,
             persistsResults = persistsResults,
-            modelsReady = modelsReady,
-            engineAvailable = engineAvailable,
+            usesMokuro = usesMokuro,
+            modelsReady = {
+                modelsAsked++
+                modelsReady
+            },
+            engineAvailable = {
+                engineAsked++
+                engineAvailable
+            },
         )
 
         gate() shouldBe true
+        // Every cheap refusal must short-circuit *before* the expensive probes.
+        modelsAsked shouldBe 1
+        engineAsked shouldBe 1
+
+        modelsAsked = 0
+        engineAsked = 0
         // Off: the switch is the master gate for every OCR action.
         gate(enabled = false) shouldBe false
         // On, but the user never asked for OCR-on-download.
         gate(autoOnDownload = false) shouldBe false
         // A MOKURO-only source policy means "read the sidecar, never run the engine".
         gate(persistsResults = false) shouldBe false
-        // The selected release is not installed (or a superseded one is).
+        // PADDLE persists results but never reads a sidecar: baking for it would be wasted work on a
+        // file nothing opens (and would still drop the queue task).
+        gate(usesMokuro = false) shouldBe false
+        modelsAsked shouldBe 0
+        engineAsked shouldBe 0
+
+        // The models are the next probe: without them the engine must not be initialised at all.
         gate(modelsReady = false) shouldBe false
+        modelsAsked shouldBe 1
+        engineAsked shouldBe 0
+
         // Models installed but the engine cannot initialise: it would answer "no text" for every page.
         gate(engineAvailable = false) shouldBe false
+        modelsAsked shouldBe 2 // asked again by this call
+        engineAsked shouldBe 1
+
         // No single input can carry it: everything has to hold together.
         OcrRuntimePolicy.shouldOcrInline(
             enabled = false,
             autoOnDownload = false,
             persistsResults = false,
-            modelsReady = false,
-            engineAvailable = false,
+            usesMokuro = false,
+            modelsReady = { fail("models probed while off") },
+            engineAvailable = { fail("engine probed while off") },
         ) shouldBe false
     }
 

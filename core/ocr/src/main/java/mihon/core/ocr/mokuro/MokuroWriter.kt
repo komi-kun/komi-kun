@@ -90,18 +90,34 @@ object MokuroWriter {
 private fun OcrTextBlock.toMokuroBlock(width: Float, height: Float): MokuroBlock? {
     if (xmax <= xmin || ymax <= ymin) return null
 
-    val nonBlankLines = lines.filter { it.isNotBlank() }
-    if (nonBlankLines.isEmpty()) return null
+    // `OcrTextBlock` documents `lines` and `lineGeometries` as index-aligned, so the writer keeps
+    // them that way: a line is dropped only when **both** its text and its geometry carry nothing.
+    // Filtering on blankness alone (with the polygons filtered independently) emitted two lists of
+    // different lengths for a block whose line texts and geometries disagree.
+    val geometries = lineGeometries.orEmpty()
+    val aligned = geometries.size == lines.size
+    val kept = lines.indices.filter { i ->
+        lines[i].isNotBlank() || geometries.getOrNull(i)?.isUsable() == true
+    }
+    if (kept.isEmpty()) return null
+
+    // Per-line polygons are emitted only when every kept line has one — a `lines_coords` array that
+    // is shorter than `lines` would misalign them, which is worse than no per-line geometry at all.
+    val polygons = if (aligned) {
+        kept.mapNotNull { i -> geometries[i].takeIf { it.isUsable() }?.toPolygon(width, height) }
+    } else {
+        emptyList()
+    }
 
     return MokuroBlock(
         box = listOf(xmin * width, ymin * height, xmax * width, ymax * height),
         vertical = vertical,
-        lines = nonBlankLines,
-        linesCoords = lineGeometries.orEmpty()
-            .filter { it.xmax > it.xmin && it.ymax > it.ymin }
-            .map { it.toPolygon(width, height) },
+        lines = kept.map { lines[it] },
+        linesCoords = polygons.takeIf { it.size == kept.size }.orEmpty(),
     )
 }
+
+private fun OcrLineGeometry.isUsable(): Boolean = xmax > xmin && ymax > ymin
 
 /** The four corners of a line box, clockwise from the top-left, in pixel space. */
 private fun OcrLineGeometry.toPolygon(width: Float, height: Float): List<List<Float>> = listOf(

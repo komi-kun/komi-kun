@@ -113,19 +113,29 @@ object OcrRuntimePolicy {
      *  * [persistsResults] — the per-manga source policy. A `.mokuro`-only policy means "read the
      *    sidecar, never run the engine", so baking engine output would contradict the user's choice
      *    (and its pages could not be cached under the reader's variant either).
+     *  * [usesMokuro] — the same policy must also **read** a sidecar. `PADDLE` persists results but
+     *    never consults one (`ReaderOcrBlockLoader`: `if (source.usesMokuro)`), so baking for it
+     *    would spend a whole recognition pass on a file nothing opens — and still drop the queue task.
      *  * [modelsReady] — `ModelDownloader.isPaddleDownloaded`: every release publishes identically
      *    named files, so only the marker proves the *selected* detector/recogniser is installed. A
      *    superseded install would bake chapters with the previous detector, permanently.
      *  * [engineAvailable] — the engine can actually run (its `.so` and weights initialise). Without
      *    it `recognizePage` answers an empty list, which must never be baked as "no text here".
+     *
+     * The last two are **suppliers**, not values, and they are asked only after every cheap input
+     * already holds: `isPaddleDownloaded` parses the cached model manifest and `isAvailable()`
+     * *initialises the native engine* (`System.loadLibrary` + `nativeInit`), so evaluating either one
+     * for a download that will not be OCR'd would make "off" cost engine work on every chapter.
      */
     fun shouldOcrInline(
         enabled: Boolean,
         autoOnDownload: Boolean,
         persistsResults: Boolean,
-        modelsReady: Boolean,
-        engineAvailable: Boolean,
-    ): Boolean = enabled && autoOnDownload && persistsResults && modelsReady && engineAvailable
+        usesMokuro: Boolean,
+        modelsReady: () -> Boolean,
+        engineAvailable: () -> Boolean,
+    ): Boolean = enabled && autoOnDownload && persistsResults && usesMokuro &&
+        modelsReady() && engineAvailable()
     // KUN <--
 
     /**

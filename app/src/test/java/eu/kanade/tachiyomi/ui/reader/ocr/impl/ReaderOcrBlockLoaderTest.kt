@@ -13,6 +13,7 @@ package eu.kanade.tachiyomi.ui.reader.ocr.impl
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.ocr.OcrLanguageResolver
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.reader.RedoOcrResult
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
@@ -21,6 +22,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,19 +94,23 @@ class ReaderOcrBlockLoaderTest {
         // KUN -->
         engine: OcrEngine = mockk(relaxed = true),
         archiveAccess: ChapterArchiveAccess = NoArchiveAccess,
+        downloadProvider: DownloadProvider = mockk(relaxed = true),
+        sourceManager: SourceManager = mockk(relaxed = true),
         // KUN <--
     ): ReaderOcrBlockLoader = ReaderOcrBlockLoader(
         ocrManager = ocrManager,
         engine = engine,
         getManga = getManga,
-        downloadProvider = mockk<DownloadProvider>(relaxed = true),
-        sourceManager = mockk<SourceManager>(relaxed = true),
-        dictionaryPreferences = mockk<DictionaryPreferences>(relaxed = true),
+        downloadProvider = downloadProvider,
+        sourceManager = sourceManager,
+        // KUN -->
+        languageResolver = OcrLanguageResolver(mockk<DictionaryPreferences>(relaxed = true)),
+        // KUN <--
         scope = scope,
         // KUN -->
         dictionaryOcrPreferences = dictionaryOcr,
         archiveAccess = archiveAccess,
-        // KUN --
+        // KUN <--
         loadTimeoutMs = loadTimeoutMs,
     ).also { loaders += it }
 
@@ -297,6 +303,196 @@ class ReaderOcrBlockLoaderTest {
 
         cancelled.await(2, TimeUnit.SECONDS) shouldBe true
     }
+
+    // KUN -->
+    // ---------------------------------------------------------------- embedded `.mokuro`
+
+    /**
+     * A CBZ-shaped chapter (`Chapter 1.cbz`): not a directory, so a `.mokuro` is only reachable
+     * through the archive. [siblings] maps the names listed next to it to their text.
+     */
+    private fun cbzChapter(siblings: Map<String, String> = emptyMap()): UniFile {
+        val siblingFiles = siblings.map { (name, content) ->
+            name to mockk<UniFile>().also { file ->
+                every { file.name } returns name
+                every { file.isDirectory } returns false
+                every { file.openInputStream() } returns ByteArrayInputStream(content.encodeToByteArray())
+            }
+        }.toMap()
+
+        val parent = mockk<UniFile>()
+        every { parent.listFiles() } returns siblingFiles.values.toTypedArray()
+        every { parent.findFile(any()) } answers { siblingFiles[firstArg<String>()] }
+
+        val chapter = mockk<UniFile>()
+        every { chapter.name } returns "Chapter 1.cbz"
+        every { chapter.isDirectory } returns false
+        every { chapter.parentFile } returns parent
+        every { chapter.length() } returns 100L
+        every { chapter.lastModified() } returns 1L
+        // `Uri` is an android.jar stub: a relaxed mock is the memo key's stable stand-in.
+        every { chapter.uri } returns mockk(relaxed = true)
+        return chapter
+    }
+
+    /** A `.mokuro` volume with one horizontal text block on each of [pageCount] pages. */
+    private fun mokuroVolume(pageCount: Int): String = buildString {
+        append("""{"version":"1.0","title":"T","title_uuid":"t","volume":"1","volume_uuid":"v","pages":[""")
+        append(
+            (0 until pageCount).joinToString(",") { index ->
+                """{"img_path":"000${index + 1}.jpg","img_width":1000,"img_height":2000,""" +
+                    """"blocks":[{"box":[100,200,300,400],"vertical":false,"lines":["embedded-$index"]}]}"""
+            },
+        )
+        append("]}")
+    }
+
+    private fun ocrManagerReadingMokuro() = mockk<OcrManager>(relaxed = true) {
+        every { queueState } returns MutableStateFlow(emptyList<OcrQueueItem>())
+        every { sourceFor(any()) } returns ReaderOcrSource.AUTOMATIC
+        every { cacheKey(any(), any(), any()) } returns OcrCacheKey(sourceId = 1L, mangaId = 7L, chapterId = 42L)
+    }
+
+    private fun downloadedPage(index: Int): ReaderPage {
+        val chapter = ReaderChapter(chapterModel)
+        return ReaderPage(index = index, url = "https://example.org/$index").apply { this.chapter = chapter }
+    }
+
+    private fun downloadProviderReturning(chapter: UniFile): DownloadProvider =
+        mockk<DownloadProvider>(relaxed = true) {
+            coEvery { findChapterDir(any(), any(), any(), any(), any()) } returns chapter
+        }
+
+    private fun sourceManagerReturning(): SourceManager {
+        // `SourceManager.get` is suspending, so it needs `coEvery`.
+        val manager = mockk<SourceManager>(relaxed = true)
+        coEvery { manager.get(any()) } returns mockk(relaxed = true)
+        return manager
+    }
+
+    /**
+     * The sidecar a bake writes lives **inside** the chapter artifact, and no page of a downloaded
+     * chapter carries a URL to name a sibling file after — so the loader has to read the archive.
+     */
+    @Test
+    fun `an embedded mokuro is read out of the chapter archive`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns mokuroVolume(1)
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("embedded-0"))
+        verify(exactly = 1) { archiveAccess.entryNames(chapter) }
+    }
+
+    /**
+     * A chapter whose artifact holds no `.mokuro` still uses the sibling beside it: the discovery
+     * order is inside **then** out, not inside *instead of* out.
+     */
+    @Test
+    fun `a sibling mokuro is used when the artifact holds none`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter(siblings = mapOf("Chapter 1.cbz" to "", "Chapter 1.mokuro" to mokuroVolume(1)))
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg")
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("embedded-0"))
+        verify(exactly = 0) { archiveAccess.readEntryText(any(), any()) }
+    }
+
+    /**
+     * An unrelated `.mokuro` inside the artifact must not outrank a correctly named sibling: the
+     * exact name and the archive stem are resolved across both sets before "any `.mokuro`" is.
+     */
+    @Test
+    fun `a correctly named sibling beats an unrelated mokuro inside the artifact`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter(siblings = mapOf("Chapter 1.mokuro" to mokuroVolume(1)))
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "foo.mokuro")
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("embedded-0"))
+        // The sibling was read; the unrelated entry inside the archive was not.
+        verify(exactly = 0) { archiveAccess.readEntryText(any(), any()) }
+    }
+
+    /**
+     * The archive is opened **once per chapter artifact**, not once per page: the lookup is
+     * memoised, and `invalidate()` (the queue observer, a finished re-download) drops the memo so a
+     * newly baked `.mokuro` is read.
+     */
+    @Test
+    fun `the archive is consulted once per chapter and again after invalidate`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns mokuroVolume(2)
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        val second = downloadedPage(index = 1)
+        loader.ensureLoaded(listOf(first, second))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() && loader.blocksFor(second).isNotEmpty() }
+
+        loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
+        verify(exactly = 1) { archiveAccess.entryNames(chapter) }
+
+        loader.invalidate()
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        verify(exactly = 2) { archiveAccess.entryNames(chapter) }
+    }
+    // KUN <--
 
     /**
      * `detach()` must not brick the loader: it is an app-graph singleton and the next reader session

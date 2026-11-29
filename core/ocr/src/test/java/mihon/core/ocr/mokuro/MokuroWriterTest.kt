@@ -51,12 +51,16 @@ class MokuroWriterTest {
         pages = pages,
     )
 
-    /** The form the download bake writes: one page per chapter page, in page order. */
+    /**
+     * The form the download bake writes: one page per chapter page, in page order. The pages carry
+     * **different** sizes on purpose — a writer that reused one page's dimensions for the whole
+     * volume would scale every box of the second page wrongly.
+     */
     private fun encodedVolume() = MokuroWriter.encode(
         volume(
             listOf(
                 MokuroWriter.page("0001.jpg", 1000, 2000, listOf(block, horizontalBlock)),
-                MokuroWriter.page("0002.jpg", 1000, 2000, emptyList()),
+                MokuroWriter.page("0002.jpg", 1200, 1800, emptyList()),
             ),
         ),
     )
@@ -67,10 +71,8 @@ class MokuroWriterTest {
 
         parsed.shouldNotBeNull()
         parsed.pages shouldHaveSize 2
-        parsed.pages[0].imgPath shouldBe "0001.jpg"
-        parsed.pages[1].imgPath shouldBe "0002.jpg"
-        parsed.pages[0].imgWidth shouldBe 1000
-        parsed.pages[0].imgHeight shouldBe 2000
+        parsed.pages.map { it.imgPath } shouldBe listOf("0001.jpg", "0002.jpg")
+        parsed.pages.map { it.imgWidth to it.imgHeight } shouldBe listOf(1000 to 2000, 1200 to 1800)
     }
 
     @Test
@@ -151,6 +153,58 @@ class MokuroWriterTest {
         written.blocks.single().lines shouldBe listOf("あ", "い")
     }
 
+    /**
+     * `lines` and `lines_coords` are index-aligned in `OcrTextBlock`, and the writer must not break
+     * that: a line whose text is blank is **kept** when its geometry is usable (it is real, just not
+     * recognised), and a line with no usable geometry keeps its text. Only a line with neither goes.
+     */
+    @Test
+    fun `a line is dropped only when both its text and its geometry are unusable`() {
+        val mixed = block.copy(
+            lines = listOf("あ", "   ", "", "い"),
+            lineGeometries = listOf(
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
+                // Blank text, but a real box: kept, so the text list keeps its position.
+                OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.3f, ymax = 0.3f),
+                // Neither: dropped.
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.1f, ymax = 0.2f),
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.31f, xmax = 0.3f, ymax = 0.4f),
+            ),
+        )
+
+        val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(mixed)).blocks.single()
+
+        written.lines shouldBe listOf("あ", "   ", "い")
+        // One polygon per kept line, in the same order.
+        written.linesCoords shouldHaveSize written.lines.size
+        written.linesCoords[1] shouldBe listOf(
+            listOf(210f, 400f),
+            listOf(300f, 400f),
+            listOf(300f, 600f),
+            listOf(210f, 600f),
+        )
+        written.linesCoords[2][1] shouldBe listOf(300f, 620f)
+    }
+
+    @Test
+    fun `a block whose lines and geometries disagree emits no per-line coords instead of misaligned ones`() {
+        // Two line texts but three geometries: no index alignment exists, so the block keeps its box
+        // and text and drops `lines_coords` rather than pairing line 2 with the wrong polygon.
+        val unaligned = block.copy(
+            lines = listOf("あ", "い"),
+            lineGeometries = listOf(
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
+                OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.3f, ymax = 0.3f),
+                OcrLineGeometry(xmin = 0.1f, ymin = 0.31f, xmax = 0.3f, ymax = 0.4f),
+            ),
+        )
+
+        val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(unaligned)).blocks.single()
+
+        written.lines shouldBe listOf("あ", "い")
+        written.linesCoords.shouldBeEmpty()
+    }
+
     @Test
     fun `the volume ids are deterministic per manga and chapter`() {
         val first = MokuroWriter.deterministicUuid("title:s1/m2/c3")
@@ -175,6 +229,8 @@ class MokuroWriterTest {
             "\"volume_uuid\":\"",
             "\"img_width\":1000",
             "\"img_height\":2000",
+            "\"img_width\":1200",
+            "\"img_height\":1800",
             "\"lines_coords\":",
         ).forEach { json shouldContain it }
         // The ids are the deterministic ones, not a random UUID per write.

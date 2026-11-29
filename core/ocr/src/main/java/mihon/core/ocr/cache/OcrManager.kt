@@ -382,8 +382,9 @@ class OcrManager(
      *
      * Returns the page in `.mokuro` shape (pixel-space boxes against the decoded page size) for the
      * caller to bake into the chapter, or null when nothing can be recognised right now: the feature
-     * is off, the engine cannot run, or the page could not be read. Null is never "this page has no
-     * text" — that case is an empty, but persisted and returned, page.
+     * is off, the source policy does not read results back, the engine cannot run, or the page could
+     * not be read. Null is never "this page has no text" — that case is an empty, but persisted and
+     * returned, page.
      */
     suspend fun recognizeDownloadedPage(
         key: OcrCacheKey,
@@ -394,22 +395,23 @@ class OcrManager(
         source: ReaderOcrSource,
     ): MokuroPage? {
         if (ocrDisabled()) return null
+        // A policy that keeps no results (MOKURO-only) would have this page recognised, baked and
+        // then dropped on the floor: neither the reader nor the queue reads that key back. Refuse
+        // instead of spending the engine on output nothing consumes.
+        if (!source.persistsOcrResults) return null
         // Pinned before recognition, exactly like `runChapter`: the variant names the model bytes the
         // engine holds, so reading it afterwards would file a page under an identity that a model
         // download landing mid-inference just created.
         val variant = cacheVariant(source)
 
-        val blocks = if (source.persistsOcrResults) cacheManager.load(key, pageIndex, variant) else null
-        val pageBlocks = blocks ?: run {
+        val pageBlocks = cacheManager.load(key, pageIndex, variant) ?: run {
             // Nothing can be recognised while the engine cannot run, and `recognizePage` then answers
             // an empty list — which must not be persisted as "this page has no text".
             if (!engine.isAvailable()) return null
             val recognized = retryWithBackoff(times = 2) { recognizePage(bytes, language) }
             // An opt-out after recognition must not persist a page for a feature that is now off.
             if (ocrDisabled()) return null
-            if (source.persistsOcrResults) {
-                cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
-            }
+            cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
             recognized
         }
 

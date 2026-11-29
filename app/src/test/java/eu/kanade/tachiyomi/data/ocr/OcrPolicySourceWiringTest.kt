@@ -75,6 +75,61 @@ class OcrPolicySourceWiringTest {
     }
 
     /**
+     * The inline OCR call sites. Behaviour is covered by `InlineChapterOcrTest` (the session/bake) and
+     * `OcrManagerDownloadedPageTest` (one page); this pins only that `downloadChapter` still **calls**
+     * them in the one safe order:
+     *
+     *  * each page is handed over after it was written, and from the page's own coroutine — whose
+     *    slot is released on completion, so the recognition never holds a download slot;
+     *  * the bake runs **after** the `isDownloadSuccessful` guard returned (a `.mokuro` counted as a
+     *    page would fail the download) and inside `runCatching` (OCR must never fail a download);
+     *  * the outcome reaches `OcrRuntimePolicy.downloadActions` and its `dropTask` branch clears the
+     *    queue entry the metadata just promoted;
+     *  * the session is cancelled on **every** exit, including a failed or cancelled download;
+     *  * a `.mokuro` is excluded from the page count.
+     *
+     * Not asserted: that these calls run (or the timeouts fire) at runtime — that needs a device.
+     */
+    @Test
+    fun `the download hook runs the inline OCR and bakes it after validation`() {
+        val downloader = app("data/download/Downloader.kt")
+        val chapterDownload = functionBody(downloader, "private suspend fun downloadChapter(")
+
+        fun indexOf(needle: String): Int = chapterDownload.indexOf(needle).also {
+            check(it >= 0) { "missing from downloadChapter: $needle" }
+        }
+
+        // Per page, after the image itself was written.
+        val downloaded = indexOf("getOrDownloadImage(")
+        val submit = indexOf("inlineOcr?.submit(")
+        check(submit > downloaded) { "the page is submitted to inline OCR before it is downloaded" }
+
+        // After the download validated, and contained.
+        val successCheck = indexOf("isDownloadSuccessful(download, tmpDir)")
+        val bake = indexOf("inlineOcr?.bake(")
+        check(bake > successCheck) { "the bake must run after the isDownloadSuccessful guard" }
+        chapterDownload shouldContainSource """runCatching\s*\{\s*inlineOcr\?\.bake\([^)]*\)\s*==\s*true\s*\}"""
+
+        // The outcome is what the truth table acts on, and the drop branch really clears the task.
+        chapterDownload shouldContainSource """inlineBaked\s*=\s*ocrBaked"""
+        val inlineBaked = indexOf("inlineBaked = ocrBaked")
+        val dropBranch = indexOf("ocrActions.dropTask")
+        val cleared = indexOf("clearPendingChapters(")
+        check(inlineBaked < dropBranch && dropBranch < cleared) {
+            "the baked chapter's queue task is not dropped through the policy's dropTask branch"
+        }
+
+        // Every exit cancels the session, including the catch and the early returns.
+        val finallyAt = chapterDownload.lastIndexOf("finally {")
+        val cancel = indexOf("inlineOcr?.cancel()")
+        check(finallyAt in 0 until cancel) { "the inline OCR session is not cancelled in a finally" }
+
+        // A baked sidecar is chapter metadata, never a page.
+        functionBody(downloader, "private fun isDownloadSuccessful(") shouldContainSource
+            """MOKURO_EXTENSION[^\n]*->\s*false"""
+    }
+
+    /**
      * The mirror of the promotion: a chapter whose download **failed** must not stay
      * `WAITING_DOWNLOAD`, because nothing promotes a task whose download never succeeds and the
      * launch probe skips waiting-download work (`hasRunnableStatuses`). Every chapter-level exit that

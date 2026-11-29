@@ -333,12 +333,15 @@ OCRed-away parts (ignore Lens-only cases).
   `ReaderViewModel.kt:2070`, and a `mokuro.moe` URL builder — that is extension policy).
 
   Implemented precedence (`ReaderOcrBlockLoader` + `MokuroChapterLoader.selectSidecarLocation`):
-  **inside the artifact first** — a CBZ entry read through `ArchiveReader` (encryption is handled by
-  `ArchiveInputStream`), or a file in a directory chapter — then the sibling file in the manga
-  directory. The bake's `<chapterDirName>.mokuro` matches the `<stem>.mokuro` arm of
-  `selectSidecar` for a CBZ and the exact arm for a directory. The lookup is done once per chapter
-  artifact and remembered for the reader session (including the negative answer), because finding
-  an embedded entry opens the archive. A sibling `.mokuro` is **never** written by the app: a
+  **exact name → archive stem → any `.mokuro`**, and each arm is resolved **inside the artifact
+  first** — a CBZ entry read through `ArchiveReader` (encryption is handled by
+  `ArchiveInputStream`), or a file in a directory chapter — **then** the sibling file in the manga
+  directory. Resolving arm by arm (rather than "inside, then sibling") matters: `selectSidecar`'s
+  last arm is "any `.mokuro`, sorted", so an unrelated `foo.mokuro` inside the chapter must not
+  outrank a correctly named `Chapter 1.mokuro` beside it. The bake's `<chapterDirName>.mokuro`
+  matches the stem arm for a CBZ and the exact arm for a directory. The lookup is done once per
+  chapter artifact — keyed by uri + size + mtime — and remembered for the reader session (including
+  the negative answer), because finding an embedded entry opens the archive. A sibling `.mokuro` is **never** written by the app: a
   manga-directory entry that no chapter resolves is deletable to `OrphanedDownloadScanner`.
 
 - **Sidecar download:** `MokuroSidecarCopier` (`:18-105`) runs after download
@@ -412,10 +415,13 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
 
   - Gate (`OcrRuntimePolicy.shouldOcrInline`, read once per chapter): the combined
     `DictionaryOcrPreferences.isEnabled()` opt-in, `OcrPreferences.autoOnDownload` (the existing
-    "OCR on download" switch — no new setting), a source policy that `persistsOcrResults`, the
+    "OCR on download" switch — no new setting), a source policy that both `persistsOcrResults` and
+    `usesMokuro` (`PADDLE` reads no sidecar, so baking for it would be work nothing consumes), the
     selected model release installed (`ModelDownloader.isPaddleDownloaded`) and a working engine
     (`OcrEngine.isAvailable()`). Any one of them missing means no inline run, i.e. the pre-existing
-    pipeline unchanged.
+    pipeline unchanged. The last two are **suppliers**, asked only once every cheap input holds: the
+    model check parses the cached manifest and `isAvailable()` initialises the native engine, which
+    must never happen for a download that will not be recognised.
   - `InlineChapterOcr` opens one `InlineOcrSession` per download. Each finished page is submitted
     from its own download coroutine, and the recognition runs on the session's scope under
     `Semaphore(parallelOcrLimit)` — **not** the downloader's page slots, so the slot is released as

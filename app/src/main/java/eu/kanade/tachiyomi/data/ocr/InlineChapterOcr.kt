@@ -20,7 +20,6 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.core.ocr.OcrEngine
 import mihon.core.ocr.OcrLanguage
@@ -59,7 +59,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class InlineChapterOcr(
     private val ocrManager: OcrManager,
     private val ocrPreferences: OcrPreferences,
-    private val dictionaryPreferences: DictionaryPreferences,
+    private val languageResolver: OcrLanguageResolver,
     private val dictionaryOcrPreferences: DictionaryOcrPreferences,
     private val modelDownloader: ModelDownloader,
     private val engine: OcrEngine,
@@ -69,10 +69,13 @@ class InlineChapterOcr(
      * Opens a session for one chapter, or null when inline OCR must not run.
      *
      * The gate (see [OcrRuntimePolicy.shouldOcrInline]) needs the combined opt-in, the user's
-     * OCR-on-download preference, a source policy that persists results (a MOKURO-only policy means
-     * "read the sidecar, never run the engine"), the selected model release actually installed, and
-     * a working engine. It is read **once per download**: the switch can change mid-chapter, and
-     * every page is re-checked inside [OcrManager.recognizeDownloadedPage] anyway.
+     * OCR-on-download preference, a source policy that both persists results and reads a `.mokuro`,
+     * the selected model release actually installed, and a working engine. It is read **once per
+     * download**: the switch can change mid-chapter, and every page is re-checked inside
+     * [OcrManager.recognizeDownloadedPage] anyway.
+     *
+     * The two expensive inputs are passed as suppliers; the policy only asks for them once every
+     * cheap one holds, so a download that will not be OCR'd never pays for them (see the KDoc there).
      */
     fun start(
         mangaId: Long,
@@ -82,14 +85,15 @@ class InlineChapterOcr(
         chapterName: String,
     ): InlineOcrSession? {
         val source = ocrManager.sourceFor(mangaId)
-        val modelsReady = modelDownloader.isPaddleDownloaded
         val gateOpen = OcrRuntimePolicy.shouldOcrInline(
             enabled = dictionaryOcrPreferences.isEnabled(),
             autoOnDownload = ocrPreferences.autoOnDownload.get(),
             persistsResults = source.persistsOcrResults,
-            modelsReady = modelsReady,
-            // Short-circuited on the models: `isAvailable()` inits the engine (models + `.so`).
-            engineAvailable = modelsReady && engine.isAvailable(),
+            usesMokuro = source.usesMokuro,
+            // Parses the cached model manifest.
+            modelsReady = { modelDownloader.isPaddleDownloaded },
+            // Initialises the native engine (`.so` + weights).
+            engineAvailable = { engine.isAvailable() },
         )
         if (!gateOpen) return null
 
@@ -101,18 +105,12 @@ class InlineChapterOcr(
             ocrManager = ocrManager,
             key = ocrManager.cacheKey(sourceId = sourceId, mangaId = mangaId, chapterId = chapterId),
             source = source,
-            language = resolveLanguage(mangaId, sourceId),
+            language = languageResolver.resolve(mangaId = mangaId, sourceId = sourceId),
             title = mangaTitle,
             volume = chapterName,
             titleUuid = MokuroWriter.deterministicUuid("title:$identity"),
             volumeUuid = MokuroWriter.deterministicUuid("volume:$identity"),
         )
-    }
-
-    private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage {
-        val profile = dictionaryPreferences.profileResolver.resolve(mangaId = mangaId, sourceId = sourceId)
-        return OcrLanguage.entries.firstOrNull { it.bcp47.equals(profile.languageCode, ignoreCase = true) }
-            ?: OcrLanguage.JAPANESE
     }
 }
 
@@ -135,6 +133,10 @@ class InlineOcrSession internal constructor(
     private val volume: String,
     private val titleUuid: String,
     private val volumeUuid: String,
+    /**
+     * How long [bake] may wait for the submitted pages. Overridable so tests can shrink it.
+     */
+    private val bakeTimeoutMs: (pageCount: Int) -> Long = ::defaultBakeTimeoutMs,
 ) {
     /** Recognised pages by page index; a page with no text is stored with no blocks, not omitted. */
     private val pages = ConcurrentHashMap<Int, MokuroPage>()
@@ -195,7 +197,24 @@ class InlineOcrSession internal constructor(
      * download must not fail, or be marked `ERROR`, because OCR could not finish.
      */
     suspend fun bake(dir: UniFile, baseName: String, pageCount: Int): Boolean {
-        jobs.toList().forEach { it.join() }
+        // Bounded waiting is not optional: `bake` runs inside `Downloader.downloadChapter`, so a
+        // recognition that never returns (a stalled native call, a deadlocked suspension point) would
+        // leave the chapter `DOWNLOADING` forever — `areAllDownloadsFinished()` never turns true and
+        // the whole download queue stalls behind it. A timeout is "no bake": logged, the session is
+        // cancelled and false is returned, exactly like a failed page.
+        val timeoutMs = bakeTimeoutMs(pageCount)
+        val completed = withTimeoutOrNull(timeoutMs) {
+            jobs.toList().forEach { it.join() }
+            true
+        } ?: false
+        if (!completed) {
+            logcat(LogPriority.WARN) {
+                "InlineChapterOcr: chapter=${key.chapterId} did not finish within " +
+                    "${timeoutMs}ms; not baked"
+            }
+            cancel()
+            return false
+        }
 
         val ordered = if (pageCount <= 0 || failedPages.isNotEmpty() || pages.size != pageCount) {
             emptyList()
@@ -250,3 +269,24 @@ class InlineOcrSession internal constructor(
         scope.cancel()
     }
 }
+
+// KUN -->
+/**
+ * How long [InlineOcrSession.bake] may wait for a chapter's pages: one
+ * [PER_PAGE_BAKE_BUDGET_MS] per page — the same order as the reader's per-page OCR watchdog — capped
+ * at [MAX_BAKE_TIMEOUT_MS] so a 300-page chapter cannot hold the download queue for hours.
+ *
+ * Generous on purpose: the first page of a cold process pays for native engine init and model load,
+ * and a legitimate chapter is processed `parallelOcrLimit` pages at a time. Exceeding it means
+ * something is stuck, and the answer is to give up on the bake (the queue still owns the chapter),
+ * never to keep the download waiting.
+ */
+internal fun defaultBakeTimeoutMs(pageCount: Int): Long =
+    (pageCount.coerceAtLeast(1).toLong() * PER_PAGE_BAKE_BUDGET_MS).coerceAtMost(MAX_BAKE_TIMEOUT_MS)
+
+/** Per-page time `bake` allows a submitted recognition (60 s, like the reader's page watchdog). */
+private const val PER_PAGE_BAKE_BUDGET_MS = 60_000L
+
+/** Hard cap on one chapter's bake wait (15 min). */
+private const val MAX_BAKE_TIMEOUT_MS = 15 * 60_000L
+// KUN <--
