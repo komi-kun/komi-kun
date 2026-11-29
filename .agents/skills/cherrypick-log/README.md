@@ -85,23 +85,23 @@ row is stripped before the comparison), `mark HASH` takes any row, whatever its 
 copies a mihon commit is paired with it by the [rules above](#pairing-sy-commits-with-mihon-commits) — they apply to
 every additional upstream, not just SY — and shown as `↳ komikku`, sharing its original's status.
 
-Komikku is still the **base** upstream, not a peer, so it gets its own `since` (`2026-10-08` here, close to the
-current base commit — the global `2024-01-01` would list every Komikku commit back to 2024). Note that `--since`
-sets only the global date: a per-upstream `since` still wins for that upstream's rows.
+Komikku gets its own `since` (`2026-10-08` in `config.json` — the global `2024-01-01` would
+list every Komikku commit back to 2024). Note that `--since` sets only the global date: a per-upstream `since`
+still wins for that upstream's rows.
 
-The default is not to cherry-pick Komikku commit by commit. The fork's `master` descends from a Komikku commit and
-is normally advanced by merging `komikku/master` on a feature branch, which is what the `komikku-sync` skill does.
-Cherry-pick single Komikku commits when you want one change **without** taking the base forward — a fix the fork
-needs now while a full sync waits, or a partial sync — which is what `komikku-sync` falls back to for the commits it
-does want (`git cherry-pick -x`, then adapt to the fork).
+The default is not to cherry-pick Komikku commits at all: the fork takes a Komikku change only when it wants it,
+one `git cherry-pick -x` at a time, adapted to the fork — the procedure, the assessment rules and the marker
+obligations are in the `upstream-port` skill (`Komikku: a third upstream, ported not merged`). Cherry-pick the
+whole window when a batch is wanted; never fast-forward or merge `komikku/master` into `master`.
 
 The two interact, so check the log before picking:
 
-- A commit a sync already merged is `O` with `in history as komikku` only when the merge reached `master` as a
-  merge commit; a squash-merged sync leaves no ancestry, so its row stays blank and needs a hand mark. Don't
-  pick it again either way: the merge brought the change, and the pick would duplicate it.
-- After a sync, advance Komikku's `since` in `config.json` to the new base commit's date and re-run the generator
-  (`komikku-sync`, step 5): once `since` moves past the merged commits they are no longer listed, so their rows drop
+- A Komikku commit that was already ported is `O` through `hash of komikku` (the pick kept its trailer) or by a
+  hand mark; `in history as komikku` never fires for a listed row, because the Komikku commits that are ancestors
+  of `master` all predate `since`. Don't port it again: the pick brought the change, and a second pick duplicates
+  it.
+- Advance Komikku's `since` in `config.json` to the date of the newest Komikku commit the fork has taken, then
+  re-run the generator: once `since` moves past the ported commits they are no longer listed, so their rows drop
   out of the log. A Komikku commit older than `since` therefore has no row to mark — decide it by content instead.
 - A picked Komikku commit keeps its `(cherry picked from commit <sha>)` trailer as the pick evidence, and the
   markers follow `AGENTS.md`: Komikku code is `// KMK` (`-- KMK -->` in `.sq` / `.sqm`), and anything the fork
@@ -269,12 +269,12 @@ templates). Their note is `AI checked <date>: omitted - version bump only (<file
 | `partial_check_paths` | Per upstream, optional. List of repo-relative directories or files. A pick of that upstream's commits must carry its files under them to count as `O` ([Partial picks](#partial-picks)). Absent = all files. This fork: not set |
 | `partial_ignore_paths` | Per upstream, optional. List of repo-relative directories or files that a pick needn't carry. This fork: `CHANGELOG.md` and the SQLDelight `migrations/` folder on mihon |
 
-A **base / merge upstream** (in this fork: `komikku`, the project it is forked from) is listed as an
+`komikku` (`komikku-app/komikku`, the project this fork was forked from) is listed as an
 additional upstream too, but it does not get `O` for free: `in history as komikku` fires only for a listed
 commit that is an ancestor of the target branch, and no Komikku commit that is an ancestor of `master` here is
-a listed row. So a Komikku row is `O` through `hash of komikku` (the port kept the trailer) or a hand mark.
-Give it its own `since` close to the current base commit — otherwise every Komikku commit back to the global
-`since` would be listed — and advance that `since` whenever you sync the base forward. When a single Komikku
+a listed row. So a Komikku row is `O` through `hash of komikku` (the pick kept the trailer) or a hand mark.
+Give it its own `since` close to the Komikku commit the fork last took — otherwise every Komikku commit back to
+the global `since` would be listed — and advance that `since` as Komikku commits are taken. When a single Komikku
 commit does need cherry-picking, see
 [Komikku as a cherry-pick source](#komikku-as-a-cherry-pick-source).
 

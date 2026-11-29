@@ -14,7 +14,7 @@ in `docs/design/yomitan-manga-ocr-port.md` and `docs/design/implementation/00-im
 | `webgpuviewer` fork (reader coordinate accessors) | in-repo Maven repo `maven/`, pin in `gradle/libs.versions.toml` | MIT | tag `ocr-accessors-2` (base upstream `53`) |
 | Chimahon (port source: dictionary/OCR/Anki) | not vendored — reference only | GPL-3.0 | `Chimahon/chimahon` |
 
-For other dependency forks (e.g. `komi-kun/UniFile`) use `unifile-sync`; for the base/fork upstreams (Komikku/Mihon/TachiyomiSY) use `komikku-sync` / `upstream-port`.
+For other dependency forks (e.g. `komi-kun/UniFile`) use `unifile-sync`; for the upstreams (Mihon/TachiyomiSY/Komikku) use `upstream-port`.
 
 ---
 
