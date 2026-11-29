@@ -712,7 +712,9 @@ private fun ExtensionItemContentPreview() {
         sources = emptyList(),
         apkUrl = "Test",
         iconUrl = "",
-        store = ExtensionStore("https://komikku", "Komikku", "", KOMIKKU_SIGNATURE, ExtensionStore.Contact("", ""), false, null),
+        // KUN -->
+        store = ExtensionStore("https://komikku", "Komikku", "", KOMIKKU_SIGNATURE, ExtensionStore.Contact("", ""), false, null, null),
+        // KUN <--
     )
     val extLoaded = Extension.Loaded(
         name = "Tachiyomi",
@@ -723,7 +725,9 @@ private fun ExtensionItemContentPreview() {
         libVersion = 1.0,
         contentWarning = ContentWarning.NSFW,
         sources = emptyList(),
-        store = ExtensionStore("https://komikku", "Komikku", "", KOMIKKU_SIGNATURE, ExtensionStore.Contact("", ""), false, null),
+        // KUN -->
+        store = ExtensionStore("https://komikku", "Komikku", "", KOMIKKU_SIGNATURE, ExtensionStore.Contact("", ""), false, null, null),
+        // KUN <--
         pkgFactory = null,
         hasUpdate = false,
         isObsolete = false,
