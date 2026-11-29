@@ -44,6 +44,9 @@ import exh.md.utils.MdLang
 import exh.md.utils.MdUtil
 import exh.metadata.metadata.MangaDexSearchMetadata
 import exh.source.DelegatedHttpSource
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import mihon.app.di.appGraph
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -257,9 +260,13 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         return pageHandler.fetchPageList(chapter, usePort443Only(), dataSaver(), delegate)
     }
 
+    @OptIn(InternalCoroutinesApi::class)
     override suspend fun getImage(page: Page, existingSize: Long): Response {
-        val call = pageHandler.getImageCall(page, existingSize)
-        return call?.awaitSuccess() ?: super.getImage(page, existingSize)
+        val call = pageHandler.getImageCall(page, existingSize) ?: return super.getImage(page, existingSize)
+        // Like HttpSource.getImage, cancelling the caller cancels the call, so a read stalled on the connection fails
+        // instead of waiting for the read timeout
+        currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { if (it != null) call.cancel() }
+        return call.awaitSuccess()
     }
 
     @Deprecated("Use the suspend API instead", replaceWith = ReplaceWith("getImageUrl"))

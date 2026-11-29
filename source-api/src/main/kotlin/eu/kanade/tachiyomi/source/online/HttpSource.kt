@@ -18,6 +18,9 @@ import exh.pref.DelegateSourcePreferences
 import exh.source.DelegatedHttpSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -501,10 +504,14 @@ abstract class HttpSource : CatalogueSource {
     )
     protected open fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
 
+    @OptIn(InternalCoroutinesApi::class)
     /* SY --> protected <-- SY */
     open suspend fun getImage(page: Page, existingSize: Long = 0L): Response {
-        return client.newCachelessCallWithProgress(imageRequest(page), page, existingSize)
-            .awaitSuccess()
+        val call = client.newCachelessCallWithProgress(imageRequest(page), page, existingSize)
+        // The body is read after this returns, where cancelling the caller no longer reaches the call. Cancelling it
+        // fails a read stalled on the connection, which otherwise only ends at the read timeout.
+        currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { if (it != null) call.cancel() }
+        return call.awaitSuccess()
     }
 
     /**
