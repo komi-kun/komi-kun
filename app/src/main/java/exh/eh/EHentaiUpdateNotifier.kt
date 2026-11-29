@@ -35,7 +35,7 @@ class EHentaiUpdateNotifier(
      * Bitmap of the app for notifications.
      */
     private val notificationBitmap by lazy {
-        BitmapFactory.decodeResource(context.resources, R.drawable.komikku)
+        BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large)
     }
 
     /**

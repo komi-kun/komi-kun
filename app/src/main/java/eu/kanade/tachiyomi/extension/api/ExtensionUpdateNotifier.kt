@@ -42,7 +42,7 @@ class ExtensionUpdateNotifier(
             }
             setSmallIcon(MaterialSymbolsR.drawable.rounded_filled_extension)
             setColor(ContextCompat.getColor(context, R.color.ic_launcher))
-            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.komikku))
+            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
             setContentIntent(NotificationReceiver.openExtensionsPendingActivity(context))
             setAutoCancel(true)
         }

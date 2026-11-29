@@ -52,7 +52,7 @@ class DownloadWorker(private val context: Context, workerParams: WorkerParameter
             setContentTitle(applicationContext.getString(I18nR.string.download_notifier_downloader_title))
             setSmallIcon(android.R.drawable.stat_sys_download)
             setColor(ContextCompat.getColor(applicationContext, R.color.ic_launcher))
-            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.komikku))
+            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
         }.build()
         return ForegroundInfo(
             Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS,
