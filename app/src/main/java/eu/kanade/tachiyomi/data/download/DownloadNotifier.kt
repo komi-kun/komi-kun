@@ -36,7 +36,9 @@ class DownloadNotifier(
     private val progressNotificationBuilder by lazy {
         context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
             setColor(ContextCompat.getColor(context, R.color.ic_launcher))
-            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.komikku))
+            // KUN -->
+            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
+            // KUN <--
             setAutoCancel(false)
             setOnlyAlertOnce(true)
         }

@@ -62,7 +62,9 @@ class SaveImageNotifier(private val context: Context) {
      * Bitmap of the app for notifications.
      */
     private val notificationBitmap by lazy {
-        BitmapFactory.decodeResource(context.resources, R.drawable.komikku)
+        // KUN -->
+        BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large)
+        // KUN <--
     }
     // KMK <--
 

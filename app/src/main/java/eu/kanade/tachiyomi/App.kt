@@ -302,7 +302,9 @@ class App :
                         setContentText(stringResource(MR.strings.notification_incognito_text))
                         setSmallIcon(R.drawable.ic_glasses_with_hat_24dp)
                         setColor(ContextCompat.getColor(applicationContext, R.color.ic_launcher))
-                        setLargeIcon(BitmapFactory.decodeResource(applicationContext.resources, R.drawable.komikku))
+                        // KUN -->
+                        setLargeIcon(BitmapFactory.decodeResource(applicationContext.resources, R.drawable.ic_notification_large))
+                        // KUN <--
                         setOngoing(true)
 
                         val pendingIntent = PendingIntent.getBroadcast(

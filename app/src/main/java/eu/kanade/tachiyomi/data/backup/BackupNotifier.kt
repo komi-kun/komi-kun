@@ -37,7 +37,9 @@ class BackupNotifier(
     ) {
         setSmallIcon(R.drawable.ic_komikku)
         setColor(ContextCompat.getColor(context, R.color.ic_launcher))
-        setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.komikku))
+        // KUN -->
+        setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
+        // KUN <--
         setAutoCancel(false)
         setOngoing(true)
         setOnlyAlertOnce(true)
@@ -48,7 +50,9 @@ class BackupNotifier(
     ) {
         setSmallIcon(R.drawable.ic_komikku)
         setColor(ContextCompat.getColor(context, R.color.ic_launcher))
-        setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.komikku))
+        // KUN -->
+        setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
+        // KUN <--
         setAutoCancel(false)
     }
 
