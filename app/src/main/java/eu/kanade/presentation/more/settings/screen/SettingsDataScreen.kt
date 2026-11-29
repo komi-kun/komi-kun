@@ -60,6 +60,8 @@ import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.util.system.DeviceUtil
+import eu.kanade.tachiyomi.util.system.launchOrToast
+import eu.kanade.tachiyomi.util.system.startActivityOrToast
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.CancellationException
@@ -219,7 +221,7 @@ data object SettingsDataScreen : SearchableSettings {
                     // KMK -->
                     allowAccessStorage(context, storagePref) {
                         // KMK <--
-                        pickStorageLocation.launch(null)
+                        pickStorageLocation.launchOrToast(context, null)
                     }
                 } catch (_: Exception) {
                     context.toast(MR.strings.file_picker_error)
@@ -288,7 +290,7 @@ data object SettingsDataScreen : SearchableSettings {
                                                 if (DeviceUtil.isMiui && DeviceUtil.isMiuiOptimizationDisabled()) {
                                                     context.toast(MR.strings.restore_miui_warning)
                                                 }
-                                                chooseBackup.launch(arrayOf("*/*"))
+                                                chooseBackup.launchOrToast(context, arrayOf("*/*"))
                                             } else {
                                                 context.toast(MR.strings.restore_in_progress)
                                             }
@@ -460,7 +462,7 @@ data object SettingsDataScreen : SearchableSettings {
                 options = exportOptions,
                 onConfirm = { options ->
                     exportOptions = options
-                    saveFileLauncher.launch("komikku_library.csv")
+                    saveFileLauncher.launchOrToast(context, "komikku_library.csv")
                 },
                 onDismissRequest = { showDialog = false },
             )
@@ -689,8 +691,7 @@ data object SettingsDataScreen : SearchableSettings {
             Preference.PreferenceItem.TextPreference(
                 title = stringResource(SYMR.strings.pref_google_drive_sign_in),
                 onClick = {
-                    val intent = googleDriveSync.getSignInIntent()
-                    context.startActivity(intent)
+                    context.startActivityOrToast(googleDriveSync.getSignInIntent())
                 },
             ),
             getGoogleDrivePurge(),
