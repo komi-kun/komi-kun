@@ -1,6 +1,6 @@
 ---
 name: upstream-port
-description: Port one or more upstream commits (Mihon / TachiyomiSY) into komi-kun on a feature branch — decide whether a commit is worth picking, cherry-pick it, adapt it to the fork, apply the correct provenance markers, verify the build, and open the PR. Use when asked to pull in / port / cherry-pick upstream changes, act on cherrypick_log.md rows, or bring a Mihon/TachiyomiSY feature into this fork. For the base upstream (Komikku) use the komikku-sync skill instead.
+description: Port one or more upstream commits (Mihon / TachiyomiSY / Komikku) into komi-kun on a feature branch — decide whether a commit is worth picking, cherry-pick it, adapt it to the fork, apply the correct provenance markers, verify the build, and open the PR. Use when asked to pull in / port / cherry-pick upstream changes, act on cherrypick_log.md rows, or bring a Mihon/TachiyomiSY/Komikku feature or fix into this fork.
 ---
 
 # Porting upstream commits into komi-kun
@@ -10,8 +10,10 @@ the other half: *"take the ones that make sense and bring them in."* Read `FORK.
 workflow", "Provenance markers") and `AGENTS.md` ("Fork markers", "Internationalization") first —
 they are the rulebook.
 
-Upstreams (see `FORK.md`): `mihon` (`mihon/main`), `tachiyomiSY` (`tachiyomiSY/master`), and the base
-`komikku` (`komikku/master`, handled by `komikku-sync`).
+Upstreams (see `FORK.md`): `mihon` (`mihon/main`), `tachiyomiSY` (`tachiyomiSY/master`) and `komikku`
+(`komikku/master`). All three are cherry-pick sources: Komikku is the project this fork was forked from,
+but it is ported from commit by commit like the other two, never fast-forwarded or merged wholesale —
+see [§7](#7-komikku-a-third-upstream-ported-not-merged) for what is specific to it.
 
 ## 1. Decide what to pick
 
@@ -155,3 +157,60 @@ sync, not new fork code.
   never hand-edit the table. Refreshing the log is **not** enough: the squash merge can drop the
   trailer, so the rows stay blank and the next reader mistakes them for a backlog.
 - If a whole class of markers was wrong, fix it in the same PR rather than leaving it stale.
+
+## 7. Komikku: a third upstream, ported not merged
+
+Komikku (`komikku`, `komikku-app/komikku`) is the project this fork was forked from, and the fork no longer
+tracks it forward: it is a third cherry-pick source, configured as an `additional_upstreams` entry in
+`.agents/skills/cherrypick-log/config.json` alongside `tachiyomiSY`. Do **not** fast-forward or merge
+`komikku/master` into `master` — pick the commits that are worth having, exactly as for Mihon and SY.
+
+### See what is pending
+
+```bash
+git fetch komikku master
+git rev-list --count master..komikku/master        # how far behind the fork is
+git log --oneline --no-merges master..komikku/master
+```
+
+The graph query is the reliable source: a date filter misses a Komikku commit whose committer date is old
+(a pick that was merged late). Komikku's rows are in `cherrypick_log.md` like any other upstream's, and
+`uncertain --repo komikku` filters to them. Its `since` is per-upstream and is kept close to the Komikku
+commit the fork last took, so a commit older than `since` has no row — decide those by content (see
+"Verify presence by content, not by the log").
+
+### Assess a Komikku commit
+
+Use the content rules above, plus three Komikku-specific ones:
+
+- **It is often already here.** The fork ports Mihon directly, so a Komikku commit that cherry-picks a
+  Mihon commit is frequently already present under another hash — open the fork's file before picking.
+- **Metro DI.** Komikku's `AppModule.kt` / `*DomainModule.kt` do not exist here: the wiring lives in
+  `mihon/app/di/AppBindings.kt` (+ `AppGraph.kt`) and
+  `data/src/main/java/tachiyomi/data/DatabaseBindings.kt`. Adapt such commits instead of copying them.
+- **SQLDelight.** `*.sq` and `migrations/*.sqm` carry SyncYomi deltas here — reconcile, don't clobber, and
+  append a **new** migration at the next number rather than editing an existing one (§5 gates it).
+
+### Pull them in
+
+```bash
+git checkout -b chore/komikku-<what> master
+git cherry-pick -x <sha>        # chronological order, same as any port
+```
+
+- A whole batch is fine — a Komikku window is usually dozens of commits — but keep it cherry-picks, so
+  every commit keeps its `(cherry picked from commit <sha>)` trailer and the log stays honest. The one
+  exception is a commit that has no single upstream commit to cite (a PR-merge commit): record the prose
+  provenance in the message instead.
+- Conflict? Resolve by adapting to the fork — **never** revert a Komikku/SY feature to make a pick apply.
+- Markers (§3): Komikku code is `// KMK` (`-- KMK -->` / `-- KMK <--` in `.sq` / `.sqm`), and anything the
+  fork adapts inside it is a nested `// KUN` block. Komikku strings stay in `i18n-kmk/` (`KMR`).
+- A Komikku commit that itself picks a TachiyomiSY or Mihon commit keeps that upstream's provenance; when
+  the underlying commit is listed on its own too, prefer its own row and let the copy share the status.
+
+### Verify and log
+
+Verification is §5, plus `:data:verifyDebugDatabaseMigration` whenever a `.sq` / `.sqm` came with the pick,
+and §6 for the log: mark the ported Komikku rows with the script's `mark` command — Komikku rows are `O`
+through `hash of komikku` or a hand mark, never for free, so a blank row after a port is a missing mark,
+not evidence the change is absent.

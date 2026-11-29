@@ -1,16 +1,16 @@
 # komi-kun — personal fork of Komikku
 
 This repository is a **personal vendoring fork of
-[Komikku](https://github.com/komikku-app/komikku)**. It intends to stay a superset of Komikku while also
-tracking two further upstreams. This file documents the upstreams, the provenance markers, and the
-workflow that keeps future porting cheap. `AGENTS.md` is still the mandatory rulebook for code style,
-markers and i18n — read it first; this file only adds the fork's upstream topology.
+[Komikku](https://github.com/komikku-app/komikku)**. It takes code from three upstreams — Komikku, Mihon and
+TachiyomiSY — all of them by cherry-pick, none of them tracked forward. This file documents the upstreams, the
+provenance markers, and the workflow that keeps future porting cheap. `AGENTS.md` is still the mandatory rulebook
+for code style, markers and i18n — read it first; this file only adds the fork's upstream topology.
 
 ## Upstreams
 
 | Role | Remote | Branch | What we take |
 |------|--------|--------|--------------|
-| Base upstream (the fork's parent) | `komikku` (`komikku-app/komikku`) | `master` | Everything. Our `master` is a Komikku commit; fast-forward it from `komikku/master` regularly. |
+| Fork origin, third cherry-pick source | `komikku` (`komikku-app/komikku`) | `master` | Whatever the fork still wants, cherry-picked individually like the other two. The fork is not tracked forward from `komikku/master`: there is no base commit to fast-forward and no regular wholesale sync. |
 | This fork | `origin` (`komi-kun/komi-kun`) | `master` | Our own work lives on feature branches, not on `master`. |
 | Additional upstream (primary) | `mihon` (`mihonapp/mihon`) | `main` | Bug fixes and features, cherry-picked individually. |
 | Additional upstream (secondary) | `tachiyomiSY` (`jobobby04/TachiyomiSY`) | `master` | Sync and SY features the fork wants, cherry-picked individually. |
@@ -36,8 +36,8 @@ upstream** — they never mark upstream code itself. Rules (extending `AGENTS.md
 | Mihon upstream (base) | no block marker — keep the commit's `(cherry picked from commit <sha>)` trailer |
 | Changes *we* make inside an inherited `// KMK` / `// SY` / `// EXH` block | nest a `// KUN -->` … `// KUN <--` block inside it |
 
-- `// KMK` is **not** this fork's marker: it means the code came from the **Komikku** upstream (this
-  repo's base). komi-kun's own code uses `// KUN`.
+- `// KMK` is **not** this fork's marker: it means the code came from the **Komikku** upstream. komi-kun's
+  own code uses `// KUN`.
 - New strings go to `i18n-kun/.../base/strings.xml` and are referenced via `KUNMR` (`AGENTS.md`).
   Weblate is **not** connected to this repo, so non-`base` locales are maintained here: translation
   updates arrive by porting upstream translation commits, and new strings ship with best-effort
@@ -46,7 +46,7 @@ upstream** — they never mark upstream code itself. Rules (extending `AGENTS.md
 - A pure cherry-pick needs no marker: the trailing `(cherry picked from commit <sha>)` is the
   provenance, and `update_cherrypick_log.py` detects it as `O`.
 
-## Porting workflow (Mihon / TachiyomiSY → this fork)
+## Porting workflow (Mihon / TachiyomiSY / Komikku → this fork)
 
 1. `python3 .agents/skills/cherrypick-log/update_cherrypick_log.py` — refresh the log.
 2. Review the `?` rows (and, when asked, the empty ones) with the `cherrypick-log` skill; mark
