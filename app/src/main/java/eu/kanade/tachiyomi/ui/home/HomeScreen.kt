@@ -180,6 +180,16 @@ fun HomeScreen() {
         NavigationSuiteType.NavigationBar
     }
     val navigationSuiteState = rememberNavigationSuiteScaffoldState()
+    // KUN -->
+    // The library and updates tabs request the change by posting `ShowBottomNavEvent` on the
+    // Navigation 3 result bus; `feedTab` calls `showBottomNav(...)`. Both funnel into the one channel
+    // collected below, so `navigationSuiteState` has a single owner and the two callers cannot
+    // disagree. Without this consumer the event was sent and dropped: entering selection mode no
+    // longer hid the navigation suite, so a tab could be tapped mid-selection and drop the selection.
+    ResultEffect<ShowBottomNavEvent> {
+        showBottomNavEvent.trySend(it.visible)
+    }
+    // KUN <--
     LaunchedEffect(navigationSuiteState, tabletUi) {
         if (tabletUi) navigationSuiteState.show()
         showBottomNavEvent.receiveAsFlow().collectLatest { show ->
@@ -485,7 +495,13 @@ suspend fun showBottomNav(show: Boolean) {
     showBottomNavEvent.send(show)
 }
 
-private val showBottomNavEvent = Channel<Boolean>()
+/**
+ * Conflated so a non-suspending writer — the `ResultEffect<ShowBottomNavEvent>` consumer above —
+ * can always post the latest request with `trySend`: on a rendezvous channel that call only
+ * succeeds while the collector is suspended in `receive`, so an event sent between two collections
+ * would be dropped. Only the newest visibility matters, so nothing is lost.
+ */
+private val showBottomNavEvent = Channel<Boolean>(Channel.CONFLATED)
 // KUN <--
 
 sealed interface TabEvent {
@@ -510,7 +526,14 @@ sealed interface TabEvent {
 @Suppress("ConstPropertyName")
 private const val TabFadeDuration = 200
 
+// KUN -->
+/**
+ * Posted on the result bus by the library and updates tabs: `visible = false` while their selection
+ * mode is on, so the navigation suite hides. Consumed by `HomeScreen`, which forwards it to
+ * `showBottomNavEvent`.
+ */
 data class ShowBottomNavEvent(val visible: Boolean)
+// KUN <--
 
 data class TabOptions(
     val title: String,
