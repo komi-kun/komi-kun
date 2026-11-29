@@ -35,7 +35,9 @@ class ExtensionInstallService : Service() {
         val notification = notificationBuilder(Notifications.CHANNEL_EXTENSIONS_UPDATE) {
             setSmallIcon(R.drawable.ic_komikku)
             setColor(ContextCompat.getColor(applicationContext, R.color.ic_launcher))
+            // KUN -->
             setLargeIcon(BitmapFactory.decodeResource(applicationContext.resources, R.drawable.ic_notification_large))
+            // KUN <--
             setAutoCancel(false)
             setOngoing(true)
             setShowWhen(false)

@@ -25,7 +25,9 @@ internal class AppUpdateNotifier(private val context: Context) {
 
     private val notificationBuilder = context.notificationBuilder(Notifications.CHANNEL_APP_UPDATE) {
         setColor(ContextCompat.getColor(context, R.color.ic_launcher))
+        // KUN -->
         setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
+        // KUN <--
     }
 
     /**

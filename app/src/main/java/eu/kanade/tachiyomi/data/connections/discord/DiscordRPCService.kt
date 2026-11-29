@@ -150,7 +150,9 @@ class DiscordRPCService : Service() {
         val builder = context.notificationBuilder(Notifications.CHANNEL_DISCORD_RPC) {
             setSmallIcon(R.drawable.ic_discord_24dp)
             setColor(ContextCompat.getColor(context, R.color.ic_launcher))
+            // KUN -->
             setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large))
+            // KUN <--
             setContentText(context.getString(KmrR.string.pref_discord_rpc))
             // KMK -->
             setContentTitle(context.getString(I18nR.string.app_name))

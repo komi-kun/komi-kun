@@ -71,7 +71,9 @@ class LibraryUpdateNotifier(
      * Bitmap of the app for notifications.
      */
     private val notificationBitmap by lazy {
+        // KUN -->
         BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large)
+        // KUN <--
     }
 
     /**
