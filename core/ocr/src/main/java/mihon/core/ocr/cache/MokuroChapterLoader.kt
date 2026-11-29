@@ -37,28 +37,55 @@ object MokuroChapterLoader {
         return Mokuro.convertMokuroBlocks(page).takeIf { it.isNotEmpty() }
     }
 
-    /**
-     * Picks the `.mokuro` name to use from the [presentNames] available around a chapter location.
-     *
-     * Priority (fix B1 discovery): the exact chapter name (`<name>.mokuro`), then the stem for an
-     * archive (`<stem>.mokuro`, e.g. `Chapter 1.cbz` → `Chapter 1.mokuro`), then any `.mokuro`
-     * (sorted, so a directory holding a single sidecar resolves deterministically).
-     */
-    fun selectSidecar(
-        chapterName: String,
-        presentNames: Collection<String>,
-    ): String? {
-        val exact = "$chapterName$MOKURO_EXTENSION"
-        presentNames.firstOrNull { it.equals(exact, ignoreCase = true) }?.let { return it }
+    // KUN -->
 
+    /**
+     * Where a chapter's `.mokuro` lives: its name and whether it is *inside* the chapter artifact (a
+     * CBZ entry, or a file in the chapter directory) rather than beside it.
+     */
+    data class SidecarLocation(val name: String, val insideChapter: Boolean)
+
+    /**
+     * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact.
+     *
+     * [insideNames] are the names the artifact itself holds (a CBZ's entries, or the files of a
+     * chapter directory) and [siblingNames] the names beside it. A bake writes `<stem>.mokuro` into
+     * the chapter, which matches by stem for a CBZ (`Chapter 1.cbz` → `Chapter 1.mokuro`) or exactly
+     * for a directory, so the embedded copy wins over a stale sibling the user dropped next to it.
+     *
+     * The priority is **exact chapter name → archive stem → any `.mokuro`** (the last arm sorted, so a
+     * directory holding a single sidecar resolves deterministically), and each arm is resolved inside
+     * the artifact first and beside it second. Resolving arm by arm is what keeps an unrelated
+     * `foo.mokuro` inside the chapter from outranking a correctly named `Chapter 1.mokuro` sibling.
+     *
+     * This is the **only** sidecar selector: it used to sit beside a single-set `selectSidecar` that
+     * re-implemented the same three arms, and the two disagreed about that priority.
+     */
+    fun selectSidecarLocation(
+        chapterName: String,
+        insideNames: Collection<String>,
+        siblingNames: Collection<String>,
+    ): SidecarLocation? {
         val stem = chapterName.substringBeforeLast('.', missingDelimiterValue = chapterName)
-        if (stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true)) {
-            val byStem = "$stem$MOKURO_EXTENSION"
-            presentNames.firstOrNull { it.equals(byStem, ignoreCase = true) }?.let { return it }
+        val wantedNames = listOfNotNull(
+            "$chapterName$MOKURO_EXTENSION",
+            "$stem$MOKURO_EXTENSION".takeIf { stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true) },
+        )
+
+        wantedNames.forEach { wanted ->
+            insideNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = true) }
+            siblingNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = false) }
         }
 
-        return presentNames
-            .filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
-            .minOrNull()
+        insideNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = true) }
+        siblingNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = false) }
+        return null
     }
+
+    private fun Collection<String>.named(wanted: String): String? =
+        firstOrNull { it.equals(wanted, ignoreCase = true) }
+
+    private fun Collection<String>.mokuroNames(): List<String> =
+        filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
+    // KUN <--
 }
