@@ -96,7 +96,7 @@ import tachiyomi.presentation.core.util.shouldExpandFAB
  * @param mangaIds IDs of the manga that will be migrated using the sources configured on this screen.
  */
 @Composable
-fun MigrationConfigScreen(mangaIds: Collection<Long>) {
+fun MigrationConfigScreen(mangaIds: List<Long>) {
     val navigator = LocalNavigator.current
 
     val viewModel = metroViewModel<MigrationConfigViewModel>()

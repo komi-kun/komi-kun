@@ -201,7 +201,7 @@ fun LibraryTab() {
                         context.toast(SYMR.strings.no_valid_entry)
                     } else {
                         // KMK <--
-                        navigator.push(MigrationConfigRoute(selection))
+                        navigator.push(MigrationConfigRoute(selection.toList()))
                     }
                 },
                 // KMK -->
