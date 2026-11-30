@@ -15,6 +15,7 @@ import androidx.core.net.toUri
 import eu.kanade.presentation.webview.EhLoginWebViewScreen
 import eu.kanade.presentation.webview.components.IgneousDialog
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.system.WebViewUtil
 import eu.kanade.tachiyomi.util.system.toast
@@ -31,6 +32,8 @@ import java.util.Locale
  */
 class EhLoginActivity : BaseActivity() {
     private val exhPreferences: ExhPreferences get() = appGraph.exhPreferences
+
+    @Inject private lateinit var network: NetworkHelper
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -61,6 +64,7 @@ class EhLoginActivity : BaseActivity() {
 
             EhLoginWebViewScreen(
                 onUp = { finish() },
+                userAgent = network.defaultUserAgentProvider(),
                 onPageFinished = { view, url -> onPageFinished(view, url, igneous) },
                 onClickRecheckLoginStatus = ::recheckLoginStatus,
                 onClickAlternateLoginPage = ::alternateLoginPage,
