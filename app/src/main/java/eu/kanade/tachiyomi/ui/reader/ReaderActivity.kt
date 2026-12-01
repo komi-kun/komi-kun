@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -76,6 +77,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.getSystemService
@@ -400,6 +402,9 @@ class ReaderActivity : BaseActivity() {
     }
     // KUN <--
 
+    /** Whether the reader is scrolling or turning pages on its own, until a touch, a key or the menu stops it. */
+    private var isAutoScrolling by mutableStateOf(false)
+
     /**
      * Called when the activity is created. Initializes the presenter and configuration.
      */
@@ -626,13 +631,25 @@ class ReaderActivity : BaseActivity() {
                     .focusable()
                     .pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             navigationOverlayState.hide()
+                            if (!isAutoScrolling) return@awaitEachGesture
+                            isAutoScrolling = false
+                            // A touch that stops auto scrolling does only that, not also turn a page or open the menu
+                            down.consume()
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
                         }
                     }
-                    .then(if (general.keepScreenOn) Modifier.keepScreenOn() else Modifier),
+                    .then(if (general.keepScreenOn || isAutoScrolling) Modifier.keepScreenOn() else Modifier),
             ) {
                 ReaderViewer()
+
+                if (isAutoScrolling) {
+                    AutoScroll()
+                }
 
                 if (isLoadingViewer) {
                     // KUN --> R20: the seed reaches this spinner from ReaderScreen's ambient theme
@@ -1001,6 +1018,7 @@ class ReaderActivity : BaseActivity() {
 
     override fun onPause() {
         viewModel.saveHistory()
+        isAutoScrolling = false
 
         // AM (DISCORD) -->
         updateDiscordRPC(exitingReader = true)
@@ -1060,6 +1078,52 @@ class ReaderActivity : BaseActivity() {
     }
 
     /**
+     * Scrolls a screen's height, or turns a page, every [ReaderPreferences.autoScrollInterval] seconds.
+     */
+    @Composable
+    private fun AutoScroll() {
+        val viewer by viewerFlow.collectAsState()
+        val interval by readerPreferences.autoScrollInterval.collectAsState()
+        val screenHeight = LocalWindowInfo.current.containerSize.height
+        LaunchedEffect(viewer, interval, screenHeight) {
+            val current = viewer ?: return@LaunchedEffect
+            if (!current.isScrollable) {
+                while (true) {
+                    delay(interval.seconds)
+                    current.moveForward()
+                }
+            }
+            // Each frame scrolls by how long it took, so the speed holds at any refresh rate
+            var lastFrame = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { frame ->
+                    val seconds = (frame - lastFrame) / NANOS_PER_SECOND
+                    current.scrollBy(screenHeight * seconds / interval)
+                    lastFrame = frame
+                }
+            }
+        }
+    }
+
+    private fun startAutoScroll() {
+        isAutoScrolling = true
+        hideMenu()
+    }
+
+    private fun changeAutoScrollInterval(by: Int) {
+        val interval = (readerPreferences.autoScrollInterval.get() + by)
+            .coerceIn(ReaderPreferences.AUTO_SCROLL_INTERVALS)
+        readerPreferences.autoScrollInterval.set(interval)
+        val text = if (viewer?.isScrollable == true) {
+            MR.plurals.auto_scroll_interval
+        } else {
+            MR.plurals.auto_flip_interval
+        }
+        menuToggleToast?.cancel()
+        menuToggleToast = toast(pluralStringResource(text, interval, interval))
+    }
+
+    /**
      * Handles a key [event] before anything else in the reader. Movement happens on key up.
      */
     private fun onKeyEvent(event: KeyEvent): Boolean {
@@ -1105,16 +1169,23 @@ class ReaderActivity : BaseActivity() {
             // KUN <--
             Key.Menu -> Action.MENU
             Key.N -> {
-                if (isUp) loadNextChapter()
+                if (isUp) {
+                    isAutoScrolling = false
+                    loadNextChapter()
+                }
                 return true
             }
             Key.P -> {
-                if (isUp) loadPreviousChapter()
+                if (isUp) {
+                    isAutoScrolling = false
+                    loadPreviousChapter()
+                }
                 return true
             }
             else -> return false
         }
         if (isUp) {
+            isAutoScrolling = false
             when (action) {
                 Action.MENU -> toggleMenu()
                 Action.FORWARD -> viewer.moveForward()
@@ -1317,6 +1388,7 @@ class ReaderActivity : BaseActivity() {
         )
         val verticalNavigatorOnLeft by readerPreferences.verticalNavigatorOnLeft.collectAsState()
         val verticalNavigatorHeight by readerPreferences.verticalNavigatorHeight.collectAsState()
+        val autoScroll by readerPreferences.autoScroll.collectAsState()
 
         ReaderAppBars(
             visible = state.menuVisible,
@@ -1358,6 +1430,11 @@ class ReaderActivity : BaseActivity() {
             onPageIndexChangeFinished = {
                 isScrollingThroughPages = false
             },
+
+            showAutoScrollControls = autoScroll,
+            onAutoScrollFaster = { changeAutoScrollInterval(-1) },
+            onStartAutoScroll = ::startAutoScroll,
+            onAutoScrollSlower = { changeAutoScrollInterval(1) },
 
             readingMode = ReadingMode.fromPreference(
                 viewModel.getMangaReadingMode(resolveDefault = false),
@@ -1679,6 +1756,8 @@ class ReaderActivity : BaseActivity() {
         (viewer as? WebtoonViewer)?.setAutoScrollUiBlocked(visible)
         // KUN <--
         if (visible) {
+            // The end of the last chapter shows it too
+            isAutoScrolling = false
             windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
         } else if (readerPreferences.fullscreen.get()) {
             windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -2276,4 +2355,7 @@ private fun viewerColorFilter(grayscale: Boolean, invertedColors: Boolean): Colo
     }
     return ColorFilter.colorMatrix(matrix)
 }
+
 // KUN <--
+
+private const val NANOS_PER_SECOND = 1_000_000_000f
