@@ -23,6 +23,7 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.AppBarTitle
 import eu.kanade.presentation.components.BulkSelectionToolbar
 import eu.kanade.presentation.components.SearchToolbar
+import eu.kanade.presentation.util.animateItemFastScroll
 import eu.kanade.tachiyomi.ui.browse.BulkFavoriteViewModel
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.FilterList
@@ -230,7 +231,7 @@ fun SourceFeedList(
         ) { item ->
             // KMK <--
             GlobalSearchResultItem(
-                modifier = Modifier.animateItem(),
+                modifier = Modifier.animateItemFastScroll(),
                 title =
                 // KMK -->
                 if (item !is SourceFeedUI.SourceSavedSearch) {
