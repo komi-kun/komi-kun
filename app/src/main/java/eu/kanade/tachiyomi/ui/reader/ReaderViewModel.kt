@@ -909,7 +909,7 @@ class ReaderViewModel(
         val nextChapter = state.value.viewerChapters?.nextChapter?.chapter ?: return
 
         // KMK -->
-        val mangas = state.value.mergedManga ?: mapOf(manga.id to manga)
+        val mangas = state.value.mergedManga?.takeIf { it.isNotEmpty() } ?: mapOf(manga.id to manga)
         val nextChapterManga = mangas[nextChapter.mangaId] ?: return
         // KMK <--
 
