@@ -1,5 +1,6 @@
 package tachiyomi.domain.manga.model
 
+import kotlinx.serialization.json.JsonObject
 import mihon.domain.common.PartialUpdate
 import kotlin.time.Instant
 
@@ -17,7 +18,7 @@ class MangaUpdate(val id: Long, block: MangaUpdate.() -> Unit) : PartialUpdate()
     var version: Long? by field(null)
     var notes: String? by field(null)
     // SY -->
-    var filteredScanlators: List<String>? by field(null)
+    var memo: JsonObject? by field(null)
     // SY <--
 
     init {

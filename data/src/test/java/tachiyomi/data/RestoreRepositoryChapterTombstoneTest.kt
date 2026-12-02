@@ -44,7 +44,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = orphanedDownloadCleaner,
                 )
 
@@ -103,7 +102,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = orphanedDownloadCleaner,
                 )
 
@@ -161,7 +159,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = orphanedDownloadCleaner,
                 )
 
@@ -232,7 +229,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
 
@@ -283,7 +279,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = orphanedDownloadCleaner,
                 )
 
@@ -330,7 +325,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
 
@@ -376,7 +370,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
 
@@ -436,7 +429,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
 
@@ -504,7 +496,6 @@ class RestoreRepositoryChapterTombstoneTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
 

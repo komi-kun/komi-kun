@@ -7,7 +7,6 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import exh.metadata.metadata.base.FlatMetadata
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,7 +30,6 @@ import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaUserInfoUpdate
 import tachiyomi.domain.manga.model.toMangaUserInfoUpdate
 import tachiyomi.domain.manga.repository.MangaMergeRepository
-import tachiyomi.domain.manga.repository.MangaMetadataRepository
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.track.model.Track
 import tachiyomi.domain.track.repository.TrackRepository
@@ -46,9 +44,6 @@ class RestoreRepositoryImpl(
     private val mangaRepository: MangaRepository,
     private val chapterRepository: ChapterRepository,
     private val trackRepository: TrackRepository,
-    // SY -->
-    private val mangaMetadataRepository: MangaMetadataRepository,
-    // SY <--
     // KUN -->
     private val orphanedDownloadCleaner: OrphanedDownloadCleaner,
     // KUN <--
@@ -105,10 +100,6 @@ class RestoreRepositoryImpl(
                     ),
                 )
                 // KUN <--
-            }
-            if (isSync) {
-                database.mangaQueries.resetIsSyncing()
-                database.chapterQueries.resetIsSyncing()
             }
         }
         // KUN -->
@@ -205,7 +196,6 @@ class RestoreRepositoryImpl(
             entry.mergedMangaReferencesIncluded,
             // KUN <--
         )
-        entry.flatMetadata?.let { restoreFlatMetadata(manga.id, it) }
         // KUN -->
         if (restoreCustomInfo) {
             val incoming = entry.manga.toMangaUserInfoUpdate().copy(id = manga.id)
@@ -1009,30 +999,6 @@ class RestoreRepositoryImpl(
         }
     }
     // KUN <--
-
-    private suspend fun restoreFlatMetadata(mangaId: Long, flatMetadata: FlatMetadata) {
-        // KUN -->
-        // Mirrors the previous GetFlatMetadataById/InsertFlatMetadata interactors, which swallowed
-        // failures so a broken metadata entry could not abort the whole restore.
-        val existing = try {
-            mangaMetadataRepository.getMetadataById(mangaId)
-        } catch (e: Exception) {
-            null
-        }
-        if (existing != null) return
-        try {
-            mangaMetadataRepository.insertFlatMetadata(
-                flatMetadata.copy(
-                    metadata = flatMetadata.metadata.copy(mangaId = mangaId),
-                    tags = flatMetadata.tags.map { it.copy(mangaId = mangaId) },
-                    titles = flatMetadata.titles.map { it.copy(mangaId = mangaId) },
-                ),
-            )
-        } catch (e: Exception) {
-            // Empty
-        }
-        // KUN <--
-    }
 
     // KUN -->
     /**

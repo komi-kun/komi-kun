@@ -40,6 +40,8 @@ import eu.kanade.tachiyomi.util.system.workManager
 import exh.log.xLogE
 import exh.md.utils.FollowStatus
 import exh.md.utils.MdUtil
+import exh.metadata.metadata.toMemoMetadata
+import exh.metadata.metadata.withSyMetadata
 import exh.source.LIBRARY_UPDATE_EXCLUDED_SOURCES
 import exh.source.MERGED_SOURCE_ID
 import exh.source.mangaDexSourceIds
@@ -94,9 +96,10 @@ import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.interactor.GetLibraryManga
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.GetMergedMangaForDownloading
-import tachiyomi.domain.manga.interactor.InsertFlatMetadata
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
+import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.model.SourceNotInstalledException
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
@@ -141,7 +144,7 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
 
     @Inject private lateinit var getFavorites: GetFavorites
 
-    @Inject private lateinit var insertFlatMetadata: InsertFlatMetadata
+    @Inject private lateinit var mangaRepository: MangaRepository
 
     @Inject private lateinit var networkToLocalManga: NetworkToLocalManga
 
@@ -717,8 +720,14 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
                     }
                 // KMK <--
 
-                metadata.mangaId = dbManga.id
-                insertFlatMetadata.await(metadata)
+                mangaRepository.update(
+                    MangaUpdate(dbManga.id) {
+                        // KUN -->
+                        // Merge to keep other namespaces in the memo instead of replacing it.
+                        memo = dbManga.memo.withSyMetadata(metadata.toMemoMetadata())
+                        // KUN <--
+                    },
+                )
             }
 
         notifier.cancelProgressNotification()

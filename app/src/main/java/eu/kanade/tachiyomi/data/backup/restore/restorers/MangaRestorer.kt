@@ -4,6 +4,8 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import exh.EXHMigrations
+import exh.metadata.metadata.syMetadata
+import exh.metadata.metadata.withSyMetadata
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -73,12 +75,19 @@ class MangaRestorer(
         // KUN <--
 
         val entries = backupMangas.map { backupManga ->
-            var manga = backupManga.getMangaImpl()
-            // SY -->
-            manga = EXHMigrations.migrateBackupEntry(manga)
-            // SY <--
             RestoredManga(
-                manga = manga,
+                // SY -->
+                manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl()).let { manga ->
+                    // Old backups carry metadata in flatMetadata; fold it into the memo if not already there
+                    backupManga.flatMetadata?.let { flat ->
+                        if (manga.memo.syMetadata() == null) {
+                            manga.copy(memo = manga.memo.withSyMetadata(flat.toMemoMetadata()))
+                        } else {
+                            manga
+                        }
+                    } ?: manga
+                },
+                // SY <--
                 chapters = backupManga.chapters.map { it.toChapterImpl() },
                 // KUN -->
                 categoryIds = if (restoreCategories) {
@@ -133,7 +142,6 @@ class MangaRestorer(
                 // KUN -->
                 mergedMangaReferencesIncluded = backupManga.mergedMangaReferencesIncluded,
                 // KUN <--
-                flatMetadata = backupManga.flatMetadata?.getFlatMetadata(mangaId = 0L),
                 // KUN -->
                 customInfoIncluded = backupManga.customInfoIncluded,
                 // KUN <--

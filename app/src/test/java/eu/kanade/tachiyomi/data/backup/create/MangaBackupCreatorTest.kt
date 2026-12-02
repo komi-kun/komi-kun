@@ -7,7 +7,6 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import eu.kanade.tachiyomi.data.backup.create.creators.MangaBackupCreator
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
-import io.mockk.mockk
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
@@ -19,7 +18,6 @@ import tachiyomi.data.history.HistoryRepositoryImpl
 import tachiyomi.data.manga.MangaMergeRepositoryImpl
 import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.data.track.TrackRepositoryImpl
-import tachiyomi.domain.manga.interactor.GetFlatMetadataById
 
 /**
  * The payload a backup carries for reading history.
@@ -85,7 +83,6 @@ class MangaBackupCreatorTest {
             runBlocking { Database.Schema.create(driver).await() }
         }
 
-        /** A source lookup a backup uses for flat metadata; these rows are on no source. */
         val creator = MangaBackupCreator(
             mangaRepository = mangaRepository,
             chapterRepository = ChapterRepositoryImpl(database),
@@ -93,8 +90,6 @@ class MangaBackupCreatorTest {
             historyRepository = HistoryRepositoryImpl(database),
             trackRepository = TrackRepositoryImpl(database),
             mangaMergeRepository = MangaMergeRepositoryImpl(database),
-            sourceManager = mockk(relaxed = true),
-            getFlatMetadataById = mockk<GetFlatMetadataById>(relaxed = true),
         )
 
         fun close() = driver.close()

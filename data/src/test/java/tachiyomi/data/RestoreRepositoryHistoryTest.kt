@@ -459,7 +459,6 @@ class RestoreRepositoryHistoryTest {
         mangaRepository = mangaRepository,
         chapterRepository = chapterRepository,
         trackRepository = TrackRepositoryImpl(database),
-        mangaMetadataRepository = mockk(relaxed = true),
         orphanedDownloadCleaner = mockk(relaxed = true),
     )
 

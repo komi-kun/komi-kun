@@ -132,7 +132,6 @@ class RestoreRepositorySectionsDisabledTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = ChapterRepositoryImpl(database),
                     trackRepository = TrackRepositoryImpl(database),
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
                 driver.insertManga(version = 5L, lastModifiedAt = 10L, userTitle = "Stored")
@@ -167,7 +166,6 @@ class RestoreRepositorySectionsDisabledTest {
                     mangaRepository = mangaRepository,
                     chapterRepository = chapterRepository,
                     trackRepository = trackRepository,
-                    mangaMetadataRepository = mockk(relaxed = true),
                     orphanedDownloadCleaner = mockk(relaxed = true),
                 )
                 driver.insertManga(version = 5L, lastModifiedAt = 10L)
@@ -250,7 +248,6 @@ class RestoreRepositorySectionsDisabledTest {
         mangaRepository = mangaRepository,
         chapterRepository = chapterRepository,
         trackRepository = trackRepository,
-        mangaMetadataRepository = mockk(relaxed = true),
         orphanedDownloadCleaner = mockk(relaxed = true),
     )
 
