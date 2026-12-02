@@ -14,6 +14,8 @@ interface FavoritesEntryRepository {
 
     suspend fun addAlternative(favoriteEntryAlternative: FavoriteEntryAlternative)
 
+    suspend fun healAlternatives(): Int
+
     suspend fun upsertAll(favoriteEntries: List<FavoriteEntry>)
 
     suspend fun deleteMany(favoriteEntries: List<FavoriteEntry>)

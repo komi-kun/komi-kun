@@ -152,6 +152,11 @@ object DebugFunctions {
         }
     }
 
+    fun healEhFavoritesAlternatives(): String {
+        val deleted = runBlocking { app.appGraph.favoritesEntryRepository.healAlternatives() }
+        return "Deleted $deleted corrupted alternative rows"
+    }
+
     fun clearSavedSearches() = runBlocking { app.appGraph.savedSearchRepository.deleteAll() }
 
     // These are synchronous debug entry points; sources are loaded when debugging from the app.

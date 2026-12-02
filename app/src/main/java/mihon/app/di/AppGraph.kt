@@ -93,6 +93,7 @@ import tachiyomi.domain.manga.interactor.GetMergedEntriesById
 import tachiyomi.domain.manga.interactor.InsertFlatMetadata
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.interactor.ResetViewerFlags
+import tachiyomi.domain.manga.repository.FavoritesEntryRepository
 import tachiyomi.domain.source.repository.SavedSearchRepository
 import tachiyomi.domain.source.repository.SourceMigrationRepository
 import tachiyomi.domain.source.service.SourceManager
@@ -197,6 +198,10 @@ interface AppGraph : ViewModelGraph {
     val debugRepository: DebugRepository
     val savedSearchRepository: SavedSearchRepository
     val sourceMigrationRepository: SourceMigrationRepository
+    // KUN -->
+    // The `eh_alternatives` healing debug action has no ViewModel of its own.
+    val favoritesEntryRepository: FavoritesEntryRepository
+    // KUN <--
     // KUN -->
     // Settings → Data can drop the history tombstones a service switch stranded; it has no
     // ViewModel of its own, so the repository is reached through the graph like the others above.
