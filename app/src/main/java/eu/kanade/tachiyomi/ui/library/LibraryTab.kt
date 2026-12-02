@@ -430,6 +430,7 @@ fun LibraryTab() {
         status = viewModel.favoritesSync.status.collectAsState().value,
         setStatusIdle = { viewModel.favoritesSync.status.value = FavoritesSyncStatus.Idle },
         openManga = { navigator.push(MangaRoute(it)) },
+        cancelSync = { viewModel.cancelSync() },
     )
 
     RecommendationSearchProgressDialog(
