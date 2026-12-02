@@ -66,9 +66,10 @@ class MangaCoverViewModel(
     fun saveCover(context: Context) {
         viewModelScope.launch {
             try {
-                saveCoverInternal(context, temp = false)
+                val uri = saveCoverInternal(context, temp = false)
+                val message = if (uri != null) MR.strings.cover_saved else MR.strings.error_saving_cover
                 snackbarHostState.showSnackbar(
-                    context.stringResource(MR.strings.cover_saved),
+                    context.stringResource(message),
                     withDismissAction = true,
                 )
             } catch (e: Throwable) {
