@@ -30,7 +30,7 @@ data class Chapter(
             url = other.url,
             dateUpload = other.dateUpload,
             chapterNumber = other.chapterNumber,
-            scanlator = other.scanlator?.ifBlank { null },
+            scanlator = other.scanlator?.trim().orEmpty(),
         )
     }
 
@@ -47,7 +47,7 @@ data class Chapter(
             name = "",
             dateUpload = null,
             chapterNumber = -1.0,
-            scanlator = null,
+            scanlator = "",
             lastModifiedAt = 0,
             version = 1,
             memo = JsonObject.EMPTY,
