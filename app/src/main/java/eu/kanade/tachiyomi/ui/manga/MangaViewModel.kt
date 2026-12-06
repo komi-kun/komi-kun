@@ -647,8 +647,8 @@ class MangaViewModel(
                 fetchAllFromSource(
                     manga = manga,
                     manualFetch = false,
-                    fetchDetails = needRefreshInfo,
-                    fetchChapters = needRefreshChapter,
+                    updateDetails = needRefreshInfo,
+                    updateChapters = needRefreshChapter,
                 )
                 isRefreshingData.value = false
             }
@@ -727,8 +727,8 @@ class MangaViewModel(
             fetchAllFromSource(
                 manga = getMangaAndChapters.awaitManga(mangaId),
                 manualFetch = manualFetch,
-                fetchDetails = true,
-                fetchChapters = true,
+                updateDetails = true,
+                updateChapters = true,
             )
             // KMK -->
             launch { syncTrackers() }
@@ -740,16 +740,16 @@ class MangaViewModel(
     private suspend fun fetchAllFromSource(
         manga: Manga,
         manualFetch: Boolean,
-        fetchDetails: Boolean,
-        fetchChapters: Boolean,
+        updateDetails: Boolean,
+        updateChapters: Boolean,
     ) {
         try {
             withIOContext {
                 val update = updateMangaFromRemote(
                     source = sourceManager.getOrStub(manga.source),
                     manga = manga,
-                    fetchDetails = fetchDetails,
-                    fetchChapters = fetchChapters,
+                    updateDetails = updateDetails,
+                    updateChapters = updateChapters,
                     manualFetch = manualFetch,
                 )
                     .getOrThrow()
@@ -763,9 +763,12 @@ class MangaViewModel(
                 }
             }
             // SY -->
-            if (fetchChapters) {
+            // KUN -->
+            // upstream 27cee4dfc3 renamed these flags, so the preview refresh follows updateChapters
+            if (updateChapters) {
                 getPagePreviews(manga, sourceManager.getOrStub(manga.source), refresh = true)
             }
+            // KUN <--
             // SY <--
         } catch (_: CancellationException) {
             // ignore
@@ -1572,8 +1575,10 @@ class MangaViewModel(
                                 fetchAllFromSource(
                                     manga = state.manga,
                                     manualFetch = false,
-                                    fetchDetails = false,
-                                    fetchChapters = true,
+                                    // KUN --> upstream 27cee4dfc3 renamed these flags
+                                    updateDetails = false,
+                                    updateChapters = true,
+                                    // KUN <--
                                 )
                             }
                         }
@@ -1593,8 +1598,10 @@ class MangaViewModel(
                             fetchAllFromSource(
                                 manga = state.manga,
                                 manualFetch = false,
-                                fetchDetails = false,
-                                fetchChapters = true,
+                                // KUN --> upstream 27cee4dfc3 renamed these flags
+                                updateDetails = false,
+                                updateChapters = true,
+                                // KUN <--
                             )
                         }
                         // KMK <--
@@ -1638,8 +1645,10 @@ class MangaViewModel(
                                     fetchAllFromSource(
                                         manga = state.manga,
                                         manualFetch = false,
-                                        fetchDetails = false,
-                                        fetchChapters = true,
+                                        // KUN --> upstream 27cee4dfc3 renamed these flags
+                                        updateDetails = false,
+                                        updateChapters = true,
+                                        // KUN <--
                                     )
                                 }
                             }
@@ -1654,8 +1663,10 @@ class MangaViewModel(
                             fetchAllFromSource(
                                 manga = state.manga,
                                 manualFetch = false,
-                                fetchDetails = false,
-                                fetchChapters = true,
+                                // KUN --> upstream 27cee4dfc3 renamed these flags
+                                updateDetails = false,
+                                updateChapters = true,
+                                // KUN <--
                             )
                         }
                     }
