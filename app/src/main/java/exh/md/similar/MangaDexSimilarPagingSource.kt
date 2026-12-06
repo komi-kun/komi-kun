@@ -51,11 +51,7 @@ internal class MangaDexSimilarPagingSource(
 
     private val client by lazy { Injekt.get<NetworkHelper>().client }
 
-    private val mdLang by lazy {
-        recommendationSource.lang.let { lang ->
-            MdLang.fromExt(lang)
-        } ?: MdLang.ENGLISH
-    }
+    private val dexLang by lazy { MdLang.dexLang(recommendationSource.lang) }
 
     // KUN -->
     // MdUtil.getEnabledMangaDex is a suspend function in this fork, so the delegated headers
@@ -68,14 +64,13 @@ internal class MangaDexSimilarPagingSource(
             set("sec-fetch-mode", "navigate")
         }.build()
     }
-
     private var similarHandler: SimilarHandler? = null
 
     private suspend fun getSimilarHandler(): SimilarHandler {
         similarHandler?.let { return it }
         val headers = MdUtil.getEnabledMangaDex(Injekt.get(), Injekt.get())?.headers ?: fallbackHeaders
         return SimilarHandler(
-            mdLang.lang,
+            dexLang,
             MangaDexService(client, headers),
             SimilarService(client),
         ).also { similarHandler = it }
