@@ -9,7 +9,6 @@ import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.track.mdlist.MdList
-import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -50,7 +49,9 @@ import mihon.app.di.appGraph
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import rx.Observable
-import tachiyomi.core.common.util.lang.runAsObservable
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import uy.kohesive.injekt.injectLazy
 import kotlin.reflect.KClass
 
 @Suppress("OverridingDeprecatedMember")
@@ -175,30 +176,6 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         return mangaHandler.getMangaFromChapterId(id)?.let { MdUtil.buildMangaUrl(it) }
     }
 
-    @Deprecated("Use the suspend API instead", replaceWith = ReplaceWith("getLatestUpdates"))
-    override fun fetchLatestUpdates(page: Int): Observable<MangasPage> {
-        val request = delegate.latestUpdatesRequest(page)
-        val url = request.url.newBuilder()
-            .removeAllQueryParameters("includeFutureUpdates")
-            .build()
-        return client.newCall(request.newBuilder().url(url).build())
-            .asObservableSuccess()
-            .map { response ->
-                delegate.latestUpdatesParse(response)
-            }
-    }
-
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val request = delegate.latestUpdatesRequest(page)
-        val url = request.url.newBuilder()
-            .removeAllQueryParameters("includeFutureUpdates")
-            .build()
-
-        val response = client.newCall(request.newBuilder().url(url).build()).awaitSuccess()
-        return delegate.latestUpdatesParse(response)
-    }
-
-    // SY -->
     override val overridesMangaDetails = true
     override val overridesChapterList = true
     // SY <--
@@ -233,13 +210,8 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         return mangaHandler.fetchChapterListObservable(manga, blockedGroups(), blockedUploaders())
     }
 
-    @Deprecated("Use the suspend API instead", replaceWith = ReplaceWith("getPageList"))
-    override fun fetchPageList(chapter: SChapter): Observable<List<Page>> {
-        return runAsObservable { pageHandler.fetchPageList(chapter, usePort443Only(), dataSaver(), delegate) }
-    }
-
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        return pageHandler.fetchPageList(chapter, usePort443Only(), dataSaver(), delegate)
+        return pageHandler.fetchPageList(chapter, usePort443Only(), dataSaver())
     }
 
     @OptIn(InternalCoroutinesApi::class)
@@ -249,14 +221,6 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         // instead of waiting for the read timeout
         currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { if (it != null) call.cancel() }
         return call.awaitSuccess()
-    }
-
-    @Deprecated("Use the suspend API instead", replaceWith = ReplaceWith("getImageUrl"))
-    override fun fetchImageUrl(page: Page): Observable<String> {
-        return pageHandler.fetchImageUrl(page) {
-            @Suppress("DEPRECATION")
-            super.fetchImageUrl(it)
-        }
     }
 
     override suspend fun getImageUrl(page: Page): String {
