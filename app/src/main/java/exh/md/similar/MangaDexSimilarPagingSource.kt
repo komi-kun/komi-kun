@@ -1,5 +1,7 @@
 package exh.md.similar
 
+import android.app.Application
+import android.content.Context
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.network.HttpException
@@ -7,6 +9,7 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.MetadataMangasPage
+import eu.kanade.tachiyomi.source.online.all.MangaDex
 import exh.md.handlers.SimilarHandler
 import exh.md.service.MangaDexService
 import exh.md.service.SimilarService
@@ -73,6 +76,17 @@ internal class MangaDexSimilarPagingSource(
             dexLang,
             MangaDexService(client, headers),
             SimilarService(client),
+            // KMK -->
+            {
+                MangaDex.getPreferredTitle(
+                    Injekt.get<Application>().getSharedPreferences(
+                        "source_${recommendationSource.id}",
+                        Context.MODE_PRIVATE,
+                    ),
+                    dexLang,
+                )
+            },
+            // KMK <--
         ).also { similarHandler = it }
     }
     // KUN <--
