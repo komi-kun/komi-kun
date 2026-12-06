@@ -18,6 +18,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dev.zacsweers.metro.Inject
@@ -72,6 +73,9 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
 
     // KMK -->
     @Inject private lateinit var exhPreferences: ExhPreferences
+
+    // Set once the APK is fully downloaded, so a later scheduled run of the same release is skipped
+    private var downloaded = false
     // KMK <--
 
     // KUN -->
@@ -90,6 +94,11 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
         val idleRun = inputData.getBoolean(SCHEDULED_RUN, false)
         if (idleRun) {
             if (!context.packageManager.canRequestPackageInstalls()) {
+                return Result.failure()
+            }
+            // Auto-download can be turned off after this run was queued: cancelScheduled() cancels
+            // what is queued then, but an update check already under way can still queue it after
+            if (AppUpdatePolicy.DISABLE_AUTO_DOWNLOAD in exhPreferences.appShouldAutoUpdate.get()) {
                 return Result.failure()
             }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -127,7 +136,9 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
         return try {
             // KUN -->
             withIOContext { downloadApk(title, url, digest) }
-            Result.success(workDataOf(PROGRESS to 100, EXTRA_DOWNLOAD_URL to url))
+            Result.success(
+                workDataOf(PROGRESS to 100, EXTRA_DOWNLOAD_URL to url, DOWNLOADED to downloaded),
+            )
             // KUN <--
         } catch (e: CancellationException) {
             throw e
@@ -219,6 +230,8 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 cancel()
                 return@coroutineScope
             }
+            // KMK -->
+            downloaded = true
             // KMK <--
 
             notifier.cancel()
@@ -325,6 +338,10 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
             "${BuildConfig.APPLICATION_ID}.SESSION_SELF_API_PACKAGE_INSTALLED"
         internal const val EXTRA_FILE_URI = "${BuildConfig.APPLICATION_ID}.AppInstaller.FILE_URI"
         private const val SCHEDULED_RUN = "scheduled_run"
+        private const val DOWNLOADED = "downloaded"
+
+        /** Marks an auto-download, which follows the auto-update restrictions. */
+        private const val SCHEDULED_TAG = "$TAG:scheduled"
         // KMK <--
 
         const val EXTRA_DOWNLOAD_URL = "DOWNLOAD_URL"
@@ -360,6 +377,11 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
             // KUN -->
             if (!updaterEnabled) return
             // KUN <--
+            // KMK -->
+            // The update check runs on every cold start, so a scheduled run must not cancel, restart
+            // or repeat a download of the same release that is queued, running or already done
+            if (scheduled && isQueuedOrDownloaded(context, url)) return
+            // KMK <--
             val data = Data.Builder()
             data.putString(EXTRA_DOWNLOAD_URL, url)
             data.putString(EXTRA_DOWNLOAD_TITLE, title)
@@ -368,9 +390,13 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
             // KUN <--
             val request = OneTimeWorkRequestBuilder<AppUpdateDownloadJob>()
                 .addTag(TAG)
+                // KMK -->
+                .addTag(urlTag(url))
+                // KMK <--
                 .apply {
                     // KMK -->
                     if (scheduled) {
+                        addTag(SCHEDULED_TAG)
                         data.putBoolean(SCHEDULED_RUN, true)
                         val restrictions = context.appGraph.exhPreferences.appShouldAutoUpdate.get()
                         val networkType = if (AppUpdatePolicy.DEVICE_NETWORK_NOT_METERED in restrictions) {
@@ -414,5 +440,48 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
         fun stop(context: Context) {
             context.workManager.cancelUniqueWork(TAG)
         }
+
+        // KMK -->
+        /**
+         * Cancels an auto-download that is queued or running, so that it follows changed auto-update
+         * restrictions: [start] leaves a queued download of the same release alone, which would keep
+         * the constraints it was queued with. The next update check queues it again with the new
+         * ones, unless auto-download is now off. A download started by the user isn't affected.
+         */
+        fun cancelScheduled(context: Context) {
+            context.workManager.cancelAllWorkByTag(SCHEDULED_TAG)
+        }
+
+        private fun urlTag(url: String) = "$TAG:$url"
+
+        /**
+         * Whether a download of [url] is queued or running, or finished and its APK is still there.
+         * Blocks on WorkManager's database, so call it off the main thread. If WorkManager can't be
+         * read, it answers false, so the scheduled download replaces any other as before.
+         */
+        private fun isQueuedOrDownloaded(context: Context, url: String): Boolean {
+            val infos = try {
+                context.workManager.getWorkInfosForUniqueWork(TAG).get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            } catch (e: Exception) {
+                xLogE("Unable to read the app update download state", e)
+                return false
+            }
+            return infos
+                .any { info ->
+                    urlTag(url) in info.tags &&
+                        (
+                            !info.state.isFinished ||
+                                (
+                                    info.state == WorkInfo.State.SUCCEEDED &&
+                                        info.outputData.getBoolean(DOWNLOADED, false) &&
+                                        updateApk(context).exists()
+                                    )
+                            )
+                }
+        }
+        // KMK <--
     }
 }

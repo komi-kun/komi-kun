@@ -35,6 +35,7 @@ import eu.kanade.domain.source.service.SourcePreferences.DataSaver
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.DownloadCache
+import eu.kanade.tachiyomi.data.updater.AppUpdateDownloadJob
 import eu.kanade.tachiyomi.data.updater.AppUpdateJob
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
@@ -167,6 +168,7 @@ data object SettingsAdvancedScreen : SearchableSettings {
                 onValueChanged = {
                     // Post to event looper to allow the preference to be updated.
                     ContextCompat.getMainExecutor(context).execute { AppUpdateJob.setupTask(context) }
+                    AppUpdateDownloadJob.cancelScheduled(context)
                     true
                 },
             ),
