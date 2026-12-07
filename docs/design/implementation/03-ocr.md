@@ -469,12 +469,16 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
   - **Format conformance.** The file is meant to be a real `.mokuro`, not just something our own
     parser reads: `version` (top level **and** per page) is the format revision `0.2.0`, and every
     block carries `font_size` — upstream's overlay pass seeds from the sidecar and reads
-    `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError` there. Ours is
-    the median line size in pixels (line height for horizontal text, line width for vertical), or
-    upstream's own `-1` sentinel when the block has no usable line geometry. **Deliberate
-    divergence:** real mokuro always writes one quad per line, while we emit `lines_coords: []` for a
-    block whose engine output had no usable per-line geometry. We do not invent boxes; mokuro-reader
-    falls back to block-level layout for such a block, which is a visual (not a functional) loss.
+    `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError` there. The
+    **quantity** is upstream's — a per-line text extent in pixels, the line height for horizontal
+    text and the line width for vertical — but the **statistic** is not: upstream averages those
+    extents (`utils/textblock.py`: `norm_v / len(lines)` / `norm_h / len(lines)`, averaged again on
+    merge), while we take their **median**, which is robust to one badly detected quad and does not
+    claim to reproduce upstream's numbers. A block with no usable line geometry gets upstream's own
+    `-1` sentinel. **Deliberate divergence:** real mokuro always writes one quad per line, while we
+    emit `lines_coords: []` for a block whose engine output had no usable per-line geometry. We do
+    not invent boxes; mokuro-reader falls back to block-level layout for such a block, which is a
+    visual (not a functional) loss.
   - **Provenance.** The volume records the pipeline that produced it in three additive top-level
     keys: `komi_cache_generation`, `komi_cache_signature` and `komi_model_identity`
     (`MokuroVolume.komiCacheGeneration` / `komiCacheSignature` / `komiModelIdentity`, nullable so

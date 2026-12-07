@@ -151,10 +151,14 @@ private fun OcrLineGeometry.isUsable(): Boolean = xmax > xmin && ymax > ymin
 /**
  * The block's glyph size in **pixels**, which `mokuro` requires on every block.
  *
- * Upstream estimates it per line and takes the block's median, so this does the same from the line
- * geometry the engine already produced: the line **height** for horizontal text and the line
- * **width** for vertical text, in pixels, median over the usable quads. Clamped to
- * `1 .. max(imgWidth, imgHeight)` so a degenerate quad can never produce a zero or absurd size.
+ * The quantity is the same one upstream stores — a per-line text extent in pixels, the line
+ * **height** for horizontal text and the line **width** for vertical text — but the **statistic is
+ * not**: upstream takes the **mean** of those extents over the block's lines
+ * (`utils/textblock.py`: `norm_v / len(lines)` horizontal, `norm_h / len(lines)` vertical, then
+ * averaged again when blocks merge), while we take the **median** of the usable line quads'
+ * extents. Ours is robust to one badly detected quad and is not claimed to reproduce upstream's
+ * numbers. Clamped to `1 .. max(imgWidth, imgHeight)` so a degenerate quad can never produce a zero
+ * or absurd size.
  *
  * Returns upstream's own "unknown" sentinel, **`-1`** (`textblock.py`'s default), when the block has
  * no usable per-line geometry — the case where our writer emits `lines_coords: []`. We do not invent

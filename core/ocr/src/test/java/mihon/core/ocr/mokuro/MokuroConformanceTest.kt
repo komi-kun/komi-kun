@@ -6,7 +6,12 @@
 // The fixture is **hand-written here**, not vendored from upstream (that test data's licence is
 // unknown): six top-level keys, a per-page `version`, `img_path`/`img_width`/`img_height`/`blocks`,
 // and blocks carrying `box`/`vertical`/`font_size`/`lines`/`lines_coords` — plus the unknown keys a
-// real file also carries (`chars`, `spine_width`, `ocr_engine`), which a lenient parser must ignore.
+// real file also carries (`chars`, `spine_width`, and an **object**-valued `ocr_engine`, which is how
+// mokuro-reader reads it: `isPlainObject(obj.ocr_engine)`), which a lenient parser must ignore.
+//
+// One block writes its `box` and `font_size` as JSON **integers**, like the upstream sample
+// (`tests/data/expected_results/test0/vol1.mokuro`: `"box": [37, 0, 863, 235]`), so int-vs-float
+// loading is pinned here and not only in `MokuroTest`.
 //
 // `font_size` is the one that matters operationally: `mokuro`'s overlay pass seeds from the sidecar
 // and reads `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError` there.
@@ -56,6 +61,15 @@ class MokuroConformanceTest {
                   "lines_coords": [
                     [[700.0, 1200.0], [1300.0, 1200.0], [1300.0, 1400.0], [700.0, 1400.0]]
                   ]
+                },
+                {
+                  "box": [37, 0, 863, 235],
+                  "vertical": false,
+                  "font_size": 24,
+                  "lines": ["整数の箱"],
+                  "lines_coords": [
+                    [[37, 0], [863, 0], [863, 235], [37, 235]]
+                  ]
                 }
               ]
             },
@@ -69,7 +83,7 @@ class MokuroConformanceTest {
           ],
           "chars": 1234,
           "spine_width": 12.5,
-          "ocr_engine": "manga-ocr"
+          "ocr_engine": {"name": "manga-ocr", "version": "0.1.13"}
         }
     """.trimIndent()
 
@@ -90,6 +104,14 @@ class MokuroConformanceTest {
         block.lines shouldBe listOf("そういう", "ことか")
         block.linesCoords shouldHaveSize block.lines.size
         volume.pages[0].blocks[1].fontSize shouldBe 18.0f
+
+        // The sample file (`tests/data/expected_results/test0/vol1.mokuro`) writes boxes and
+        // `font_size` as **integers**: JSON int-vs-float must load into the same model.
+        val integerBlock = volume.pages[0].blocks[2]
+        integerBlock.box shouldBe listOf(37f, 0f, 863f, 235f)
+        integerBlock.fontSize shouldBe 24f
+        integerBlock.lines shouldBe listOf("整数の箱")
+
         // The silent page is a real page with no blocks, not a missing page.
         volume.pages[1].blocks.shouldBeEmpty()
     }
@@ -100,7 +122,7 @@ class MokuroConformanceTest {
 
         val blocks = convertMokuroBlocks(page)
 
-        blocks shouldHaveSize 2
+        blocks shouldHaveSize 3
         blocks[0].vertical shouldBe true
         blocks[0].xmin shouldBe 139f / 1414f
         blocks[0].lines shouldBe listOf("そういう", "ことか")
@@ -108,6 +130,11 @@ class MokuroConformanceTest {
         blocks[0].lineGeometries!![1].xmin shouldBe 283f / 1414f
         blocks[1].vertical shouldBe false
         blocks[1].lineGeometries.orEmpty() shouldHaveSize 1
+        // The integer-valued block normalizes the same way as the float-valued ones.
+        blocks[2].xmin shouldBe 37f / 1414f
+        blocks[2].ymin shouldBe 0f
+        blocks[2].ymax shouldBe 235f / 2000f
+        blocks[2].lines shouldBe listOf("整数の箱")
     }
 
     @Test
