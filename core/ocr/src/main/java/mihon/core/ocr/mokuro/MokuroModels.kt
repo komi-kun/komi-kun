@@ -80,6 +80,13 @@ data class MokuroPage(
     @SerialName("img_width") val imgWidth: Int,
     @SerialName("img_height") val imgHeight: Int,
     val blocks: List<MokuroBlock>,
+    // KUN -->
+    /**
+     * The producer version this page was written by (`manga_page_ocr.py` puts one on every page).
+     * Optional: consumers tolerate its absence, and every file our own older builds wrote has none.
+     */
+    @SerialName("version") val version: String? = null,
+    // KUN <--
 )
 
 @Serializable
@@ -88,4 +95,15 @@ data class MokuroBlock(
     val vertical: Boolean,
     val lines: List<String>,
     @SerialName("lines_coords") val linesCoords: List<List<List<Float>>> = emptyList(),
+    // KUN -->
+    /**
+     * Glyph size in pixels — **required by `mokuro` itself**: its overlay pass seeds from the sidecar
+     * and reads `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError`
+     * there, and mokuro-reader silently loses per-line sizing.
+     *
+     * Nullable so a file that omits it still parses; the writer always emits it, using upstream's
+     * `-1` sentinel when the block carries no usable line geometry.
+     */
+    @SerialName("font_size") val fontSize: Float? = null,
+    // KUN <--
 )

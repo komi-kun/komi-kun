@@ -259,6 +259,48 @@ class MokuroWriterTest {
         written.linesCoords.shouldBeEmpty()
     }
 
+    /**
+     * `mokuro`'s overlay pass reads `result_blk["font_size"]` unconditionally, so every block we write
+     * must carry a number. Ours is the median line size in pixels (line height for horizontal text,
+     * line width for vertical text) and `-1` — upstream's own "unknown" default — when the block has
+     * no usable per-line geometry, because we do not invent quads to fill the gap.
+     */
+    @Test
+    fun `every block carries a pixel font size, or the unknown sentinel`() {
+        val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(block, horizontalBlock, block.copy(lines = listOf("x"), lineGeometries = null)))
+
+        // `block` is vertical: its two line quads are ~100 px and ~90 px wide -> median ~100.
+        written.blocks[0].fontSize!!.almost(100f)
+        // `horizontalBlock` carries no line geometry at all.
+        written.blocks[1].fontSize shouldBe -1f
+        // Same block, text but no geometry.
+        written.blocks[2].fontSize shouldBe -1f
+        // A horizontal block's size is its line height: 0.1 of 2000 px.
+        val horizontalWithGeometry = block.copy(
+            vertical = false,
+            lines = listOf("a"),
+            lineGeometries = listOf(OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.5f, ymax = 0.25f)),
+        )
+        MokuroWriter.page("0001.jpg", 1000, 2000, listOf(horizontalWithGeometry)).blocks.single().fontSize!!
+            .almost(100f)
+        // Degenerate quads are not usable geometry: the sentinel, never a zero size.
+        val degenerate = block.copy(
+            lines = listOf("a"),
+            lineGeometries = listOf(OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.1f, ymax = 0.2f)),
+        )
+        MokuroWriter.page("0001.jpg", 1000, 2000, listOf(degenerate)).blocks.single().fontSize shouldBe -1f
+    }
+
+    @Test
+    fun `the volume and every page declare the format revision`() {
+        // `mokuro` has never had a 1.x release; a consumer prints this value as the producer version.
+        MokuroWriter.VERSION shouldBe "0.2.0"
+        val volume = parseMokuro(encodedVolume()).shouldNotBeNull()
+
+        volume.version shouldBe "0.2.0"
+        volume.pages.forEach { it.version shouldBe "0.2.0" }
+    }
+
     @Test
     fun `the volume ids are deterministic per manga and chapter`() {
         val first = MokuroWriter.deterministicUuid("title:s1/m2/c3")

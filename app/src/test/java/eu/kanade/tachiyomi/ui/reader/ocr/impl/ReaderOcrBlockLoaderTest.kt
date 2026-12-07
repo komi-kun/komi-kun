@@ -356,6 +356,11 @@ class ReaderOcrBlockLoaderTest {
         append("]}")
     }
 
+    /** A one-page volume whose page is recorded with no blocks (a silent page the bake wrote). */
+    private fun silentVolume(): String =
+        """{"version":"0.2.0","title":"T","title_uuid":"t","volume":"1","volume_uuid":"v","pages":""" +
+            """[{"version":"0.2.0","img_path":"0001.jpg","img_width":1000,"img_height":2000,"blocks":[]}]}"""
+
     /**
      * The pipeline the app is running, as the loader asks the manager for it. Every volume in these
      * tests that declares nothing is accepted, so a plain (relaxed) answer would work — the explicit
@@ -1179,6 +1184,69 @@ class ReaderOcrBlockLoaderTest {
         awaitSettled { loader.blocksFor(first).isNotEmpty() }
 
         loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("new-weights"))
+        coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
+    }
+
+    /**
+     * A page the sidecar **holds** with no text (`"blocks": []`, what the bake writes for a silent
+     * page) is a resolved page: the reader must not re-run the engine for it on every chapter open,
+     * which is exactly the cost the bake exists to remove. The internal cache path never persists an
+     * empty result, so the sidecar is the only place that answer can come from.
+     */
+    @Test
+    fun `a silent page in the sidecar is honoured without running the engine`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns silentVolume()
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocks.value.containsKey(first.ocrKey()) }
+
+        loader.blocksFor(first) shouldBe emptyList()
+        coVerify(exactly = 0) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
+    }
+
+    /**
+     * A page the sidecar does **not** hold is "no answer", not "no text": the engine still runs, so a
+     * sidecar that covers only part of a chapter cannot hide the rest of it.
+     */
+    @Test
+    fun `a page missing from the sidecar falls through to the engine`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val engineBlock = OcrTextBlock(0.1f, 0.1f, 0.2f, 0.2f, lines = listOf("engine"), vertical = false)
+        coEvery { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) } returns listOf(engineBlock)
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg", "Chapter 1.mokuro")
+        // A one-page volume; page 1 is simply not in it.
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns mokuroVolume(1)
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val second = downloadedPage(index = 1).apply { stream = { ByteArrayInputStream(ByteArray(8)) } }
+        loader.ensureLoaded(listOf(second))
+        awaitSettled { loader.blocksFor(second).isNotEmpty() }
+
+        loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("engine"))
         coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
     }
 

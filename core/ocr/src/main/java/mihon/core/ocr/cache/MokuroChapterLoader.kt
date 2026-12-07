@@ -25,9 +25,12 @@ object MokuroChapterLoader {
 
     /**
      * Parses [content], resolves it against the chapter's [imageFiles] and returns the blocks of
-     * [pageIndex], or null when the JSON is malformed, the page cannot be resolved, or it carries
-     * no usable boxes. An empty result means "no `.mokuro` data for this page" so the caller can
-     * fall back to the engine.
+     * [pageIndex], or null when the JSON is malformed or the page cannot be resolved at all.
+     *
+     * A page the volume **holds** with no blocks (a silent page the bake recorded as `"blocks": []`)
+     * answers an **empty list, not null**: the sidecar is authoritative for that page, and returning
+     * null made the reader re-run the engine for it on every chapter open — the cost the bake exists
+     * to remove. Null stays reserved for "this volume says nothing about this page".
      *
      * [allowPositionalFallback] is passed straight to [Mokuro.resolveMokuroPage]: `true` only for a
      * downloaded artifact, whose pages carry no URL at all, so position is the only mapping.
@@ -52,7 +55,7 @@ object MokuroChapterLoader {
         if (expectedProvenance != null && !volume.matchesProvenance(expectedProvenance)) return null
         val page = Mokuro.resolveMokuroPage(volume, imageFiles, pageIndex, allowPositionalFallback) ?: return null
         // KUN <--
-        return Mokuro.convertMokuroBlocks(page).takeIf { it.isNotEmpty() }
+        return Mokuro.convertMokuroBlocks(page)
     }
 
     // KUN -->

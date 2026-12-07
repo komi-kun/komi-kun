@@ -23,8 +23,13 @@ import java.util.UUID
  */
 object MokuroWriter {
 
-    /** The format revision the writer emits (the fixtures inherited from Chimahon use the same). */
-    const val VERSION: String = "1.0"
+    /**
+     * The **format revision** this writer emits, not a package komi-kun ships: `mokuro` has never had
+     * a 1.x release (0.2.5 is current), and a consumer that prints the value as a producer version
+     * would label our files with a version that does not exist. `0.2.0` is the value this port's
+     * upstream (Chimahon) writes and a revision every 0.2.x consumer accepts.
+     */
+    const val VERSION: String = "0.2.0"
 
     /**
      * `encodeDefaults` so `lines_coords` is always written, even for a block whose per-line polygons
@@ -59,6 +64,9 @@ object MokuroWriter {
             imgWidth = imgWidth,
             imgHeight = imgHeight,
             blocks = blocks.mapNotNull { it.toMokuroBlock(width, height) },
+            // Every real mokuro page carries the producer version; ours is the same value as the
+            // volume's, because that is the revision this writer emits.
+            version = VERSION,
         )
     }
 
@@ -134,10 +142,42 @@ private fun OcrTextBlock.toMokuroBlock(width: Float, height: Float): MokuroBlock
         vertical = vertical,
         lines = kept.map { lines[it] },
         linesCoords = polygons.takeIf { it.size == kept.size }.orEmpty(),
+        fontSize = fontSizePx(geometries, vertical, width, height),
     )
 }
 
 private fun OcrLineGeometry.isUsable(): Boolean = xmax > xmin && ymax > ymin
+
+/**
+ * The block's glyph size in **pixels**, which `mokuro` requires on every block.
+ *
+ * Upstream estimates it per line and takes the block's median, so this does the same from the line
+ * geometry the engine already produced: the line **height** for horizontal text and the line
+ * **width** for vertical text, in pixels, median over the usable quads. Clamped to
+ * `1 .. max(imgWidth, imgHeight)` so a degenerate quad can never produce a zero or absurd size.
+ *
+ * Returns upstream's own "unknown" sentinel, **`-1`** (`textblock.py`'s default), when the block has
+ * no usable per-line geometry — the case where our writer emits `lines_coords: []`. We do not invent
+ * quads to fill that in (see `03-ocr.md` §4); `-1` is what a consumer expects there.
+ */
+private fun fontSizePx(
+    geometries: List<OcrLineGeometry>,
+    vertical: Boolean,
+    width: Float,
+    height: Float,
+): Float {
+    val sizes = geometries
+        .filter { it.isUsable() }
+        .map { geometry -> if (vertical) (geometry.xmax - geometry.xmin) * width else (geometry.ymax - geometry.ymin) * height }
+    if (sizes.isEmpty()) return UNKNOWN_FONT_SIZE
+
+    val sorted = sizes.sorted()
+    val median = sorted[sorted.size / 2]
+    return median.coerceIn(1f, maxOf(width, height).coerceAtLeast(1f))
+}
+
+/** `mokuro`'s own default when a block's glyph size is not known (`textblock.py`). */
+private const val UNKNOWN_FONT_SIZE = -1f
 
 /** The four corners of a line box, clockwise from the top-left, in pixel space. */
 private fun OcrLineGeometry.toPolygon(width: Float, height: Float): List<List<Float>> = listOf(

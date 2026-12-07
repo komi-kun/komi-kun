@@ -308,13 +308,13 @@ OCRed-away parts (ignore Lens-only cases).
 
 ## 4. `.mokuro` — parsing, writing, resolution, rendering, discovery, download
 
-- **Parse:** `parseMokuro` (`MokuroParser.kt:10-14`) with lenient JSON; models
-  `MokuroVolume/MokuroPage/MokuroBlock` (`MokuroModels.kt:6-30`). Copy as-is.
-- **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:9-35`) matches by
-  `img_path` suffix, then basename, then positional fallback. A **downloaded** chapter has no page
-  URLs, so the caller passes an empty image list and the volume is walked positionally
-  (`pages.getOrNull(pageIndex)`) — the state that made every downloaded chapter resolve nothing
-  before the bake existed.
+- **Parse:** `parseMokuro` (`MokuroParser.kt:16-20`) with lenient JSON; models
+  `MokuroVolume` (`MokuroModels.kt:12`), `MokuroPage` (`:78`) and `MokuroBlock` (`:93`). Copy as-is.
+- **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:25-63`) matches by
+  `img_path` suffix, then basename, then position. A **downloaded** chapter has no page URLs, so the
+  caller passes an empty image list **and** `allowPositionalFallback = true`, and the volume is
+  walked positionally (`pages.getOrNull(pageIndex)`) — the state that made every downloaded chapter
+  resolve nothing before the bake existed.
 - **Convert to IR:** `convertMokuroBlocks` → `OcrTextBlock` normalized
   (`MokuroConverter.kt:3-45`, polygon bbox at `:47-73`). Copy.
 - **Write:** `MokuroWriter` (`mokuro/MokuroWriter.kt`) is the write half: per-page engine results →
@@ -435,14 +435,16 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     from its own download coroutine, and the recognition runs on the session's scope under a
     **shared** permit pool — **not** the downloader's page slots, so the slot is released as soon as
     the page is written and recognition of page N overlaps the download of page N+1.
-    `PaddleOcrEngine` already bounds native inference.
+    `PaddleOcrEngine` already bounds native inference process-wide (`inferPermits`), so what the pool
+    bounds is the feature's own work around it: how many decoded page buffers are held at once and
+    how many `OcrCacheManager` writes are in flight.
   - **The pool is app-wide, not per chapter.** A session is one chapter and `Downloader` runs one
-    chapter per source concurrently, so a per-session `Semaphore(parallelOcrLimit)` made the real
-    native concurrency `parallelOcrLimit × active sources` while the preference reads as a global
-    cap. `InlineChapterOcr` (the `@SingleIn(AppScope)` singleton) holds an atomic
-    `(limit, Semaphore)` pair and every session borrows it; the pair is swapped **only** when the
-    preference value differs from the live one, so sessions already running finish on the old pool
-    (bounded drift, never a blocked or leaked permit).
+    chapter per source concurrently, so a per-session `Semaphore(parallelOcrLimit)` made that bound
+    `parallelOcrLimit × active sources` while the preference reads as a global cap.
+    `InlineChapterOcr` (the `@SingleIn(AppScope)` singleton) holds an atomic `(limit, Semaphore)`
+    pair and every session borrows it; the pair is swapped **only** when the preference value differs
+    from the live one, so sessions already running finish on the old pool (bounded drift, never a
+    blocked or leaked permit).
   - **Budget the work, not the queueing.** Because the pool is shared, a page can wait behind the
     other chapters of the same batch for a long time — and `parallelOcrLimit` defaults to 1 while
     `parallelSourceLimit` defaults to 5. A per-chapter wall clock sized for that contention (it was
@@ -464,6 +466,15 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     still counts the page as recognised and bakes it as `"blocks": []` — a genuinely silent page
     must not block the sidecar, or most chapters would never get one. Provenance (below) is what
     removes a stale empty volume after an engine or model change.
+  - **Format conformance.** The file is meant to be a real `.mokuro`, not just something our own
+    parser reads: `version` (top level **and** per page) is the format revision `0.2.0`, and every
+    block carries `font_size` — upstream's overlay pass seeds from the sidecar and reads
+    `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError` there. Ours is
+    the median line size in pixels (line height for horizontal text, line width for vertical), or
+    upstream's own `-1` sentinel when the block has no usable line geometry. **Deliberate
+    divergence:** real mokuro always writes one quad per line, while we emit `lines_coords: []` for a
+    block whose engine output had no usable per-line geometry. We do not invent boxes; mokuro-reader
+    falls back to block-level layout for such a block, which is a visual (not a functional) loss.
   - **Provenance.** The volume records the pipeline that produced it in three additive top-level
     keys: `komi_cache_generation`, `komi_cache_signature` and `komi_model_identity`
     (`MokuroVolume.komiCacheGeneration` / `komiCacheSignature` / `komiModelIdentity`, nullable so
@@ -550,7 +561,7 @@ language)`) between this plan and the dictionary plan so the popup never imports
 | Paddle engine + JNI | `:core:ocr` `paddle/` | GPL-3.0 Kotlin + **Apache-2.0** `.so`/libs we build | `.so` in `jniLibs/` or fetched AAR (`01` §5.4) |
 | App orchestration | `:core:ocr` + `:app` bindings | GPL-3.0 (services) | Metro-bound (`OcrBindings` + `AppBindings`) |
 | Reader overlay composables | `app/.../ui/reader/overlay/…` | GPL-3.0 | behind `ReaderOcrHost` / `OcrViewport` |
-| `ReaderActivity`/`ReaderViewModel`/`ReaderPreferences`/`Downloader` | existing upstream files | **stay Apache-2.0** | only tiny `// KUN` hunks importing an **Apache `ReaderOcrHost` interface**; no GPL imports |
+| `ReaderActivity`/`ReaderViewModel`/`ReaderPreferences`/`Downloader` | existing upstream files | **stay Apache-2.0** | not §1.3 seam files. The three reader files reach the GPL modules only through the Apache `ReaderOcrHost`/policy interfaces; **`Downloader` already imports GPL types on master** (`OcrManager`, `OcrPreferences`) and now also `InlineChapterOcr` + `MokuroChapterLoader`, so it must stay app-level and can never be contributed upstream as-is |
 | `MokuroOcrInterceptor` (`core/common`) | shared upstream-ish | **Apache-2.0** | must not depend on the GPL module; keep generic |
 | DB migration `54.sqm`, `Chapter`, `chapter.sq` | `data/` | Apache-2.0 (schema only) | no GPL imports |
 | Strings | `i18n-kmk` | — | `KMR` only |

@@ -668,6 +668,7 @@ class ReaderOcrBlockLoader(
         logcat(LogPriority.WARN, e) { "ReaderOcr: failed to read mokuro sidecar ${file.name}" }
         null
     }
+    // KUN <--
 
     private fun ReaderPage.toImageFileInfo(): ImageFileInfo? {
         val name = (imageUrl ?: url).substringAfterLast('/').substringBefore('?')

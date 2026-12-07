@@ -65,12 +65,14 @@ class InlineChapterOcrTest {
     // ------------------------------------------------------------------ the session
 
     /**
-     * The download's temp directory: [images] are the page files it lists (`0001.jpg`, …) and
-     * `createFile` records whatever the bake writes, so a test can assert both "was anything
-     * written" and its content.
+     * The download's temp directory. [images] are the page files it lists; [seed] are files a previous
+     * attempt left behind (e.g. its `.mokuro`), which the bake may delete but never lists as a page.
+     * `createFile` records whatever the bake writes, so a test can assert both "was anything written"
+     * and its content.
      */
-    private class FakeDir(images: List<String>) {
+    private class FakeDir(images: List<String>, seed: List<String> = emptyList()) {
         private val sinks = mutableMapOf<String, ByteArrayOutputStream>()
+        private val present = seed.toMutableSet()
 
         private val files: List<UniFile> = images.map { name ->
             val file = mockk<UniFile>()
@@ -80,13 +82,25 @@ class InlineChapterOcrTest {
             file
         }
 
+        private val seeded: Map<String, UniFile> = seed.associateWith { name ->
+            val file = mockk<UniFile>()
+            every { file.name } returns name
+            every { file.delete() } answers { present.remove(name) }
+            file
+        }
+
         val dir: UniFile = mockk {
             every { name } returns "Chapter 1_tmp"
             every { isDirectory } returns true
             every { listFiles() } returns files.toTypedArray()
+            every { findFile(any()) } answers {
+                val name = firstArg<String>()
+                if (present.contains(name)) seeded[name] else null
+            }
             every { createFile(any()) } answers {
                 val name = firstArg<String>()
                 val sink = ByteArrayOutputStream().also { sinks[name] = it }
+                present.add(name)
                 val created = mockk<UniFile>()
                 every { created.name } returns name
                 every { created.openOutputStream() } answers {
@@ -105,6 +119,9 @@ class InlineChapterOcrTest {
 
         /** The text written to [name], or null when the bake created no such file. */
         fun textOf(name: String): String? = sinks[name]?.toByteArray()?.decodeToString()
+
+        /** Whether the temp directory currently holds [name]. */
+        fun holds(name: String): Boolean = present.contains(name)
     }
 
     private fun session(
@@ -164,6 +181,7 @@ class InlineChapterOcrTest {
         session.submit(page(1), fake.file("0002.jpg"))
         session.bake(fake.dir, "Chapter 1", pageCount = 2) shouldBe true
 
+        fake.holds("Chapter 1.mokuro") shouldBe true
         val volume = parseMokuro(fake.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
         volume.pages shouldHaveSize 2
         // `img_path` is the page's file inside the artifact, and the pages are in chapter order.
@@ -288,6 +306,26 @@ class InlineChapterOcrTest {
 
         waiting.cancel()
         parkedSession.cancel()
+    }
+
+    /**
+     * The temp directory is not reused between attempts, so a sidecar a **previous** attempt wrote is
+     * still there when a retry runs. A retry that does not bake (a page failed, the gate closed, the
+     * engine unavailable) must not leave that stale volume for `archiveChapter` to package — the
+     * chapter would ship boxes from a run that no longer applies.
+     */
+    @Test
+    fun `a run that does not bake removes the previous attempt's sidecar`(): Unit = runBlocking {
+        recogniseWith(recognisable = setOf(0))
+        val fake = FakeDir(listOf("0001.jpg", "0002.jpg"), seed = listOf("Chapter 1.mokuro"))
+        val session = session()
+
+        session.submit(page(0), fake.file("0001.jpg"))
+        session.submit(page(1), fake.file("0002.jpg"))
+        session.bake(fake.dir, "Chapter 1", pageCount = 2) shouldBe false
+
+        fake.holds("Chapter 1.mokuro") shouldBe false
+        verify(exactly = 0) { fake.dir.createFile(any()) }
     }
 
     @Test
@@ -418,8 +456,9 @@ class InlineChapterOcrTest {
     /**
      * The defect this pins: the permit pool used to be created per session, and a session is one
      * chapter — while `Downloader.launchSourceJob` runs one chapter per source concurrently. The
-     * effective native concurrency was therefore `parallelOcrLimit × active sources`, although the
-     * preference reads as the global cap.
+     * number of decoded pages held and cache writes in flight was therefore
+     * `parallelOcrLimit × active sources`, although the preference reads as the global cap (native
+     * inference itself is capped separately, process-wide, by `PaddleOcrEngine.inferPermits`).
      */
     @Test
     fun `sessions of one app share one recognition permit pool`() {

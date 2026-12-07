@@ -68,12 +68,17 @@ class InlineChapterOcr(
 ) {
     // KUN -->
     /**
-     * The **shared** recognition permit pool, keyed by the `parallelOcrLimit` it was sized for.
+     * The **shared** page-work permit pool, keyed by the `parallelOcrLimit` it was sized for.
+     *
+     * What it bounds is the work this feature does **around** the engine, not the engine itself:
+     * `PaddleOcrEngine` already caps native inference process-wide (`inferPermits`), so the permits
+     * are what keep a download batch from holding `parallelSourceLimit × pages` decoded page buffers
+     * in memory at once and from issuing that many `OcrCacheManager` writes in parallel.
      *
      * One session exists per chapter and `Downloader.launchSourceJob` runs one chapter per source
-     * concurrently, so a per-session semaphore made the real native concurrency
-     * `parallelOcrLimit × active sources` — while the preference reads as a global cap. The pool
-     * therefore lives on this app-scoped singleton and every session borrows it.
+     * concurrently, so a per-session semaphore made that bound `parallelOcrLimit × active sources`
+     * while the preference reads as a global cap. The pool therefore lives on this app-scoped
+     * singleton and every session borrows it.
      *
      * Replaced only when the preference value differs from the live one. Sessions that already
      * captured the previous pool finish on it (bounded drift: a limit change mid-download lets the
@@ -164,9 +169,11 @@ class InlineChapterOcr(
 class InlineOcrSession internal constructor(
     private val scope: CoroutineScope,
     /**
-     * The app-wide recognition pool ([InlineChapterOcr.permitsFor]) every session borrows — **not**
-     * one per chapter, or the effective concurrency would be `parallelOcrLimit × active sources`.
-     * Visible to tests so they can assert sessions share the instance.
+     * The app-wide page-work pool ([InlineChapterOcr.permitsFor]) every session borrows — **not** one
+     * per chapter, or the number of decoded pages held and cache writes in flight would be
+     * `parallelOcrLimit × active sources` (native inference itself is already capped process-wide by
+     * `PaddleOcrEngine.inferPermits`). Visible to tests so they can assert sessions share the
+     * instance.
      */
     internal val permits: Semaphore,
     private val ocrManager: OcrManager,
@@ -258,8 +265,33 @@ class InlineOcrSession internal constructor(
      * by page position, so a missing page would shift every page after it. Returns true only when a
      * `.mokuro` was written; any failure is logged and answered with false, never thrown — a
      * download must not fail, or be marked `ERROR`, because OCR could not finish.
+     *
+     * When the run does **not** bake, a sidecar a previous attempt left in [dir] is deleted: the temp
+     * directory is not reused across attempts, so a retry whose gate is closed (feature off, the
+     * preference cleared, the policy switched to PADDLE, the engine unavailable) would otherwise
+     * package that stale volume through the ordinary archive/folder pass.
      */
     suspend fun bake(dir: UniFile, baseName: String, pageCount: Int): Boolean {
+        val baked = bakePages(dir, baseName, pageCount)
+        if (!baked) removeStaleSidecar(dir, baseName)
+        return baked
+    }
+
+    /**
+     * A previous attempt's `<baseName>.mokuro` in the temp directory, removed because this run did not
+     * produce one. Deleting here — where the outcome is known — rather than at the start keeps a
+     * successful re-bake as the winner. Contained: a provider that refuses the delete only leaves the
+     * file it already had.
+     */
+    private fun removeStaleSidecar(dir: UniFile, baseName: String) {
+        val name = "$baseName${MokuroChapterLoader.MOKURO_EXTENSION}"
+        runCatching { dir.findFile(name)?.delete() }
+            .onSuccess { deleted -> if (deleted == true) logcat(LogPriority.INFO) { "InlineChapterOcr: removed stale $name" } }
+            .onFailure { e -> logcat(LogPriority.WARN, e) { "InlineChapterOcr: cannot remove stale $name" } }
+    }
+
+    /** The bake itself; [bake] wraps it to clean up when it declines. */
+    private suspend fun bakePages(dir: UniFile, baseName: String, pageCount: Int): Boolean {
         // Bounded waiting is not optional: `bake` runs inside `Downloader.downloadChapter`, so a
         // recognition that never returns (a stalled native call, a deadlocked suspension point) would
         // leave the chapter `DOWNLOADING` forever — `areAllDownloadsFinished()` never turns true and

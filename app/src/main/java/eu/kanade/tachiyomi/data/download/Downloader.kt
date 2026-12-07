@@ -498,7 +498,7 @@ class Downloader(
         val tmpDir = mangaDir.createDirectory(chapterDirname + TMP_DIR_SUFFIX)!!
 
         // KUN -->
-        // Inline OCR (03 §4.3/§5.4): recognise each page as it lands, so the chapter is already OCR'd
+        // Inline OCR (03 §4/§5.4): recognise each page as it lands, so the chapter is already OCR'd
         // when it finishes downloading — no second pass over the archive. Null unless the feature is
         // on, `autoOnDownload` is set and the selected models are installed and working; anything it
         // throws is contained here, because OCR must never fail a download.
