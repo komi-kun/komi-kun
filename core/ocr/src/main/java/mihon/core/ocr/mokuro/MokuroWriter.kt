@@ -29,8 +29,13 @@ object MokuroWriter {
     /**
      * `encodeDefaults` so `lines_coords` is always written, even for a block whose per-line polygons
      * the engine did not provide: the field is part of the format, not an optional extra.
+     * `explicitNulls = false` so the nullable provenance keys are **omitted** (not written as
+     * `null`) when a volume is encoded without them.
      */
-    private val json = Json { encodeDefaults = true }
+    private val json = Json {
+        encodeDefaults = true
+        explicitNulls = false
+    }
 
     /**
      * One page in `.mokuro` shape: [imgPath] is the page's file name inside the artifact (e.g.
@@ -57,13 +62,21 @@ object MokuroWriter {
         )
     }
 
-    /** Assembles a volume from already-converted [pages], in chapter page order. */
+    /**
+     * Assembles a volume from already-converted [pages], in chapter page order.
+     *
+     * [cacheGeneration]/[cacheSignature] are the [MokuroProvenance] of the run that produced the
+     * pages; both are omitted from the JSON when null (a volume written without provenance).
+     */
     fun volume(
         title: String,
         volume: String,
         titleUuid: String,
         volumeUuid: String,
         pages: List<MokuroPage>,
+        // KUN -->
+        provenance: MokuroProvenance? = null,
+        // KUN <--
     ): MokuroVolume = MokuroVolume(
         version = VERSION,
         title = title,
@@ -71,6 +84,10 @@ object MokuroWriter {
         volume = volume,
         volumeUuid = volumeUuid,
         pages = pages,
+        // KUN -->
+        komiCacheGeneration = provenance?.cacheGeneration,
+        komiCacheSignature = provenance?.cacheSignature,
+        // KUN <--
     )
 
     /** Serializes [volume] to the JSON a `.mokuro` file holds. */

@@ -37,6 +37,7 @@ import mihon.core.ocr.TILE_TRIGGER_DIMENSION
 import mihon.core.ocr.merge.OcrLineMerger
 import mihon.core.ocr.model.OcrTextBlock
 import mihon.core.ocr.mokuro.MokuroPage
+import mihon.core.ocr.mokuro.MokuroProvenance
 import mihon.core.ocr.mokuro.MokuroWriter
 import mihon.core.ocr.processImageWithChunks
 import mihon.core.ocr.samplingDimensions
@@ -375,6 +376,20 @@ class OcrManager(
         return blocks
     }
 
+    // KUN -->
+    /**
+     * The pipeline identity the app is running **now**: what a baked `.mokuro` records, and what the
+     * reader compares a sidecar against before trusting it (see [MokuroProvenance]).
+     *
+     * It is the same pair the internal cache key is built from (`ENGINE_CACHE_GENERATION` +
+     * [OcrPreferences.cacheSignature]), exposed here so the reader cannot drift onto its own copy of
+     * the constants.
+     */
+    fun currentProvenance(): MokuroProvenance = MokuroProvenance(
+        cacheGeneration = ENGINE_CACHE_GENERATION,
+        cacheSignature = preferences.cacheSignature(),
+    )
+
     /**
      * The inline (download-time) OCR of one page: the cache entry when the page is already cached,
      * the engine otherwise, persisted under [key] exactly like the queue run does — so the reader and
@@ -383,8 +398,7 @@ class OcrManager(
      * Returns the page in `.mokuro` shape (pixel-space boxes against the decoded page size) for the
      * caller to bake into the chapter, or null when nothing can be recognised right now: the feature
      * is off, the source policy does not read results back, the engine cannot run, or the page could
-     * not be read. Null is never "this page has no text" — that case is an empty, but persisted and
-     * returned, page.
+     * not be read. Null is never "this page has no text" — that case is an empty, but returned, page.
      */
     suspend fun recognizeDownloadedPage(
         key: OcrCacheKey,
@@ -411,13 +425,23 @@ class OcrManager(
             val recognized = retryWithBackoff(times = 2) { recognizePage(bytes, language) }
             // An opt-out after recognition must not persist a page for a feature that is now off.
             if (ocrDisabled()) return null
-            cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
+            // An **empty** result is not cached, exactly like `recognizeAndCache`: it usually means a
+            // degraded engine (models/`.so` missing, a failed init), and caching it would hide a later
+            // successful run for good. It *is* a recognised page for the bake (see `InlineOcrSession`),
+            // written as `"blocks": []`: a genuinely silent page must still bake, or most chapters
+            // would never get a sidecar. If the empty page came from a degraded engine, the volume's
+            // provenance turns it stale on the next engine/model change, so the reader re-runs the
+            // engine instead of serving the empty page forever.
+            if (recognized.isNotEmpty()) {
+                cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
+            }
             recognized
         }
 
         val (width, height) = imageDimensions(bytes)
         return MokuroWriter.page(imgPath = imgPath, imgWidth = width, imgHeight = height, blocks = pageBlocks)
     }
+    // KUN <--
 
     /**
      * Runs OCR for every page of [input], persisting each page (when the policy caches results) and

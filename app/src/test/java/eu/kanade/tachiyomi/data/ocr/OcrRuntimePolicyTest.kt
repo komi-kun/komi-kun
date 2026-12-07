@@ -140,6 +140,7 @@ class OcrRuntimePolicyTest {
             OcrWorkerFailure.FAIL
     }
 
+    // KUN -->
     /**
      * The inline (during-download) OCR gate. Each input is a way the bake could go wrong, so every
      * one of them must close the gate on its own — a missing model release, for instance, would bake
@@ -246,4 +247,5 @@ class OcrRuntimePolicyTest {
             inlineBaked = false,
         ) shouldBe DownloadOcrActions(queue = true, startWorker = true, dropTask = false)
     }
+    // KUN <--
 }

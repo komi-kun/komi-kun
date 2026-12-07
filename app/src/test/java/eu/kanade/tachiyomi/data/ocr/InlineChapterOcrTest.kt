@@ -19,11 +19,12 @@ package eu.kanade.tachiyomi.data.ocr
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
-import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -259,7 +260,21 @@ class InlineChapterOcrTest {
 
     // ------------------------------------------------------------------ the gate
 
-    private class GateProbe(val models: ModelDownloader, val engine: OcrEngine, val session: InlineOcrSession?)
+    /** One `InlineChapterOcr` (the app-scoped singleton the downloader holds) plus its probes. */
+    private class OpenGate(
+        val inline: InlineChapterOcr,
+        val models: ModelDownloader,
+        val engine: OcrEngine,
+        val preferences: OcrPreferences,
+    ) {
+        fun session(chapterId: Long = 3L): InlineOcrSession? = inline.start(
+            mangaId = 2L,
+            sourceId = 1L,
+            chapterId = chapterId,
+            mangaTitle = "T",
+            chapterName = "C",
+        )
+    }
 
     private fun start(
         enabled: Boolean,
@@ -267,23 +282,29 @@ class InlineChapterOcrTest {
         modelsReady: Boolean = true,
         engineAvailable: Boolean = true,
         source: ReaderOcrSource = ReaderOcrSource.AUTOMATIC,
-    ): GateProbe {
-        val preferences = OcrPreferences(InMemoryPreferenceStore()).apply { this.autoOnDownload.set(autoOnDownload) }
+        preferences: OcrPreferences = OcrPreferences(InMemoryPreferenceStore()).apply {
+            this.autoOnDownload.set(autoOnDownload)
+            this.parallelOcrLimit.set(2)
+        },
+    ): OpenGate {
         val dictionaryOcr = DictionaryOcrPreferences(InMemoryPreferenceStore()).apply { choose(enabled) }
         val modelDownloader = mockk<ModelDownloader> { every { isPaddleDownloaded } returns modelsReady }
         val engine = mockk<OcrEngine>(relaxed = true) { every { isAvailable() } returns engineAvailable }
         every { ocrManager.sourceFor(any()) } returns source
 
-        val session = InlineChapterOcr(
-            ocrManager = ocrManager,
-            ocrPreferences = preferences,
-            languageResolver = OcrLanguageResolver(mockk<DictionaryPreferences>(relaxed = true)),
-            dictionaryOcrPreferences = dictionaryOcr,
-            modelDownloader = modelDownloader,
+        return OpenGate(
+            inline = InlineChapterOcr(
+                ocrManager = ocrManager,
+                ocrPreferences = preferences,
+                languageResolver = OcrLanguageResolver(mockk<DictionaryPreferences>(relaxed = true)),
+                dictionaryOcrPreferences = dictionaryOcr,
+                modelDownloader = modelDownloader,
+                engine = engine,
+            ),
+            models = modelDownloader,
             engine = engine,
-        ).start(mangaId = 2L, sourceId = 1L, chapterId = 3L, mangaTitle = "T", chapterName = "C")
-
-        return GateProbe(modelDownloader, engine, session)
+            preferences = preferences,
+        )
     }
 
     @Test
@@ -291,18 +312,18 @@ class InlineChapterOcrTest {
         // The defect: `isAvailable()` initialises the native engine (System.loadLibrary + nativeInit),
         // so probing it for a download that will not be OCR'd made "off" cost engine work per chapter.
         val off = start(enabled = false)
-        off.session.shouldBeNull()
+        off.session().shouldBeNull()
         verify(exactly = 0) { off.models.isPaddleDownloaded }
         verify(exactly = 0) { off.engine.isAvailable() }
 
         // Same for a download the user did not ask to OCR, and for a policy that cannot read a sidecar.
         val notAsked = start(enabled = true, autoOnDownload = false)
-        notAsked.session.shouldBeNull()
+        notAsked.session().shouldBeNull()
         verify(exactly = 0) { notAsked.models.isPaddleDownloaded }
         verify(exactly = 0) { notAsked.engine.isAvailable() }
 
         val paddleOnly = start(enabled = true, source = ReaderOcrSource.PADDLE)
-        paddleOnly.session.shouldBeNull()
+        paddleOnly.session().shouldBeNull()
         verify(exactly = 0) { paddleOnly.models.isPaddleDownloaded }
         verify(exactly = 0) { paddleOnly.engine.isAvailable() }
     }
@@ -311,7 +332,7 @@ class InlineChapterOcrTest {
     fun `the gate does not initialise the engine when the models are not installed`() {
         val probe = start(enabled = true, modelsReady = false)
 
-        probe.session.shouldBeNull()
+        probe.session().shouldBeNull()
         verify(exactly = 1) { probe.models.isPaddleDownloaded }
         verify(exactly = 0) { probe.engine.isAvailable() }
     }
@@ -320,11 +341,123 @@ class InlineChapterOcrTest {
     fun `an open gate opens a session`() {
         val probe = start(enabled = true)
 
-        probe.session.shouldNotBeNull()
+        val session = probe.session().shouldNotBeNull()
         // The cache key is built from (sourceId, mangaId, chapterId) in that order: a swap would
         // file the chapter's pages under another manga's key, where the reader never looks.
         verify { ocrManager.cacheKey(1L, 2L, 3L) }
-        probe.session?.cancel()
+        session.cancel()
+    }
+
+    // ------------------------------------------------------------------ the permit pool
+
+    /**
+     * The defect this pins: the permit pool used to be created per session, and a session is one
+     * chapter — while `Downloader.launchSourceJob` runs one chapter per source concurrently. The
+     * effective native concurrency was therefore `parallelOcrLimit × active sources`, although the
+     * preference reads as the global cap.
+     */
+    @Test
+    fun `sessions of one app share one recognition permit pool`() {
+        val gate = start(enabled = true)
+        val first = gate.session(chapterId = 3L).shouldNotBeNull()
+        val second = gate.session(chapterId = 4L).shouldNotBeNull()
+
+        first.permits shouldBeSameInstanceAs second.permits
+        // One pool, not one per session: every permit taken through one session blocks the other.
+        repeat(2) { first.permits.tryAcquire() shouldBe true }
+        second.permits.tryAcquire() shouldBe false
+
+        repeat(2) { first.permits.release() }
+        second.permits.tryAcquire() shouldBe true
+        second.permits.release()
+        first.cancel()
+        second.cancel()
+    }
+
+    @Test
+    fun `a changed parallel limit yields a pool of the new size`() {
+        // The preference can change between downloads; the pool is swapped (never leaked) so the next
+        // session is sized by the new value, while sessions already running finish on the old pool.
+        val gate = start(enabled = true)
+        val before = gate.session(chapterId = 3L).shouldNotBeNull()
+        before.permits.availablePermits shouldBe 2
+
+        gate.preferences.parallelOcrLimit.set(3)
+        val after = gate.session(chapterId = 4L).shouldNotBeNull()
+
+        (after.permits === before.permits) shouldBe false
+        after.permits.availablePermits shouldBe 3
+        repeat(3) { after.permits.tryAcquire() shouldBe true }
+        after.permits.tryAcquire() shouldBe false
+        repeat(3) { after.permits.release() }
+
+        // The same limit again keeps the live pool instead of building one per chapter.
+        val afterAgain = gate.session(chapterId = 5L).shouldNotBeNull()
+        afterAgain.permits shouldBeSameInstanceAs after.permits
+
+        before.cancel()
+        after.cancel()
+        afterAgain.cancel()
+    }
+
+    // ------------------------------------------------------------------ the baked volume
+
+    /**
+     * `title_uuid` names the **manga** and `volume_uuid` the chapter. Both used to be chapter-scoped,
+     * so every chapter of one manga looked like a distinct title to a consumer grouping volumes.
+     */
+    @Test
+    fun `volumes of one manga share a title uuid and differ by volume uuid`(): Unit = runBlocking {
+        recogniseWith(recognisable = setOf(0))
+        val gate = start(enabled = true)
+
+        val firstChapter = gate.session(chapterId = 3L).shouldNotBeNull()
+        val firstDir = FakeDir(listOf("0001.jpg"))
+        firstChapter.submit(page(0), firstDir.file("0001.jpg"))
+        firstChapter.bake(firstDir.dir, "Chapter 1", pageCount = 1) shouldBe true
+
+        val secondChapter = gate.session(chapterId = 4L).shouldNotBeNull()
+        val secondDir = FakeDir(listOf("0001.jpg"))
+        secondChapter.submit(page(0), secondDir.file("0001.jpg"))
+        secondChapter.bake(secondDir.dir, "Chapter 1", pageCount = 1) shouldBe true
+
+        val first = parseMokuro(firstDir.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
+        val second = parseMokuro(secondDir.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
+
+        first.titleUuid shouldBe second.titleUuid
+        (first.volumeUuid == second.volumeUuid) shouldBe false
+    }
+
+    /** A silent page is a recognised page: it bakes as `"blocks": []` instead of blocking the volume. */
+    @Test
+    fun `a page with no text still bakes as an empty blocks array`(): Unit = runBlocking {
+        coEvery {
+            ocrManager.recognizeDownloadedPage(any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            val pageIndex = secondArg<Int>()
+            MokuroPage(
+                imgPath = thirdArg(),
+                imgWidth = 1000,
+                imgHeight = 2000,
+                blocks = if (pageIndex == 0) {
+                    listOf(MokuroBlock(box = listOf(100f, 200f, 300f, 400f), vertical = false, lines = listOf("text")))
+                } else {
+                    emptyList()
+                },
+            )
+        }
+        val fake = FakeDir(listOf("0001.jpg", "0002.jpg"))
+        val session = session()
+
+        session.submit(page(0), fake.file("0001.jpg"))
+        session.submit(page(1), fake.file("0002.jpg"))
+        session.bake(fake.dir, "Chapter 1", pageCount = 2) shouldBe true
+
+        val volume = parseMokuro(fake.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
+        volume.pages shouldHaveSize 2
+        volume.pages[1].blocks.shouldBeEmpty()
+        convertMokuroBlocks(volume.pages[1]).shouldBeEmpty()
+        convertMokuroBlocks(volume.pages[0]).single().lines shouldBe listOf("text")
     }
 
     private companion object {

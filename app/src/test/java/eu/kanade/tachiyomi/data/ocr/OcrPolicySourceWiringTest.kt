@@ -74,6 +74,7 @@ class OcrPolicySourceWiringTest {
         // promotion really runs before the actions. Only the download path at runtime shows that.
     }
 
+    // KUN -->
     /**
      * The inline OCR call sites. Behaviour is covered by `InlineChapterOcrTest` (the session/bake) and
      * `OcrManagerDownloadedPageTest` (one page); this pins only that `downloadChapter` still **calls**
@@ -143,6 +144,37 @@ class OcrPolicySourceWiringTest {
         functionBody(downloader, "private fun isDownloadSuccessful(") shouldContainSource
             """MOKURO_EXTENSION[^\n]*->\s*false"""
     }
+
+    /**
+     * A page's own bookkeeping is part of "this page worked": `page.uri` and the state writes must sit
+     * inside the page-level `try`. A provider whose `uri` accessor throws (some SAF/no-op
+     * implementations) then leaves **one page** in error, like a failed transfer — outside the guard
+     * the throw escapes the page coroutine, fails the enclosing `coroutineScope`, and the
+     * chapter-level `catch` marks the whole chapter `ERROR`.
+     */
+    @Test
+    fun `a page's state writes are inside the page-level guard`() {
+        val downloader = app("data/download/Downloader.kt")
+        val page = functionBody(downloader, "private suspend fun getOrDownloadImage(")
+
+        val guardedTry = page.indexOf("return try {").also {
+            check(it >= 0) { "the page download is no longer wrapped in a try" }
+        }
+        val uriWrite = page.indexOf("page.uri =").also {
+            check(it >= 0) { "the page no longer records its file" }
+        }
+        val catch = page.indexOf("catch (e: Throwable)").also {
+            check(it >= 0) { "the page-level catch is gone" }
+        }
+        val errorPage = page.indexOf("page.status = Page.State.Error(e)")
+
+        check(guardedTry < uriWrite) { "page.uri is written before the guarded download runs" }
+        check(uriWrite < catch) {
+            "page.uri is written outside the page-level try: a throwing provider fails the chapter"
+        }
+        check(catch < errorPage) { "the page error path is not the catch of that try" }
+    }
+    // KUN <--
 
     /**
      * The mirror of the promotion: a chapter whose download **failed** must not stay

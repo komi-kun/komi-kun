@@ -38,6 +38,7 @@ import mihon.core.ocr.cache.MokuroChapterLoader
 import mihon.core.ocr.cache.OcrCacheKey
 import mihon.core.ocr.cache.OcrManager
 import mihon.core.ocr.mokuro.MokuroPage
+import mihon.core.ocr.mokuro.MokuroProvenance
 import mihon.core.ocr.mokuro.MokuroWriter
 import mihon.core.ocr.paddle.ModelDownloader
 import tachiyomi.core.common.ocr.ReaderOcrSource
@@ -46,6 +47,7 @@ import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Starts the inline OCR run of one chapter download.
@@ -64,6 +66,29 @@ class InlineChapterOcr(
     private val modelDownloader: ModelDownloader,
     private val engine: OcrEngine,
 ) {
+    // KUN -->
+    /**
+     * The **shared** recognition permit pool, keyed by the `parallelOcrLimit` it was sized for.
+     *
+     * One session exists per chapter and `Downloader.launchSourceJob` runs one chapter per source
+     * concurrently, so a per-session semaphore made the real native concurrency
+     * `parallelOcrLimit × active sources` — while the preference reads as a global cap. The pool
+     * therefore lives on this app-scoped singleton and every session borrows it.
+     *
+     * Replaced only when the preference value differs from the live one. Sessions that already
+     * captured the previous pool finish on it (bounded drift: a limit change mid-download lets the
+     * in-flight chapters over-subscribe until they end, instead of blocking on a pool they cannot
+     * reach); nothing is acquired for the swap itself, so no permit can leak.
+     */
+    private val permitPool = AtomicReference<PermitPool?>(null)
+
+    private data class PermitPool(val limit: Int, val semaphore: Semaphore)
+
+    /** The pool for [limit], replacing the live one only when that limit changed. */
+    internal fun permitsFor(limit: Int): Semaphore = permitPool.updateAndGet { current ->
+        current?.takeIf { it.limit == limit } ?: PermitPool(limit, Semaphore(limit))
+    }!!.semaphore
+    // KUN <--
 
     /**
      * Opens a session for one chapter, or null when inline OCR must not run.
@@ -97,19 +122,33 @@ class InlineChapterOcr(
         )
         if (!gateOpen) return null
 
-        val identity = "s$sourceId/m$mangaId/c$chapterId"
+        // KUN -->
+        // `title_uuid` names the **manga**, `volume_uuid` the chapter: a consumer grouping volumes
+        // by title must see one title per manga, not one per chapter. Both are name-based, so a
+        // re-download of the same chapter reproduces them.
+        val mangaIdentity = "s$sourceId/m$mangaId"
+        val volumeIdentity = "$mangaIdentity/c$chapterId"
+        // KUN <--
         logcat(LogPriority.INFO) { "InlineChapterOcr: recognising chapter=$chapterId during its download" }
         return InlineOcrSession(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            permits = Semaphore(ocrPreferences.parallelOcrLimit.get().coerceAtLeast(1)),
+            // KUN --> the app-wide pool, not one per chapter (see [permitPool]).
+            permits = permitsFor(ocrPreferences.parallelOcrLimit.get().coerceAtLeast(1)),
+            // KUN <--
             ocrManager = ocrManager,
             key = ocrManager.cacheKey(sourceId = sourceId, mangaId = mangaId, chapterId = chapterId),
             source = source,
             language = languageResolver.resolve(mangaId = mangaId, sourceId = sourceId),
             title = mangaTitle,
             volume = chapterName,
-            titleUuid = MokuroWriter.deterministicUuid("title:$identity"),
-            volumeUuid = MokuroWriter.deterministicUuid("volume:$identity"),
+            // KUN -->
+            titleUuid = MokuroWriter.deterministicUuid("title:$mangaIdentity"),
+            volumeUuid = MokuroWriter.deterministicUuid("volume:$volumeIdentity"),
+            // Pinned at start: the run's provenance is the pipeline it began under, so a model swap
+            // mid-download makes the whole volume stale (and a re-download replaces it) rather than
+            // claiming a mixed-provenance file is current.
+            provenance = ocrManager.currentProvenance(),
+            // KUN <--
         )
     }
 }
@@ -124,7 +163,12 @@ class InlineChapterOcr(
  */
 class InlineOcrSession internal constructor(
     private val scope: CoroutineScope,
-    private val permits: Semaphore,
+    /**
+     * The app-wide recognition pool ([InlineChapterOcr.permitsFor]) every session borrows — **not**
+     * one per chapter, or the effective concurrency would be `parallelOcrLimit × active sources`.
+     * Visible to tests so they can assert sessions share the instance.
+     */
+    internal val permits: Semaphore,
     private val ocrManager: OcrManager,
     private val key: OcrCacheKey,
     private val source: ReaderOcrSource,
@@ -133,6 +177,8 @@ class InlineOcrSession internal constructor(
     private val volume: String,
     private val titleUuid: String,
     private val volumeUuid: String,
+    /** The pipeline the run began under, written into the baked volume (see [MokuroProvenance]). */
+    private val provenance: MokuroProvenance? = null,
     /**
      * How long [bake] may wait for the submitted pages. Overridable so tests can shrink it.
      */
@@ -252,6 +298,7 @@ class InlineOcrSession internal constructor(
                     titleUuid = titleUuid,
                     volumeUuid = volumeUuid,
                     pages = ordered,
+                    provenance = provenance,
                 ),
             )
             val file = dir.createFile("$baseName${MokuroChapterLoader.MOKURO_EXTENSION}") ?: return false

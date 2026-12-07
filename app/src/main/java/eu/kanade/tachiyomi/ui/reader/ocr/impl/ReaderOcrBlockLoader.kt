@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.data.ocr.OcrLanguageResolver
 import eu.kanade.tachiyomi.ui.reader.RedoOcrResult
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +129,9 @@ class ReaderOcrBlockLoader(
      * file is still read. Cleared with the session and with [invalidate].
      */
     private val mokuroContentByChapter = ConcurrentHashMap<String, String>()
+
+    /** The in-flight lookup of each [mokuroContentByChapter] key; see [mokuroContent]. */
+    private val mokuroLookups = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     // KUN <--
 
     /** Earliest retry time (ns) for a page that could not be resolved yet; bounded retry rate. */
@@ -213,6 +217,7 @@ class ReaderOcrBlockLoader(
         timeoutLogged.clear()
         // KUN --> the sidecar lookup is per chapter artifact: a new session re-reads it.
         mokuroContentByChapter.clear()
+        mokuroLookups.clear()
         // KUN <--
         _blocks.update { emptyMap() }
     }
@@ -348,8 +353,10 @@ class ReaderOcrBlockLoader(
         inFlight.clear()
         retryAfter.clear()
         timeoutLogged.clear()
-        // KUN --> a `.mokuro` that was baked in the meantime (a finished re-download) is re-read.
+        // KUN -->
+        // A `.mokuro` that was baked in the meantime (a finished re-download) is re-read.
         mokuroContentByChapter.clear()
+        mokuroLookups.clear()
         // KUN <--
     }
 
@@ -554,9 +561,22 @@ class ReaderOcrBlockLoader(
 
         // KUN -->
         val content = mokuroContent(chapterFile) ?: return null
-        // KUN <--
         val imageFiles = page.chapter.pages.orEmpty().mapNotNull { it.toImageFileInfo() }
-        return MokuroChapterLoader.blocksForPage(content, imageFiles, page.index)
+        // `findChapterDir` answering means this is a **downloaded artifact**, whose reader pages come
+        // from its own archive enumeration and therefore carry no URL: the name list is empty because
+        // the artifact gave no names, which is exactly the case position-mapping is sound for. Any
+        // other chapter (a remote one whose page list has not loaded) never reaches here with page
+        // bytes to overlay, and the flag stays off so a sidecar is not mapped onto unknown pages.
+        return MokuroChapterLoader.blocksForPage(
+            content = content,
+            imageFiles = imageFiles,
+            pageIndex = page.index,
+            allowPositionalFallback = true,
+            // A sidecar produced by an engine/model the app no longer runs is ignored, so the page
+            // falls through to the cache or the engine and gets fresh results (see MokuroProvenance).
+            expectedProvenance = ocrManager.currentProvenance(),
+        )
+        // KUN <--
     }
 
     // KUN -->
@@ -569,16 +589,43 @@ class ReaderOcrBlockLoader(
      * key carries the artifact's size and modification time, so a re-download that bakes a sidecar
      * into the same file is a different entry rather than a stale "no `.mokuro`"; the map is also
      * cleared with the session ([endSession]) and with [invalidate].
+     *
+     * The lookup is **single-flight per key**: pages of one chapter are loaded concurrently, and
+     * without this every one of the first N pages opened the archive before the cache was filled —
+     * exactly the cost the memo exists to remove.
      */
-    private fun mokuroContent(chapterFile: UniFile): String? {
-        // Some providers throw on either call; an unavailable stamp only costs a re-lookup.
-        val stamp = runCatching { "${chapterFile.length()}:${chapterFile.lastModified()}" }.getOrDefault("")
-        val cacheKey = "${chapterFile.uri}:$stamp"
+    private suspend fun mokuroContent(chapterFile: UniFile): String? {
+        val cacheKey = mokuroContentKey(chapterFile)
         mokuroContentByChapter[cacheKey]?.let { return it.takeIf(String::isNotEmpty) }
 
-        val resolved = resolveMokuroContent(chapterFile)
-        mokuroContentByChapter[cacheKey] = resolved.orEmpty()
-        return resolved
+        val mine = CompletableDeferred<String?>()
+        // The winner of the put does the (archive-opening) work; everyone else joins its answer.
+        mokuroLookups.putIfAbsent(cacheKey, mine)?.let { return it.await() }
+
+        try {
+            // Contained: a provider throwing must not leave the other pages of this chapter waiting
+            // on a deferred that never completes.
+            val resolved = runCatching { resolveMokuroContent(chapterFile) }.getOrNull()
+            if (resolved != null) {
+                mokuroContentByChapter[cacheKey] = resolved
+            } else {
+                mokuroContentByChapter[cacheKey] = ""
+            }
+            mine.complete(resolved)
+            return resolved
+        } finally {
+            // No-op when already completed; releases the joiners if this coroutine was cancelled
+            // mid-lookup (they then answer `null` and retry later, like any unresolved page).
+            mine.complete(null)
+            mokuroLookups.remove(cacheKey, mine)
+        }
+    }
+
+    /** The memo key of [chapterFile]: its uri plus the artifact stamp a re-download changes. */
+    private fun mokuroContentKey(chapterFile: UniFile): String {
+        // Some providers throw on either call; an unavailable stamp only costs a re-lookup.
+        val stamp = runCatching { "${chapterFile.length()}:${chapterFile.lastModified()}" }.getOrDefault("")
+        return "${chapterFile.uri}:$stamp"
     }
 
     /**
@@ -679,8 +726,10 @@ class ReaderOcrBlockLoader(
         return runCatching { stream().use { it.readBytes() } }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
+    // KUN -->
     private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage =
         languageResolver.resolve(mangaId = mangaId, sourceId = sourceId)
+    // KUN <--
 
     private companion object {
         /** No on-demand session has been started (chapter ids are row ids, so always positive). */

@@ -11,6 +11,8 @@ package mihon.core.ocr.cache
 import mihon.core.ocr.model.OcrTextBlock
 import mihon.core.ocr.mokuro.ImageFileInfo
 import mihon.core.ocr.mokuro.Mokuro
+import mihon.core.ocr.mokuro.MokuroProvenance
+import mihon.core.ocr.mokuro.matchesProvenance
 
 /**
  * Reads `.mokuro` sidecars into viewer blocks. See the module `mihon.core.ocr.mokuro` parser for
@@ -26,14 +28,30 @@ object MokuroChapterLoader {
      * [pageIndex], or null when the JSON is malformed, the page cannot be resolved, or it carries
      * no usable boxes. An empty result means "no `.mokuro` data for this page" so the caller can
      * fall back to the engine.
+     *
+     * [allowPositionalFallback] is passed straight to [Mokuro.resolveMokuroPage]: `true` only for a
+     * downloaded artifact, whose pages carry no URL at all, so position is the only mapping.
+     *
+     * [expectedProvenance] is the pipeline that is current **now**. A volume that declares a
+     * different generation or signature was produced by an engine/model the app no longer runs, so it
+     * is refused here (answered as if there were no sidecar) and the caller falls through to the
+     * cache or the engine for fresh results. A volume that declares nothing — every foreign
+     * `.mokuro`, and our own files from before the keys existed — is accepted.
      */
     fun blocksForPage(
         content: String,
         imageFiles: List<ImageFileInfo>,
         pageIndex: Int,
+        // KUN -->
+        allowPositionalFallback: Boolean = false,
+        expectedProvenance: MokuroProvenance? = null,
+        // KUN <--
     ): List<OcrTextBlock>? {
         val volume = Mokuro.parseMokuro(content) ?: return null
-        val page = Mokuro.resolveMokuroPage(volume, imageFiles, pageIndex) ?: return null
+        // KUN -->
+        if (expectedProvenance != null && !volume.matchesProvenance(expectedProvenance)) return null
+        val page = Mokuro.resolveMokuroPage(volume, imageFiles, pageIndex, allowPositionalFallback) ?: return null
+        // KUN <--
         return Mokuro.convertMokuroBlocks(page).takeIf { it.isNotEmpty() }
     }
 

@@ -9,6 +9,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import mihon.core.ocr.mokuro.ImageFileInfo
+import mihon.core.ocr.mokuro.MokuroProvenance
 import org.junit.jupiter.api.Test
 
 class MokuroChapterLoaderTest {
@@ -61,22 +62,90 @@ class MokuroChapterLoaderTest {
         MokuroChapterLoader.blocksForPage("{ not json", images, 0).shouldBeNull()
     }
 
+    // KUN -->
     @Test
-    fun `resolves a downloaded chapter positionally`() {
-        // A downloaded chapter has no page URLs, so it passes an empty image list — the arm the
-        // resolver gained for exactly this case.
-        val blocks = MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 1)
+    fun `resolves a downloaded chapter positionally only when the caller allows it`() {
+        // A downloaded chapter has no page URLs, so it passes an empty image list **and** the flag:
+        // the arm the resolver gained for exactly this case.
+        val blocks = MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 1, allowPositionalFallback = true)
 
         blocks.shouldNotBeNull()
         blocks.first().lines shouldBe listOf("b")
     }
+    // KUN <--
 
     @Test
     fun `returns null when the page cannot be resolved`() {
+        // KUN -->
+        // An empty image list **without** the flag maps nothing: it can also mean "the page list has
+        // not loaded", and mapping positionally there would overlay a foreign sidecar.
         MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 2).shouldBeNull()
+        MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 0).shouldBeNull()
+        // KUN <--
         MokuroChapterLoader.blocksForPage(volumeJson, images, 9).shouldBeNull()
     }
 
+    // KUN -->
+    @Test
+    fun `a sidecar from a current pipeline is used`() {
+        val blocks = MokuroChapterLoader.blocksForPage(
+            content = provenanceJson(generation = "v10", signature = "sig-a"),
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a"),
+        )
+
+        blocks.shouldNotBeNull()
+        blocks.first().lines shouldBe listOf("あ")
+    }
+
+    @Test
+    fun `a sidecar from an older engine generation is ignored`() {
+        // The boxes were produced by an engine generation the app no longer runs; serving them would
+        // keep the stale text forever, because nothing re-runs a sidecar.
+        MokuroChapterLoader.blocksForPage(
+            content = provenanceJson(generation = "v9", signature = "sig-a"),
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a"),
+        ).shouldBeNull()
+    }
+
+    @Test
+    fun `a sidecar from different model or threshold settings is ignored`() {
+        MokuroChapterLoader.blocksForPage(
+            content = provenanceJson(generation = "v10", signature = "sig-b"),
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a"),
+        ).shouldBeNull()
+    }
+
+    @Test
+    fun `a sidecar that declares no provenance is accepted`() {
+        // Every foreign `.mokuro` (mokuro.moe, a hand-made sidecar) and our own files from before the
+        // keys existed declare nothing: refusing them would disable the feature for those sources.
+        val blocks = MokuroChapterLoader.blocksForPage(
+            content = volumeJson,
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a"),
+        )
+
+        blocks.shouldNotBeNull()
+        blocks.first().lines shouldBe listOf("あ")
+    }
+
+    /** [volumeJson] with the two provenance keys this app writes. */
+    private fun provenanceJson(generation: String, signature: String): String = volumeJson.replace(
+        """"volume_uuid": "v",""",
+        """"volume_uuid": "v",
+          "komi_cache_generation": "$generation",
+          "komi_cache_signature": "$signature",""",
+    )
+    // KUN <--
+
+    // KUN -->
     @Test
     fun `prefers the exact chapter sidecar name over the archive stem`() {
         // `Chapter 1.cbz.mokuro` is the exact name of the artifact; `Chapter 1.mokuro` is only its
@@ -226,4 +295,5 @@ class MokuroChapterLoaderTest {
             siblingNames = listOf("Chapter 1.cbz"),
         ).shouldBeNull()
     }
+    // KUN <--
 }

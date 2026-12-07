@@ -42,10 +42,10 @@ object OcrHostBindings {
         // KUN --> the combined dictionary/OCR opt-in gates the loader's work entry points.
         dictionaryOcrPreferences: DictionaryOcrPreferences,
         // KUN <--
-        // KUN --> entry access so a `.mokuro` baked inside the chapter artifact is discovered...
-        context: Context,
+        // KUN -->
+        // Entry access so a `.mokuro` baked inside the chapter artifact is discovered, and the one
+        // OCR-language resolver every OCR component shares.
         archiveAccess: ChapterArchiveAccess,
-        // ...and the one OCR-language resolver every OCR component shares.
         languageResolver: OcrLanguageResolver,
         // KUN <--
         @AppCoroutineScope scope: CoroutineScope,

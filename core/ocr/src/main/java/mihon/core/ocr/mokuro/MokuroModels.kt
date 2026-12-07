@@ -16,7 +16,50 @@ data class MokuroVolume(
     val volume: String,
     @SerialName("volume_uuid") val volumeUuid: String,
     val pages: List<MokuroPage>,
+    // KUN -->
+    /**
+     * The OCR pipeline that produced this file: the engine cache generation and the model/threshold
+     * signature ([MokuroProvenance]). `null` on a foreign `.mokuro` (mokuro.moe, a hand-made sidecar,
+     * a file our own older build wrote), which the reader therefore accepts.
+     *
+     * They are additive top-level keys, so every other `.mokuro` consumer keeps working and an old
+     * file still parses.
+     */
+    @SerialName("komi_cache_generation") val komiCacheGeneration: String? = null,
+    @SerialName("komi_cache_signature") val komiCacheSignature: String? = null,
+    // KUN <--
 )
+
+// KUN -->
+/**
+ * The pipeline identity a baked `.mokuro` records, and that the reader checks before using it.
+ *
+ * A sidecar is a *result* of the engine, but unlike the internal cache it survives an engine or
+ * model change: without this, an upgrade that bumps the cache generation (or a swapped model) made
+ * `cachedBlocks` miss and the reader fell through to the sidecar — serving the old boxes for good,
+ * until a re-download or a forced redo. The reader therefore ignores a sidecar whose declared
+ * provenance differs from the current one ([mihon.core.ocr.cache.MokuroChapterLoader.blocksForPage]),
+ * so the page falls through to the engine and gets fresh results. The file itself is left alone: a
+ * re-download replaces it.
+ */
+data class MokuroProvenance(
+    val cacheGeneration: String,
+    val cacheSignature: String,
+)
+
+/**
+ * Whether this volume may be used under [expected] provenance.
+ *
+ * A volume that declares **no** provenance (every `.mokuro` not written by this app) is accepted: the
+ * keys are ours, and refusing foreign files would disable the feature for the sources that ship
+ * sidecars. A declared value that differs from the current one is stale, and the volume is refused.
+ */
+fun MokuroVolume.matchesProvenance(expected: MokuroProvenance): Boolean {
+    if (komiCacheGeneration != null && komiCacheGeneration != expected.cacheGeneration) return false
+    if (komiCacheSignature != null && komiCacheSignature != expected.cacheSignature) return false
+    return true
+}
+// KUN <--
 
 @Serializable
 data class MokuroPage(

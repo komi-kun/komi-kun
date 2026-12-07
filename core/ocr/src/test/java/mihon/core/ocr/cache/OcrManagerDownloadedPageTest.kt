@@ -13,6 +13,7 @@
 package mihon.core.ocr.cache
 
 import android.graphics.BitmapFactory
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -57,6 +58,8 @@ class OcrManagerDownloadedPageTest {
     private class FakeEngine(
         var available: Boolean = true,
         private val changeIdentityOnRecognize: Boolean = false,
+        /** A silent page: the engine runs and answers no line at all (a blank panel). */
+        private val silent: Boolean = false,
     ) : OcrEngine {
         val recognitions = AtomicInteger(0)
 
@@ -66,7 +69,7 @@ class OcrManagerDownloadedPageTest {
         override suspend fun recognize(bytes: ByteArray, language: OcrLanguage): List<EngineLine> {
             recognitions.incrementAndGet()
             if (changeIdentityOnRecognize) identity = IDENTITY_B
-            return listOf(line)
+            return if (silent) emptyList() else listOf(line)
         }
 
         override fun isAvailable(): Boolean = available
@@ -214,6 +217,51 @@ class OcrManagerDownloadedPageTest {
         engine.recognitions.get() shouldBe 0
         // An empty answer from an engine that cannot run must never be persisted as "no text here".
         coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
+    }
+
+    /**
+     * An **empty** recognition is a page with no text — but it is also what a degraded engine answers
+     * (models/`.so` missing, a failed init), which is why `recognizeAndCache` refuses to cache it. The
+     * inline path has to do the same, or the empty answer is hidden from every later run forever. It
+     * still counts as a recognised page for the bake (returned with no blocks), because a genuinely
+     * silent page must still produce a sidecar.
+     */
+    @Test
+    fun `a silent page is not cached but is still returned for the bake`(): Unit = runBlocking {
+        val engine = FakeEngine(silent = true)
+        coEvery { cacheManager.load(any(), any(), any()) } returns null
+        coEvery { cacheManager.save(any(), any(), any(), any(), any()) } returns Unit
+        every { merger.merge(any(), any(), any()) } returns emptyList()
+
+        val page = manager(engine).recognizeDownloadedPage(
+            key = key,
+            pageIndex = 0,
+            imgPath = "0001.jpg",
+            bytes = ByteArray(16),
+            language = OcrLanguage.JAPANESE,
+            source = ReaderOcrSource.AUTOMATIC,
+        )
+
+        engine.recognitions.get() shouldBe 1
+        coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
+        val baked = page.shouldNotBeNull()
+        baked.blocks.shouldBeEmpty()
+        baked.imgPath shouldBe "0001.jpg"
+        baked.imgWidth shouldBe 1000
+    }
+
+    /**
+     * The provenance a baked `.mokuro` records is the manager's own generation + signature — the same
+     * pair the cache key is built from, exposed so the reader cannot drift onto its own copy.
+     */
+    @Test
+    fun `the current provenance is the engine generation and the release signature`(): Unit = runBlocking {
+        val provenance = manager(FakeEngine()).currentProvenance()
+
+        provenance.cacheGeneration.matches(Regex("v\\d+")) shouldBe true
+        // The release-derived signature is never empty: SFX-detector pages are never served as dialogue.
+        (provenance.cacheSignature.isNotEmpty()) shouldBe true
+        provenance.cacheSignature.contains("ocr-manga") shouldBe true
     }
 
     @Test

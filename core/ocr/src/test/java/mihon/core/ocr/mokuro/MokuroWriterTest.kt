@@ -271,6 +271,68 @@ class MokuroWriterTest {
         first.length shouldBe 36
     }
 
+    /**
+     * The provenance keys are what lets the reader recognise a sidecar written by an engine/model it
+     * no longer runs (see `MokuroProvenance`), so the writer has to emit them — and only when it has
+     * them, or a provenance-less volume would look "current" forever.
+     */
+    @Test
+    fun `the provenance is written when given and omitted when not`() {
+        val withProvenance = MokuroWriter.encode(
+            MokuroWriter.volume(
+                title = "T",
+                volume = "1",
+                titleUuid = "t",
+                volumeUuid = "v",
+                pages = emptyList(),
+                provenance = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "ocr-manga-v4t15"),
+            ),
+        )
+
+        withProvenance shouldContain "\"komi_cache_generation\":\"v10\""
+        withProvenance shouldContain "\"komi_cache_signature\":\"ocr-manga-v4t15\""
+        val parsed = parseMokuro(withProvenance).shouldNotBeNull()
+        parsed.komiCacheGeneration shouldBe "v10"
+        parsed.komiCacheSignature shouldBe "ocr-manga-v4t15"
+
+        // No provenance: the keys are absent, not `null` — a foreign `.mokuro` has neither.
+        val withoutProvenance = encodedVolume()
+        (withoutProvenance.contains("komi_cache_generation")) shouldBe false
+        (withoutProvenance.contains("komi_cache_signature")) shouldBe false
+        val parsedPlain = parseMokuro(withoutProvenance).shouldNotBeNull()
+        parsedPlain.komiCacheGeneration shouldBe null
+        parsedPlain.komiCacheSignature shouldBe null
+    }
+
+    @Test
+    fun `provenance matches only what it declares`() {
+        val current = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "sig-a")
+
+        fun volumeWith(generation: String?, signature: String?) = parsedPlainVolume(generation, signature)
+
+        // Declared and current: usable.
+        volumeWith("v10", "sig-a").matchesProvenance(current) shouldBe true
+        // Declared and different: an engine or model change, so the boxes are stale.
+        volumeWith("v9", "sig-a").matchesProvenance(current) shouldBe false
+        volumeWith("v10", "sig-b").matchesProvenance(current) shouldBe false
+        // Nothing declared (a foreign or pre-provenance file): accepted.
+        volumeWith(null, null).matchesProvenance(current) shouldBe true
+        // Half-declared: the key that is there still has to match.
+        volumeWith("v10", null).matchesProvenance(current) shouldBe true
+        volumeWith("v9", null).matchesProvenance(current) shouldBe false
+    }
+
+    private fun parsedPlainVolume(generation: String?, signature: String?) = MokuroVolume(
+        version = MokuroWriter.VERSION,
+        title = "T",
+        titleUuid = "t",
+        volume = "1",
+        volumeUuid = "v",
+        pages = emptyList(),
+        komiCacheGeneration = generation,
+        komiCacheSignature = signature,
+    )
+
     @Test
     fun `the encoded volume carries every field the parser requires`() {
         val json = encodedVolume()

@@ -11,11 +11,19 @@ import mihon.core.ocr.model.OcrTextBlock
 object Mokuro {
     fun parseMokuro(content: String): MokuroVolume? = mihon.core.ocr.mokuro.parseMokuro(content)
 
+    // KUN -->
     fun resolveMokuroPage(
         mokuro: MokuroVolume,
         chapterImageFiles: List<ImageFileInfo>,
         pageIndex: Int,
-    ): MokuroPage? = mihon.core.ocr.mokuro.resolveMokuroPage(mokuro, chapterImageFiles, pageIndex)
+        allowPositionalFallback: Boolean = false,
+    ): MokuroPage? = mihon.core.ocr.mokuro.resolveMokuroPage(
+        mokuro,
+        chapterImageFiles,
+        pageIndex,
+        allowPositionalFallback,
+    )
+    // KUN <--
 
     fun convertMokuroBlocks(page: MokuroPage): List<OcrTextBlock> =
         mihon.core.ocr.mokuro.convertMokuroBlocks(page)

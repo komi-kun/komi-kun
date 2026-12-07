@@ -227,7 +227,8 @@ class OcrChapterResolver(
         // KUN <--
     }
 
-    // KUN --> One resolver for the reader, the queue and the inline run (see [OcrLanguageResolver]).
+    // KUN -->
+    // One resolver for the reader, the queue and the inline run (see [OcrLanguageResolver]).
     private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage =
         languageResolver.resolve(mangaId = mangaId, sourceId = sourceId)
     // KUN <--

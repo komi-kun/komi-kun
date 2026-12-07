@@ -72,11 +72,6 @@ object OcrRuntimePolicy {
      * metadata, not a policy decision (there is deliberately no `enabled` argument here that could
      * gate it, and `OcrManagerOptInTest` pins that it still works while off). [promoted] is that
      * call's result; [autoOnDownload] is the user's queue-on-download preference.
-     *
-     * [inlineBaked] is the inline run's outcome (`InlineOcrSession.bake`): true means every page of
-     * the chapter was already recognised during its download and baked into it. Nothing is left for
-     * the queue to do, so the task the metadata just promoted is dropped instead of being run a
-     * second time.
      */
     fun downloadActions(
         enabled: Boolean,
@@ -87,8 +82,10 @@ object OcrRuntimePolicy {
         // KUN <--
     ): DownloadOcrActions = when {
         // KUN -->
-        // A complete inline run supersedes every other rule: re-running the queue over a chapter that
-        // is already fully recognised (and baked) would only spend the engine on cache hits.
+        // `inlineBaked` is the inline run's outcome (`InlineOcrSession.bake`): every page of the
+        // chapter was already recognised during its download and baked into it, so nothing is left
+        // for the queue — the task the metadata just promoted is dropped instead of being run again,
+        // which would only spend the engine on cache hits.
         inlineBaked -> DownloadOcrActions(queue = false, startWorker = false, dropTask = enabled)
         // KUN <--
         // Off: the metadata was already updated, but nothing may run.

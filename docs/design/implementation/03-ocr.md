@@ -332,6 +332,12 @@ OCRed-away parts (ignore Lens-only cases).
   hardcoded `source.name == "Mokuro"` check at `MokuroSidecarCopier.kt:69` and
   `ReaderViewModel.kt:2070`, and a `mokuro.moe` URL builder — that is extension policy).
 
+  Positional mapping is **explicit**: `MokuroPageResolver.resolveMokuroPage`
+  (`MokuroChapterLoader.blocksForPage`) takes `allowPositionalFallback`, `false` by default, and the
+  reader passes `true` only for a downloaded artifact — the one case where an empty image-name list
+  means "the artifact gave no names" rather than "the page list has not loaded". An empty list with
+  the flag off answers `null`, so a sidecar is never mapped onto unknown pages.
+
   Implemented precedence (`ReaderOcrBlockLoader` + `MokuroChapterLoader.selectSidecarLocation`):
   **exact name → archive stem → any `.mokuro`**, and each arm is resolved **inside the artifact
   first** — a CBZ entry read through `ArchiveReader` (encryption is handled by
@@ -342,9 +348,9 @@ OCRed-away parts (ignore Lens-only cases).
   single-set `selectSidecar` beside it re-implemented the same arms and disagreed about that
   priority, and was deleted with its cases folded into the location tests. The bake's
   `<chapterDirName>.mokuro` matches the stem arm for a CBZ and the exact arm for a directory. The
-  lookup is done once per chapter artifact — keyed by uri + size + mtime — and remembered for the
-  reader session (including the negative answer), because finding an embedded entry opens the
-  archive. A sibling `.mokuro` is **never** written by the app: a manga-directory entry that no
+  lookup is done once per chapter artifact — keyed by uri + size + mtime, and **single-flight** per
+  key so concurrent page loads open the archive once — and remembered for the reader session
+  (including the negative answer), because finding an embedded entry opens the archive. A sibling `.mokuro` is **never** written by the app: a manga-directory entry that no
   chapter resolves is deletable to `OrphanedDownloadScanner`.
 
 - **Sidecar download:** `MokuroSidecarCopier` (`:18-105`) runs after download
@@ -426,14 +432,39 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     model check parses the cached manifest and `isAvailable()` initialises the native engine, which
     must never happen for a download that will not be recognised.
   - `InlineChapterOcr` opens one `InlineOcrSession` per download. Each finished page is submitted
-    from its own download coroutine, and the recognition runs on the session's scope under
-    `Semaphore(parallelOcrLimit)` — **not** the downloader's page slots, so the slot is released as
-    soon as the page is written and recognition of page N overlaps the download of page N+1.
+    from its own download coroutine, and the recognition runs on the session's scope under a
+    **shared** permit pool — **not** the downloader's page slots, so the slot is released as soon as
+    the page is written and recognition of page N overlaps the download of page N+1.
     `PaddleOcrEngine` already bounds native inference.
+  - **The pool is app-wide, not per chapter.** A session is one chapter and `Downloader` runs one
+    chapter per source concurrently, so a per-session `Semaphore(parallelOcrLimit)` made the real
+    native concurrency `parallelOcrLimit × active sources` while the preference reads as a global
+    cap. `InlineChapterOcr` (the `@SingleIn(AppScope)` singleton) holds an atomic
+    `(limit, Semaphore)` pair and every session borrows it; the pair is swapped **only** when the
+    preference value differs from the live one, so sessions already running finish on the old pool
+    (bounded drift, never a blocked or leaked permit).
   - Each page goes through `OcrManager.recognizeDownloadedPage`: the internal cache entry when the
     page is already cached, otherwise the engine, persisted under the same cache key/variant the
     reader and the queue use (so nothing is duplicated and a later queue run finds cache hits). An
     unavailable engine aborts the page instead of persisting "no text".
+  - **An empty recognition is not cached but is still a page.** `recognizeAndCache` refuses to
+    persist an empty result because it usually means a degraded engine (missing models/`.so`, a
+    failed init) and caching it would hide a later successful run; this path matches that, but it
+    still counts the page as recognised and bakes it as `"blocks": []` — a genuinely silent page
+    must not block the sidecar, or most chapters would never get one. Provenance (below) is what
+    removes a stale empty volume after an engine or model change.
+  - **Provenance.** The volume records the pipeline that produced it in two additive top-level keys,
+    `komi_cache_generation` and `komi_cache_signature` (`MokuroVolume.komiCacheGeneration` /
+    `komiCacheSignature`, nullable so every foreign `.mokuro` and our own older files still parse).
+    The values are `OcrManager.currentProvenance()` — the same `ENGINE_CACHE_GENERATION` +
+    `OcrPreferences.cacheSignature()` pair the internal cache key is built from, so there is no
+    second copy of those constants. The reader refuses a sidecar whose **declared** values differ
+    from the current ones (`MokuroChapterLoader.blocksForPage(expectedProvenance = …)`), which treats
+    it as absent so the page falls through to the cache or the engine and is recognised again; a
+    volume that declares nothing is accepted. The file is left on disk — a re-download replaces it —
+    so nothing is deleted behind the user's back.
+  - `title_uuid` is derived from the **manga** (`s<source>/m<manga>`) and `volume_uuid` from the
+    chapter: a consumer grouping volumes by title must see one title per manga.
   - After `isDownloadSuccessful` and before `createComicInfoFile`, a chapter whose **every** page was
     recognised gets `<chapterDirName>.mokuro` written into the temp directory: `archiveChapter`
     packages it as a CBZ entry, the folder rename keeps it in the chapter directory. It is written

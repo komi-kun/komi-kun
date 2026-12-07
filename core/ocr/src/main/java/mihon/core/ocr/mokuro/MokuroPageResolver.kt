@@ -15,21 +15,29 @@ data class ImageFileInfo(
  * Matches a chapter page to its `.mokuro` page: first by `img_path` suffix, then by basename, and
  * finally by position. Returns null when there is no chapter image at [pageIndex].
  *
- * When [chapterImageFiles] is empty — a downloaded chapter, whose pages carry no URL — the page is
- * resolved **only** by position, and an index outside the volume is null.
+ * [allowPositionalFallback] is what makes an **empty** [chapterImageFiles] mean "there is no name to
+ * match with, because the chapter is a downloaded artifact whose pages come from its own archive
+ * enumeration" — the only case where position is a sound mapping. It defaults to `false` on purpose:
+ * an empty list can also mean "the page list has not loaded, or its URLs are blank", and mapping
+ * positionally there would overlay a foreign or other-edition sidecar on every page. An index outside
+ * the volume is null either way.
  */
 fun resolveMokuroPage(
     mokuro: MokuroVolume,
     chapterImageFiles: List<ImageFileInfo>,
     pageIndex: Int,
+    // KUN -->
+    allowPositionalFallback: Boolean = false,
+    // KUN <--
 ): MokuroPage? {
     // KUN -->
-    // A downloaded chapter has no page URLs (`ReaderPage` comes off the archive enumeration), so the
-    // caller has no name to match against and passes an empty list. The `.mokuro` is written by the
-    // download bake in the same page order the archive enumerates, so position is the correct
-    // mapping — without this arm every downloaded chapter resolved nothing and fell back to the
-    // engine for every page.
-    if (chapterImageFiles.isEmpty()) return mokuro.pages.getOrNull(pageIndex)
+    // Only when the caller states the absence of names is intrinsic: a downloaded chapter has no page
+    // URLs (`ReaderPage` comes off the archive enumeration), so there is nothing to match by and the
+    // bake wrote the volume in that same order. Without this arm every downloaded chapter resolved
+    // nothing and fell back to the engine for every page.
+    if (chapterImageFiles.isEmpty()) {
+        return if (allowPositionalFallback) mokuro.pages.getOrNull(pageIndex) else null
+    }
     // KUN <--
     if (pageIndex !in chapterImageFiles.indices) return null
     val imageFile = chapterImageFiles[pageIndex]

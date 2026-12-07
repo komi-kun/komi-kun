@@ -631,14 +631,14 @@ class Downloader(
                 // KUN <--
             )
             when {
+                // KUN -->
+                // Every page was already recognised during the download: drop the task the metadata
+                // just promoted instead of re-running the engine over the same pages.
                 ocrActions.dropTask -> {
-                    // KUN -->
-                    // Every page was already recognised during the download: drop the task the
-                    // metadata just promoted instead of re-running the engine over the same pages.
                     logcat { "Downloader: inline OCR covered chapter=${download.chapter.id}; dropping its queue task" }
                     ocrManager.clearPendingChapters(listOf(download.chapter.id))
-                    // KUN <--
                 }
+                // KUN <--
                 ocrActions.queue -> {
                     logcat { "Downloader: queued OCR after download for chapter=${download.chapter.id}" }
                     ocrManager.queueChapters(download.manga.id, listOf(download.chapter.id), waitForDownload = false)
@@ -662,14 +662,14 @@ class Downloader(
             ocrManager.markChapterDownloadFailed(download.chapter.id)
             // KUN <--
             notifier.onError(error.message, download.chapter.name, download.manga.title, download.manga.id)
-        } finally {
             // KUN -->
+        } finally {
             // A download that failed, was cancelled or never reached the bake leaves its inline OCR
             // run behind: stop it, so no recognition outlives the download it belongs to. A no-op
             // once the run is over.
             inlineOcr?.cancel()
-            // KUN <--
         }
+        // KUN <--
     }
 
     /**
@@ -679,8 +679,14 @@ class Downloader(
      * @param download the download of the page.
      * @param tmpDir the temporary directory of the download.
      */
-    // KUN --> Returns the written page image (null when the page failed), so the inline OCR run can
-    // read the bytes it just wrote instead of re-opening the chapter.
+    // KUN -->
+    // Returns the written page image (null when the page failed), so the inline OCR run can read the
+    // bytes it just wrote instead of re-opening the chapter.
+    //
+    // The page's own bookkeeping stays inside this `try`: a provider whose `uri` accessor throws (some
+    // SAF/no-op implementations) must leave **one page** in error, exactly like a failed transfer —
+    // outside the guard the throw escapes the page coroutine, fails the enclosing `coroutineScope`,
+    // and the chapter-level `catch` marks the whole chapter `ERROR`.
     private suspend fun getOrDownloadImage(
         page: Page,
         download: Download,
@@ -691,7 +697,6 @@ class Downloader(
         if (page.imageUrl == null) {
             return null
         }
-        // KUN <--
 
         val digitCount = (download.pages?.size ?: 0).toString().length.coerceAtLeast(3)
         val filename = "%0${digitCount}d".format(Locale.ENGLISH, page.number)
@@ -701,14 +706,20 @@ class Downloader(
             isDownloadedPageImage(it.name ?: return@firstOrNull false, filename)
         }
 
-        // KUN -->
-        val file = try {
+        return try {
             // If the image is already downloaded, do nothing. Otherwise download from network
-            when {
+            val file = when {
                 imageFile != null -> imageFile
                 else -> copyImageFromCache(page.imageUrl!!, tmpDir, filename)
                     ?: downloadImage(page, download.source, tmpDir, filename, dataSaver)
             }
+
+            // When the page is ready, set page path, progress (just in case) and status
+            page.uri = file.uri
+            page.progress = 100
+            page.status = Page.State.Ready
+            // Handed back so the inline OCR run reads the bytes just written, not the chapter.
+            file
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             // Mark this page as error and allow to download the remaining
@@ -717,18 +728,8 @@ class Downloader(
             notifier.onError(e.message, download.chapter.name, download.manga.title, download.manga.id)
             null
         }
-        // KUN <--
-
-        // KUN -->
-        if (file != null) {
-            // When the page is ready, set page path, progress (just in case) and status
-            page.uri = file.uri
-            page.progress = 100
-            page.status = Page.State.Ready
-        }
-        return file
-        // KUN <--
     }
+    // KUN <--
 
     /**
      * Downloads the image from network to a file in tmpDir.
