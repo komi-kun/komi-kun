@@ -51,6 +51,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.isLocal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -123,15 +124,15 @@ class ReaderOcrBlockLoader(
 
     // KUN -->
     /**
-     * The `.mokuro` text of each chapter artifact, keyed by its uri **and its size + modification
-     * time** (`""` = "this chapter has none"), so the lookup — which opens the archive — happens once
+     * The `.mokuro` of each chapter artifact, keyed by its uri **and its size + modification time**
+     * ([noMokuro] = "this chapter has none"), so the lookup — which opens the archive — happens once
      * per chapter instead of once per page, while a re-download that bakes a sidecar into the same
      * file is still read. Cleared with the session and with [invalidate].
      */
-    private val mokuroContentByChapter = ConcurrentHashMap<String, String>()
+    private val mokuroContentByChapter = ConcurrentHashMap<String, MokuroSource>()
 
     /** The in-flight lookup of each [mokuroContentByChapter] key; see [mokuroContent]. */
-    private val mokuroLookups = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private val mokuroLookups = ConcurrentHashMap<String, CompletableDeferred<MokuroSource?>>()
     // KUN <--
 
     /** Earliest retry time (ns) for a page that could not be resolved yet; bounded retry rate. */
@@ -440,6 +441,13 @@ class ReaderOcrBlockLoader(
      * at all. A re-run in which every page failed (models missing, engine load failure, no page
      * bytes) is a [RedoOcrResult.FAILED], never a success, and the "nothing to redo" early returns
      * report themselves instead of leaving the reader's "Re-running OCR…" state as the last word.
+     *
+     * **A re-run does not rewrite a baked `.mokuro`.** The results go to the internal cache, which
+     * the reader prefers, so the redo is what the reader shows — but the sidecar inside the chapter
+     * still holds the pre-redo boxes. Clearing the OCR cache (Settings → data) removes the override
+     * and the chapter falls back to the baked volume, and an external `.mokuro` consumer never sees
+     * the redo at all. Rewriting inside a downloaded CBZ is out of scope; a re-download replaces the
+     * volume.
      */
     fun redoOcr(
         page: ReaderPage,
@@ -560,18 +568,24 @@ class ReaderOcrBlockLoader(
         ) ?: return null
 
         // KUN -->
-        val content = mokuroContent(chapterFile) ?: return null
+        val mokuro = mokuroContent(chapterFile) ?: return null
         val imageFiles = page.chapter.pages.orEmpty().mapNotNull { it.toImageFileInfo() }
-        // `findChapterDir` answering means this is a **downloaded artifact**, whose reader pages come
-        // from its own archive enumeration and therefore carry no URL: the name list is empty because
-        // the artifact gave no names, which is exactly the case position-mapping is sound for. Any
-        // other chapter (a remote one whose page list has not loaded) never reaches here with page
-        // bytes to overlay, and the flag stays off so a sidecar is not mapped onto unknown pages.
+        // Position is a **last resort**, and only where the pages cannot be named: a chapter saved to
+        // disk by the downloader (or an EPUB/archive from a remote source) enumerates its own pages,
+        // which carry no URL at all, so the name list is empty and the artifact's order is the only
+        // mapping. `findChapterDir` also answers for the **local source** (`DownloadProvider`
+        // `findSourceDir` returns the local directory), and a local manga folder is exactly where a
+        // whole series of `Vol N.mokuro` files sits: mapping `Vol 1.mokuro` positionally onto
+        // `Vol 2.cbz` would show another volume's text. There, position is allowed only when the
+        // sidecar's own **name** ties it to this chapter (exact name or stem, or a file inside the
+        // artifact) — an unrelated sibling picked by the wildcard arm is refused, and the page falls
+        // through to the engine as it did before the bake existed.
+        val positionalSafe = !source.isLocal() || mokuro.ownedByChapter
         return MokuroChapterLoader.blocksForPage(
-            content = content,
+            content = mokuro.text,
             imageFiles = imageFiles,
             pageIndex = page.index,
-            allowPositionalFallback = true,
+            allowPositionalFallback = positionalSafe,
             // A sidecar produced by an engine/model the app no longer runs is ignored, so the page
             // falls through to the cache or the engine and gets fresh results (see MokuroProvenance).
             expectedProvenance = ocrManager.currentProvenance(),
@@ -594,11 +608,11 @@ class ReaderOcrBlockLoader(
      * without this every one of the first N pages opened the archive before the cache was filled —
      * exactly the cost the memo exists to remove.
      */
-    private suspend fun mokuroContent(chapterFile: UniFile): String? {
+    private suspend fun mokuroContent(chapterFile: UniFile): MokuroSource? {
         val cacheKey = mokuroContentKey(chapterFile)
-        mokuroContentByChapter[cacheKey]?.let { return it.takeIf(String::isNotEmpty) }
+        mokuroContentByChapter[cacheKey]?.let { memo -> return memo.takeIf { it.text.isNotEmpty() } }
 
-        val mine = CompletableDeferred<String?>()
+        val mine = CompletableDeferred<MokuroSource?>()
         // The winner of the put does the (archive-opening) work; everyone else joins its answer.
         mokuroLookups.putIfAbsent(cacheKey, mine)?.let { return it.await() }
 
@@ -616,7 +630,7 @@ class ReaderOcrBlockLoader(
                 logcat(LogPriority.WARN, e) { "ReaderOcr: failed to read the mokuro of ${chapterFile.name}" }
                 null
             }
-            mokuroContentByChapter[cacheKey] = resolved.orEmpty()
+            mokuroContentByChapter[cacheKey] = resolved ?: noMokuro
             mine.complete(resolved)
             return resolved
         } finally {
@@ -626,6 +640,9 @@ class ReaderOcrBlockLoader(
             mokuroLookups.remove(cacheKey, mine)
         }
     }
+
+    /** The memo's "this chapter has no `.mokuro`" answer; the memo cannot hold `null`. */
+    private val noMokuro = MokuroSource(text = "", ownedByChapter = false)
 
     /** The memo key of [chapterFile]: its uri plus the artifact stamp a re-download changes. */
     private fun mokuroContentKey(chapterFile: UniFile): String {
@@ -638,7 +655,7 @@ class ReaderOcrBlockLoader(
      * Reads the chapter's `.mokuro`: the entry/file inside the artifact first
      * ([MokuroChapterLoader.selectSidecarLocation]), then the sibling beside it.
      */
-    private fun resolveMokuroContent(chapterFile: UniFile): String? {
+    private fun resolveMokuroContent(chapterFile: UniFile): MokuroSource? {
         val insideNames = if (chapterFile.isDirectory) {
             chapterFile.listFiles().orEmpty().mapNotNull { it.name }
         } else {
@@ -653,14 +670,21 @@ class ReaderOcrBlockLoader(
             siblingNames = siblingNames,
         ) ?: return null
 
-        return when {
+        val text = when {
             location.insideChapter && chapterFile.isDirectory ->
                 chapterFile.findFile(location.name)?.let(::readMokuroText)
             location.insideChapter ->
                 archiveAccess.readEntryText(chapterFile, location.name)
             else -> parent?.findFile(location.name)?.let(::readMokuroText)
-        }
+        } ?: return null
+
+        // Inside the artifact the file is this chapter's; beside it, only a name match proves it
+        // (`SidecarLocation.matchedOwnership`) — the wildcard sibling may be another volume's.
+        return MokuroSource(text, ownedByChapter = location.insideChapter || location.matchedOwnership)
     }
+
+    /** A chapter's `.mokuro` text and whether its name ties it to this chapter (see [mokuroContent]). */
+    private data class MokuroSource(val text: String, val ownedByChapter: Boolean)
 
     private fun readMokuroText(file: UniFile): String? = runCatching {
         file.openInputStream().use { it.readBytes().decodeToString() }

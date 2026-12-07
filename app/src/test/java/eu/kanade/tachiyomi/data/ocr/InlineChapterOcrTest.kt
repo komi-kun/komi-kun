@@ -129,9 +129,11 @@ class InlineChapterOcrTest {
         permits: Semaphore = Semaphore(2),
         pageBudgetMs: Long = 60_000L,
         volumeUuid: String = "22222222-2222-2222-2222-222222222222",
+        onPermitLost: (Semaphore) -> Unit = {},
     ) = InlineOcrSession(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         permits = permits,
+        onPermitLost = onPermitLost,
         ocrManager = ocrManager,
         key = KEY,
         source = ReaderOcrSource.AUTOMATIC,
@@ -309,10 +311,12 @@ class InlineChapterOcrTest {
     }
 
     /**
-     * The temp directory is not reused between attempts, so a sidecar a **previous** attempt wrote is
-     * still there when a retry runs. A retry that does not bake (a page failed, the gate closed, the
-     * engine unavailable) must not leave that stale volume for `archiveChapter` to package — the
-     * chapter would ship boxes from a run that no longer applies.
+     * The temp directory **is** reused between attempts (a retry skips the pages already on disk), so
+     * a sidecar a **previous** attempt wrote is still there when a retry runs. A retry that does not
+     * bake (a page failed, the gate closed, the engine unavailable) must not leave that stale volume
+     * for `archiveChapter` to package — the chapter would ship boxes from a run that no longer
+     * applies. (`Downloader` repeats the cleanup for the one case this method cannot see: a retry
+     * whose gate is closed never gets a session to call `bake` on.)
      */
     @Test
     fun `a run that does not bake removes the previous attempt's sidecar`(): Unit = runBlocking {
@@ -449,6 +453,43 @@ class InlineChapterOcrTest {
         // file the chapter's pages under another manga's key, where the reader never looks.
         verify { ocrManager.cacheKey(1L, 2L, 3L) }
         session.cancel()
+    }
+
+    /**
+     * A native call that never returns cannot be interrupted, so its permit is never released —
+     * `withTimeoutOrNull` cannot preempt non-suspending code and the `finally` that would release it
+     * never runs. `bake`'s safety net is the one place that can presume a permit lost, and retiring
+     * the pool is the only way the rest of the process keeps OCR-ing: with the default limit of one,
+     * every later chapter would wait on a semaphore that never frees.
+     *
+     * Mutation check: drop the `onPermitLost` call and the second session gets the same drained pool.
+     */
+    @Test
+    fun `a bake that times out retires the pool for the next session`(): Unit = runBlocking {
+        val gate = start(enabled = true)
+        val stuck = CompletableDeferred<MokuroPage?>()
+        coEvery {
+            ocrManager.recognizeDownloadedPage(any(), any(), any(), any(), any(), any())
+        } coAnswers { stuck.await() }
+        // The live pool, with one permit already in flight (the stuck recognition holds it).
+        val pool = gate.inline.permitsFor(2)
+        pool.tryAcquire() shouldBe true
+        val stuckSession = session(
+            permits = pool,
+            bakeTimeoutMs = { 200L },
+            onPermitLost = gate.inline::retirePermits,
+        )
+        val fake = FakeDir(listOf("0001.jpg"))
+
+        stuckSession.submit(page(0), fake.file("0001.jpg"))
+        stuckSession.bake(fake.dir, "Chapter 1", pageCount = 1) shouldBe false
+        verify(exactly = 0) { fake.dir.createFile(any()) }
+
+        // The next chapter gets a **fresh** pool with the full permit count, not the drained one.
+        val next = gate.session(chapterId = 4L).shouldNotBeNull()
+        (next.permits === pool) shouldBe false
+        next.permits.availablePermits shouldBe 2
+        next.cancel()
     }
 
     // ------------------------------------------------------------------ the permit pool

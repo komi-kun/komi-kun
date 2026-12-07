@@ -50,6 +50,7 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.LocalSource
 import java.io.ByteArrayInputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -320,7 +321,7 @@ class ReaderOcrBlockLoaderTest {
      * A CBZ-shaped chapter (`Chapter 1.cbz`): not a directory, so a `.mokuro` is only reachable
      * through the archive. [siblings] maps the names listed next to it to their text.
      */
-    private fun cbzChapter(siblings: Map<String, String> = emptyMap()): UniFile {
+    private fun cbzChapter(name: String = "Chapter 1.cbz", siblings: Map<String, String> = emptyMap()): UniFile {
         val siblingFiles = siblings.map { (name, content) ->
             name to mockk<UniFile>().also { file ->
                 every { file.name } returns name
@@ -334,7 +335,7 @@ class ReaderOcrBlockLoaderTest {
         every { parent.findFile(any()) } answers { siblingFiles[firstArg<String>()] }
 
         val chapter = mockk<UniFile>()
-        every { chapter.name } returns "Chapter 1.cbz"
+        every { chapter.name } returns name
         every { chapter.isDirectory } returns false
         every { chapter.parentFile } returns parent
         every { chapter.length() } answers { chapterSize }
@@ -398,10 +399,14 @@ class ReaderOcrBlockLoaderTest {
             coEvery { findChapterDir(any(), any(), any(), any(), any()) } returns chapter
         }
 
-    private fun sourceManagerReturning(): SourceManager {
-        // `SourceManager.get` is suspending, so it needs `coEvery`.
+    /**
+     * `SourceManager.get` is suspending, so it needs `coEvery`. The source's **id** is what
+     * `Source.isLocal()` reads, and a relaxed mock would answer `0` — the local source's id — so a
+     * remote source has to be stubbed explicitly.
+     */
+    private fun sourceManagerReturning(sourceId: Long = REMOTE_SOURCE_ID): SourceManager {
         val manager = mockk<SourceManager>(relaxed = true)
-        coEvery { manager.get(any()) } returns mockk(relaxed = true)
+        coEvery { manager.get(any()) } returns mockk(relaxed = true) { every { id } returns sourceId }
         return manager
     }
 
@@ -618,6 +623,68 @@ class ReaderOcrBlockLoaderTest {
 
         loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
         verify(exactly = 2) { archiveAccess.entryNames(chapter) }
+    }
+
+    /**
+     * A **local-source** chapter lives in a folder that normally holds a whole series of
+     * `Vol N.mokuro` files beside the archives. `DownloadProvider.findChapterDir` answers for that
+     * directory, so treating every answer as a downloaded artifact let the wildcard arm pick
+     * `Vol 1.mokuro` for `Vol 2.cbz` and map it **positionally** — the user saw another volume's
+     * text. Only a chapter saved by the downloader may fall back to position.
+     */
+    @Test
+    fun `a local chapter is not mapped onto an unrelated sidecar`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = LocalSource.ID)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val engineBlock = OcrTextBlock(0.1f, 0.1f, 0.2f, 0.2f, lines = listOf("engine"), vertical = false)
+        coEvery { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) } returns listOf(engineBlock)
+        // The chapter is `Vol 2.cbz`; the folder also holds `Vol 1.mokuro`, another volume's sidecar.
+        val chapter = cbzChapter(name = "Vol 2.cbz", siblings = mapOf("Vol 1.mokuro" to mokuroVolume(2)))
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg")
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(sourceId = LocalSource.ID),
+        )
+
+        val first = downloadedPage(index = 0).apply { stream = { ByteArrayInputStream(ByteArray(8)) } }
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("engine"))
+        coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
+    }
+
+    /**
+     * ...while the sidecar that **is** this chapter's — matched by name (`Vol 1.cbz` → `Vol 1.mokuro`)
+     * — is still used for a local chapter: the name proves the volume, so position is sound there.
+     */
+    @Test
+    fun `a local chapter still uses the sidecar named after it`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = LocalSource.ID)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter(name = "Vol 1.cbz", siblings = mapOf("Vol 1.mokuro" to mokuroVolume(2)))
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "0002.jpg")
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(sourceId = LocalSource.ID),
+        )
+
+        val second = downloadedPage(index = 1)
+        loader.ensureLoaded(listOf(second))
+        awaitSettled { loader.blocksFor(second).isNotEmpty() }
+
+        loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
+        coVerify(exactly = 0) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -1305,6 +1372,9 @@ class ReaderOcrBlockLoaderTest {
         private const val NEGATIVE_WINDOW_MS = 1_000L
 
         // KUN -->
+        /** A non-local source id: `Source.isLocal()` is `id == LocalSource.ID` (which is `0`). */
+        private const val REMOTE_SOURCE_ID = 7L
+
         /** The pipeline the app is running in these tests; see [ocrManagerReadingMokuro]. */
         private val RUNNING_PROVENANCE = MokuroProvenance(
             cacheGeneration = "v10",

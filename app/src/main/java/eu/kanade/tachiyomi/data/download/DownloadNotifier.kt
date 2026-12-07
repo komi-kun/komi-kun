@@ -133,7 +133,15 @@ class DownloadNotifier(
                 setContentText(downloadingProgressText)
             }
 
-            setProgress(download.pages!!.size, download.downloadedImages, false)
+            // KUN -->
+            // A chapter that has every page on disk is only post-processing (ComicInfo, the archive,
+            // the OCR bake): a determinate 100 % would sit there for minutes and read as frozen.
+            if (DownloadLifecyclePolicy.isProgressIndeterminate(download.postProcessing)) {
+                setProgress(0, 0, true)
+            } else {
+                setProgress(download.pages!!.size, download.downloadedImages, false)
+            }
+            // KUN <--
             setOngoing(true)
 
             show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)

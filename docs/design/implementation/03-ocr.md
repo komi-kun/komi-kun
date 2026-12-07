@@ -361,6 +361,11 @@ OCRed-away parts (ignore Lens-only cases).
 - **Rendering:** identical to engine OCR — `.mokuro` blocks feed the same `OcrTextBlock` overlay
   path; no engine call. `ReaderOcrSource.MOKURO` disables the persistent cache
   (`ReaderOcrSource.kt:16-20`) because the sidecar *is* the cache.
+- **"Redo OCR" versus a baked volume.** A forced redo writes the **internal cache** only. The reader
+  prefers that cache, so the redo is what the user sees — but the `.mokuro` inside the chapter still
+  holds the pre-redo boxes: clearing the OCR cache makes the reader fall back to it, and an external
+  `.mokuro` consumer never sees the redo. Rewriting inside a downloaded CBZ is out of scope; a
+  re-download replaces the volume.
 
 ---
 
@@ -438,13 +443,21 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     `PaddleOcrEngine` already bounds native inference process-wide (`inferPermits`), so what the pool
     bounds is the feature's own work around it: how many decoded page buffers are held at once and
     how many `OcrCacheManager` writes are in flight.
-  - **The pool is app-wide, not per chapter.** A session is one chapter and `Downloader` runs one
-    chapter per source concurrently, so a per-session `Semaphore(parallelOcrLimit)` made that bound
-    `parallelOcrLimit × active sources` while the preference reads as a global cap.
-    `InlineChapterOcr` (the `@SingleIn(AppScope)` singleton) holds an atomic `(limit, Semaphore)`
-    pair and every session borrows it; the pair is swapped **only** when the preference value differs
-    from the live one, so sessions already running finish on the old pool (bounded drift, never a
-    blocked or leaked permit).
+  - **The pool is app-wide, not per chapter — and it covers the inline run only.** A session is one
+    chapter and `Downloader` runs one chapter per source concurrently, so a per-session
+    `Semaphore(parallelOcrLimit)` made that bound `parallelOcrLimit × active sources` while the
+    preference reads as a global cap. `InlineChapterOcr` (the `@SingleIn(AppScope)` singleton) holds
+    an atomic `(limit, Semaphore)` pair and every session borrows it; the pair is swapped **only**
+    when the preference value differs from the live one, so sessions already running finish on the
+    old pool (bounded drift, never a blocked or leaked permit). The queue runner and the reader do
+    **not** take a permit: the queue caps its own chapters with the same `parallelOcrLimit`
+    preference (`OcrManager.runPendingQueue`), and the reader recognises pages on demand. The
+    aggregate is therefore `parallelOcrLimit` inline pages + `parallelOcrLimit` queue chapters + the
+    reader's pages, with `PaddleOcrEngine.inferPermits` as the only process-wide cap on inference.
+  - **A lost permit retires the pool.** A native call that never returns cannot be interrupted, so
+    its permit is never released; `bake`'s safety net is the one place that presumes it lost, and it
+    asks `InlineChapterOcr` to retire that semaphore so the next chapter builds a fresh one. The
+    ordinary cancellation path never retires anything.
   - **Budget the work, not the queueing.** Because the pool is shared, a page can wait behind the
     other chapters of the same batch for a long time — and `parallelOcrLimit` defaults to 1 while
     `parallelSourceLimit` defaults to 5. A per-chapter wall clock sized for that contention (it was
@@ -505,6 +518,18 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
   - Failure isolation: the session start, the per-page recognition and the bake are all contained
     and logged; no OCR error reaches `downloadChapter`'s `catch`, so a download is never marked
     `ERROR` by OCR. A failed or cancelled download cancels the session.
+  - **The post-processing window is visible and protected.** From the moment every page is on disk
+    until the chapter is archived, `Download.postProcessing` is set (cleared in a `finally`): the
+    ongoing notification shows **indeterminate** progress instead of a determinate 100 % that would
+    sit there for minutes, and `Downloader.stopLocked` sends such a chapter back to `QUEUE` rather
+    than `ERROR` — the network watchdog stops the downloader when the connection drops, and it must
+    not report a network failure for a chapter whose pages are all downloaded. A stop therefore
+    leaves the chapter queued (its temp directory is reused, so nothing is downloaded twice), never
+    failed.
+  - **A retry that does not bake deletes the previous attempt's sidecar.** `InlineChapterOcr.bake`
+    does that for its own declines (it returns whether it wrote a volume), and `Downloader` repeats
+    the cleanup for the case with no session at all (the gate closed), because the temp directory is
+    reused.
   - Queue consistency: a complete run makes `OcrRuntimePolicy.downloadActions(inlineBaked = true)`
     drop the task the metadata just promoted (`OcrManager.clearPendingChapters`) and start no
     worker — `PENDING` would otherwise redo work that is already cached. An incomplete run leaves

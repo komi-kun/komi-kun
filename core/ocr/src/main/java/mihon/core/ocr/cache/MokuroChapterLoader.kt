@@ -61,10 +61,20 @@ object MokuroChapterLoader {
     // KUN -->
 
     /**
-     * Where a chapter's `.mokuro` lives: its name and whether it is *inside* the chapter artifact (a
-     * CBZ entry, or a file in the chapter directory) rather than beside it.
+     * Where a chapter's `.mokuro` lives: its name, whether it is *inside* the chapter artifact (a CBZ
+     * entry, or a file in the chapter directory) rather than beside it, and whether its **name** ties
+     * it to this chapter ([matchedOwnership]).
+     *
+     * [matchedOwnership] is false only for the "any `.mokuro`" arm on a *sibling*: such a file may
+     * belong to a different chapter of the same folder — the normal shape of a local manga folder
+     * (`Vol 1.cbz` + `Vol 1.mokuro` beside `Vol 2.cbz`) — so a caller must not map it onto this
+     * chapter's pages by position. A file **inside** the artifact is always this chapter's.
      */
-    data class SidecarLocation(val name: String, val insideChapter: Boolean)
+    data class SidecarLocation(
+        val name: String,
+        val insideChapter: Boolean,
+        val matchedOwnership: Boolean,
+    )
 
     /**
      * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact.
@@ -94,12 +104,22 @@ object MokuroChapterLoader {
         )
 
         wantedNames.forEach { wanted ->
-            insideNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = true) }
-            siblingNames.named(wanted)?.let { return SidecarLocation(it, insideChapter = false) }
+            insideNames.named(wanted)?.let {
+                return SidecarLocation(it, insideChapter = true, matchedOwnership = true)
+            }
+            siblingNames.named(wanted)?.let {
+                return SidecarLocation(it, insideChapter = false, matchedOwnership = true)
+            }
         }
 
-        insideNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = true) }
-        siblingNames.mokuroNames().minOrNull()?.let { return SidecarLocation(it, insideChapter = false) }
+        insideNames.mokuroNames().minOrNull()?.let {
+            return SidecarLocation(it, insideChapter = true, matchedOwnership = true)
+        }
+        siblingNames.mokuroNames().minOrNull()?.let {
+            // The one arm without ownership: an arbitrary `.mokuro` beside the chapter, which may be
+            // another volume's.
+            return SidecarLocation(it, insideChapter = false, matchedOwnership = false)
+        }
         return null
     }
 

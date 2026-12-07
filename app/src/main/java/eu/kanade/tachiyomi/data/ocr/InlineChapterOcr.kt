@@ -73,7 +73,9 @@ class InlineChapterOcr(
      * What it bounds is the work this feature does **around** the engine, not the engine itself:
      * `PaddleOcrEngine` already caps native inference process-wide (`inferPermits`), so the permits
      * are what keep a download batch from holding `parallelSourceLimit × pages` decoded page buffers
-     * in memory at once and from issuing that many `OcrCacheManager` writes in parallel.
+     * in memory at once and from issuing that many `OcrCacheManager` writes in parallel. Only
+     * **inline sessions** take a permit: the queue runner caps its own chapters with the same
+     * `parallelOcrLimit` preference and the reader recognises pages on demand without one.
      *
      * One session exists per chapter and `Downloader.launchSourceJob` runs one chapter per source
      * concurrently, so a per-session semaphore made that bound `parallelOcrLimit × active sources`
@@ -93,6 +95,27 @@ class InlineChapterOcr(
     internal fun permitsFor(limit: Int): Semaphore = permitPool.updateAndGet { current ->
         current?.takeIf { it.limit == limit } ?: PermitPool(limit, Semaphore(limit))
     }!!.semaphore
+
+    /**
+     * Retires the live pool when it is still [permits], so the next session builds a fresh one.
+     *
+     * Called from [InlineOcrSession.bake] in the one case where a permit is **presumed lost**: a
+     * recognition that never returned at all. The permit is held across the blocking JNI call, so
+     * neither `withTimeoutOrNull` nor cancelling the scope can release it — the `finally` that would
+     * never runs. Retiring the semaphore is the only way the rest of the process keeps OCR-ing;
+     * without it, with the default limit of one, every later chapter would suspend at `withPermit`
+     * until its own bake net expired, silently dead for the life of the process. Sessions still
+     * holding the old pool finish on it (it is theirs); the ordinary cancellation path never calls
+     * this, so nothing leaks.
+     */
+    internal fun retirePermits(permits: Semaphore) {
+        val current = permitPool.get() ?: return
+        if (current.semaphore === permits && permitPool.compareAndSet(current, null)) {
+            logcat(LogPriority.WARN) {
+                "InlineChapterOcr: retiring the ${current.limit}-permit pool after a recognition that never returned"
+            }
+        }
+    }
     // KUN <--
 
     /**
@@ -139,6 +162,7 @@ class InlineChapterOcr(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             // KUN --> the app-wide pool, not one per chapter (see [permitPool]).
             permits = permitsFor(ocrPreferences.parallelOcrLimit.get().coerceAtLeast(1)),
+            onPermitLost = ::retirePermits,
             // KUN <--
             ocrManager = ocrManager,
             key = ocrManager.cacheKey(sourceId = sourceId, mangaId = mangaId, chapterId = chapterId),
@@ -176,6 +200,12 @@ class InlineOcrSession internal constructor(
      * instance.
      */
     internal val permits: Semaphore,
+    /**
+     * Called with [permits] when a recognition is presumed lost (a native call that never returns, so
+     * its permit can never be released). The owner retires that pool — see
+     * [InlineChapterOcr.retirePermits]. Defaulted so a test can observe it.
+     */
+    private val onPermitLost: (Semaphore) -> Unit = {},
     private val ocrManager: OcrManager,
     private val key: OcrCacheKey,
     private val source: ReaderOcrSource,
@@ -188,8 +218,9 @@ class InlineOcrSession internal constructor(
     private val provenance: MokuroProvenance? = null,
     /**
      * How long one page may be **worked on** once it holds a permit: the engine call plus its cache
-     * write. Time spent waiting for the permit is deliberately not charged — the pool is app-wide and
-     * several chapters of one batch queue behind each other. Overridable so tests can shrink it.
+     * write. Time spent waiting for the permit is deliberately not charged — the pool is shared by
+     * every inline session (one chapter per downloading source), so several chapters of one batch
+     * queue behind each other. Overridable so tests can shrink it.
      */
     private val pageBudgetMs: Long = PER_PAGE_RECOGNITION_BUDGET_MS,
     /**
@@ -267,9 +298,11 @@ class InlineOcrSession internal constructor(
      * download must not fail, or be marked `ERROR`, because OCR could not finish.
      *
      * When the run does **not** bake, a sidecar a previous attempt left in [dir] is deleted: the temp
-     * directory is not reused across attempts, so a retry whose gate is closed (feature off, the
-     * preference cleared, the policy switched to PADDLE, the engine unavailable) would otherwise
-     * package that stale volume through the ordinary archive/folder pass.
+     * directory **is** reused (a retry skips the pages already on disk), so a chapter that baked and
+     * then failed before the archive step keeps its `.mokuro` there, and a later non-baking attempt
+     * would package that stale volume through the ordinary archive/folder pass. `Downloader` repeats
+     * this cleanup for the case this method cannot see — a retry whose gate is closed never gets a
+     * session at all.
      */
     suspend fun bake(dir: UniFile, baseName: String, pageCount: Int): Boolean {
         val baked = bakePages(dir, baseName, pageCount)
@@ -305,8 +338,12 @@ class InlineOcrSession internal constructor(
         if (!completed) {
             logcat(LogPriority.WARN) {
                 "InlineChapterOcr: chapter=${key.chapterId} did not finish within " +
-                    "${timeoutMs}ms; not baked"
+                    "${timeoutMs}ms; not baked; retiring the permit pool " +
+                    "(${permits.availablePermits} permit(s) still free)"
             }
+            // The only place a permit is presumed lost: retire the pool so the next chapter is not
+            // blocked behind a semaphore that will never be released (see [InlineChapterOcr.retirePermits]).
+            onPermitLost(permits)
             cancel()
             return false
         }
@@ -374,8 +411,12 @@ class InlineOcrSession internal constructor(
  * chapter from stalling.
  *
  * The real bound is per page ([PER_PAGE_RECOGNITION_BUDGET_MS], applied around the recognition
- * itself), so time spent waiting for the app-wide permit pool — which every downloading source, the
- * queue and the reader share, one chapter per source — is not charged to a page. Sizing a
+ * itself), so time spent waiting for the app-wide permit pool — which **every inline session**
+ * shares, one chapter per downloading source — is not charged to a page. (The queue runner and the
+ * reader are not in this pool: they do their own recognition under `OcrManager`, whose chapters are
+ * capped by the same `parallelOcrLimit` preference, so the aggregate is
+ * `parallelOcrLimit` inline pages + `parallelOcrLimit` queue chapters + the reader's own pages, with
+ * `PaddleOcrEngine.inferPermits` as the only process-wide cap on inference.) Sizing a
  * *chapter-level* wall clock for that contention was the earlier defect: with
  * `parallelSourceLimit` (5 by default) chapters sharing one permit, a legitimate chapter takes
  * several times the per-page budget, and a fixed 15-minute cap expired on exactly the batch

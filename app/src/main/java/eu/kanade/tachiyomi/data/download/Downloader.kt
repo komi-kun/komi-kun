@@ -214,7 +214,13 @@ class Downloader(
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == Download.State.DOWNLOADING }
-            .forEach { it.status = Download.State.ERROR }
+            // KUN -->
+            // A chapter whose pages are all on disk is only post-processing: it has not failed, and a
+            // stop (often the network watchdog, which has no idea what it interrupted) must not
+            // report a network problem for it. It goes back to the queue instead; the next start
+            // reuses its temp directory and skips the pages already downloaded.
+            .forEach { it.status = DownloadLifecyclePolicy.statusWhenStopped(it.postProcessing) }
+        // KUN <--
 
         if (reason != null) {
             notifier.onWarning(reason)
@@ -586,12 +592,30 @@ class Downloader(
             // archive pass below packages it as an entry (or the folder rename keeps it) and the
             // reader finds it inside the artifact. A run that did not recognise every page writes
             // nothing: the queue still owns the chapter, exactly as before this feature.
-            val ocrBaked = runCatching { inlineOcr?.bake(tmpDir, chapterDirname, pageList.size) == true }
-                .getOrElse { e ->
-                    if (e is CancellationException) throw e
-                    logcat(LogPriority.WARN, e) { "Downloader: inline OCR bake failed for chapter=${download.chapter.id}" }
-                    false
-                }
+            //
+            // `postProcessing` marks the window in which every page is on disk and only this tail —
+            // the bake, then ComicInfo and the archive — remains: the notifier shows it as
+            // indeterminate instead of a frozen 100 %, and `stopLocked` sends such a chapter back to
+            // the queue rather than failing it with a network reason it does not have. Cleared in the
+            // `finally`, so no exit leaves it set.
+            download.postProcessing = true
+            notifier.onProgressChange(download)
+            val ocrBaked = try {
+                runCatching { inlineOcr?.bake(tmpDir, chapterDirname, pageList.size) == true }
+                    .getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        logcat(LogPriority.WARN, e) { "Downloader: inline OCR bake failed for chapter=${download.chapter.id}" }
+                        false
+                    }
+            } finally {
+                download.postProcessing = false
+            }
+            if (!ocrBaked) {
+                // The temp directory is reused by a retry, and `bake` only sees the session it is
+                // given: when the gate is closed there is no session at all, so the cleanup has to
+                // happen here too or the previous attempt's `.mokuro` ships inside the artifact.
+                removeStaleMokuro(tmpDir, chapterDirname)
+            }
             // KUN <--
 
             createComicInfoFile(
@@ -869,6 +893,23 @@ class Downloader(
             fileName.startsWith("$pagePrefix.") ||
                 fileName.startsWith("${pagePrefix}__001.")
             )
+
+    // KUN -->
+    /**
+     * Deletes a `<chapterDirName>.mokuro` a previous attempt left in [tmpDir], for a run that did not
+     * bake one: `InlineChapterOcr.bake` does this for its own declines, but a run whose gate is
+     * closed never gets a session, and the temp directory is reused — so the stale volume would be
+     * packaged by `archiveChapter` (or kept by the folder rename).
+     */
+    private fun removeStaleMokuro(tmpDir: UniFile, chapterDirname: String) {
+        val name = "$chapterDirname${MokuroChapterLoader.MOKURO_EXTENSION}"
+        runCatching { tmpDir.findFile(name)?.delete() }
+            .onSuccess { deleted ->
+                if (deleted == true) logcat { "Downloader: removed a stale $name" }
+            }
+            .onFailure { e -> logcat(LogPriority.WARN, e) { "Downloader: cannot remove a stale $name" } }
+    }
+    // KUN <--
 
     /**
      * Archive the chapter pages as a CBZ.

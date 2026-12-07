@@ -146,6 +146,39 @@ class OcrPolicySourceWiringTest {
     }
 
     /**
+     * A retry whose OCR gate is closed never gets a session at all, so `InlineChapterOcr.bake` — which
+     * deletes a stale sidecar on its own declines — is never called. The temp directory **is**
+     * reused, so `Downloader` has to delete the previous attempt's `<chapterDirName>.mokuro` itself,
+     * and only when this run did not bake one.
+     *
+     * Same file, same caveat as the rest of this class: this pins the call sites, not their runtime
+     * effect (that needs a device).
+     */
+    @Test
+    fun `a run that does not bake removes a stale sidecar from the temp directory`() {
+        val downloader = app("data/download/Downloader.kt")
+        val chapterDownload = functionBody(downloader, "private suspend fun downloadChapter(")
+
+        val bake = chapterDownload.indexOf("inlineOcr?.bake(").also {
+            check(it >= 0) { "the inline OCR bake is gone" }
+        }
+        val guard = Regex("""if\s*\(!ocrBaked\)\s*\{""").find(chapterDownload)?.range?.first
+            ?: fail("there is no non-baked branch to clean up a stale sidecar")
+        val cleanup = chapterDownload.indexOf("removeStaleMokuro(").also {
+            check(it >= 0) { "a non-baking run no longer removes the previous attempt's .mokuro" }
+        }
+        check(guard > bake) { "the stale-sidecar cleanup must run after the bake decided" }
+        check(cleanup > guard) { "the stale-sidecar cleanup is outside the non-baked branch" }
+        // Inside the branch, and not behind `inlineOcr?`: the case that needs it has no session.
+        chapterDownload.substring(guard, minOf(guard + 400, chapterDownload.length))
+            .contains("removeStaleMokuro(") shouldBe true
+
+        // The post-processing window is opened around the bake and cleared on **every** exit.
+        chapterDownload shouldContainSource """download\.postProcessing\s*=\s*true"""
+        chapterDownload shouldContainSource """finally\s*\{\s*download\.postProcessing\s*=\s*false"""
+    }
+
+    /**
      * A page's own bookkeeping is part of "this page worked": `page.uri` and the state writes must sit
      * inside the page-level `try`. A provider whose `uri` accessor throws (some SAF/no-op
      * implementations) then leaves **one page** in error, like a failed transfer — outside the guard
