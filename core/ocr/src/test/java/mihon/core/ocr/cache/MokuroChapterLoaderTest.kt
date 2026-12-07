@@ -122,6 +122,29 @@ class MokuroChapterLoaderTest {
     }
 
     @Test
+    fun `a sidecar from replaced model files is ignored`() {
+        // The selection (and so the signature) did not change — only the weights on disk did. The
+        // internal cache key invalidates on the model identity, so the sidecar must be just as stale.
+        MokuroChapterLoader.blocksForPage(
+            content = provenanceJson(generation = "v10", signature = "sig-a", identity = "id-b"),
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a", modelIdentity = "id-a"),
+        ).shouldBeNull()
+    }
+
+    @Test
+    fun `a sidecar whose model identity cannot be compared is accepted`() {
+        // An engine that cannot report its bytes ("unknown") must not invalidate every sidecar.
+        MokuroChapterLoader.blocksForPage(
+            content = provenanceJson(generation = "v10", signature = "sig-a", identity = "id-a"),
+            imageFiles = images,
+            pageIndex = 0,
+            expectedProvenance = MokuroProvenance("v10", "sig-a", modelIdentity = null),
+        ).shouldNotBeNull()
+    }
+
+    @Test
     fun `a sidecar that declares no provenance is accepted`() {
         // Every foreign `.mokuro` (mokuro.moe, a hand-made sidecar) and our own files from before the
         // keys existed declare nothing: refusing them would disable the feature for those sources.
@@ -137,11 +160,16 @@ class MokuroChapterLoaderTest {
     }
 
     /** [volumeJson] with the two provenance keys this app writes. */
-    private fun provenanceJson(generation: String, signature: String): String = volumeJson.replace(
+    private fun provenanceJson(
+        generation: String,
+        signature: String,
+        identity: String = "id-a",
+    ): String = volumeJson.replace(
         """"volume_uuid": "v",""",
         """"volume_uuid": "v",
           "komi_cache_generation": "$generation",
-          "komi_cache_signature": "$signature",""",
+          "komi_cache_signature": "$signature",
+          "komi_model_identity": "$identity",""",
     )
     // KUN <--
 

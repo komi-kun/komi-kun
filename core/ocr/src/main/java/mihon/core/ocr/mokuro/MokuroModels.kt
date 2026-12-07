@@ -18,15 +18,17 @@ data class MokuroVolume(
     val pages: List<MokuroPage>,
     // KUN -->
     /**
-     * The OCR pipeline that produced this file: the engine cache generation and the model/threshold
-     * signature ([MokuroProvenance]). `null` on a foreign `.mokuro` (mokuro.moe, a hand-made sidecar,
-     * a file our own older build wrote), which the reader therefore accepts.
+     * The OCR pipeline that produced this file ([MokuroProvenance]): the engine cache generation, the
+     * model/threshold signature and the identity of the model bytes the engine held. `null` on a
+     * foreign `.mokuro` (mokuro.moe, a hand-made sidecar, a file our own older build wrote), which the
+     * reader therefore accepts.
      *
      * They are additive top-level keys, so every other `.mokuro` consumer keeps working and an old
      * file still parses.
      */
     @SerialName("komi_cache_generation") val komiCacheGeneration: String? = null,
     @SerialName("komi_cache_signature") val komiCacheSignature: String? = null,
+    @SerialName("komi_model_identity") val komiModelIdentity: String? = null,
     // KUN <--
 )
 
@@ -41,10 +43,17 @@ data class MokuroVolume(
  * provenance differs from the current one ([mihon.core.ocr.cache.MokuroChapterLoader.blocksForPage]),
  * so the page falls through to the engine and gets fresh results. The file itself is left alone: a
  * re-download replaces it.
+ *
+ * [modelIdentity] is `OcrEngine.modelBytesIdentity()`: replacing the model files **without** changing
+ * the selection (a re-fetch of the same release, a hand-staged replacement, the launch migration)
+ * leaves [cacheSignature] byte-identical, and the internal cache key only invalidates because of it —
+ * so without it here the reader would keep serving boxes from retired weights. `null` means the
+ * engine could not tell; a recorded identity is then never treated as stale.
  */
 data class MokuroProvenance(
     val cacheGeneration: String,
     val cacheSignature: String,
+    val modelIdentity: String? = null,
 )
 
 /**
@@ -52,11 +61,15 @@ data class MokuroProvenance(
  *
  * A volume that declares **no** provenance (every `.mokuro` not written by this app) is accepted: the
  * keys are ours, and refusing foreign files would disable the feature for the sources that ship
- * sidecars. A declared value that differs from the current one is stale, and the volume is refused.
+ * sidecars. A declared value that differs from the current one is stale, and the volume is refused —
+ * except the model identity, which only counts when the engine can report one now (a null is
+ * "unknown", not "different").
  */
 fun MokuroVolume.matchesProvenance(expected: MokuroProvenance): Boolean {
     if (komiCacheGeneration != null && komiCacheGeneration != expected.cacheGeneration) return false
     if (komiCacheSignature != null && komiCacheSignature != expected.cacheSignature) return false
+    val expectedIdentity = expected.modelIdentity
+    if (komiModelIdentity != null && expectedIdentity != null && komiModelIdentity != expectedIdentity) return false
     return true
 }
 // KUN <--

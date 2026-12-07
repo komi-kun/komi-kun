@@ -33,6 +33,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import mihon.core.ocr.OcrEngine
@@ -52,6 +53,7 @@ import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 class InlineChapterOcrTest {
 
@@ -107,9 +109,12 @@ class InlineChapterOcrTest {
 
     private fun session(
         bakeTimeoutMs: (Int) -> Long = { 5_000L },
+        permits: Semaphore = Semaphore(2),
+        pageBudgetMs: Long = 60_000L,
+        volumeUuid: String = "22222222-2222-2222-2222-222222222222",
     ) = InlineOcrSession(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        permits = Semaphore(2),
+        permits = permits,
         ocrManager = ocrManager,
         key = KEY,
         source = ReaderOcrSource.AUTOMATIC,
@@ -117,7 +122,8 @@ class InlineChapterOcrTest {
         title = "My Title",
         volume = "Chapter 1",
         titleUuid = "11111111-1111-1111-1111-111111111111",
-        volumeUuid = "22222222-2222-2222-2222-222222222222",
+        volumeUuid = volumeUuid,
+        pageBudgetMs = pageBudgetMs,
         bakeTimeoutMs = bakeTimeoutMs,
     )
 
@@ -223,6 +229,65 @@ class InlineChapterOcrTest {
 
         session.bake(fake.dir, "Chapter 1", pageCount = 1) shouldBe false
         verify(exactly = 0) { fake.dir.createFile(any()) }
+    }
+
+    /**
+     * The budget bounds a page's **work**, not its queueing.
+     *
+     * The pool is app-wide: with `parallelOcrLimit` at its default of 1 and one chapter downloading
+     * per source, several chapters of one batch wait behind each other. A per-chapter wall clock sized
+     * for that contention expired on exactly those batches and silently disabled the bake, so the
+     * budget now starts when the page takes a permit: waiting is free, and only the recognition
+     * itself is bounded.
+     *
+     * Mutation check: charge the wait (move the timeout outside `withPermit`) and the second session
+     * fails; drop the budget entirely and the first, parked recognition succeeds instead of failing.
+     */
+    @Test
+    fun `the per-page budget charges the work, not the wait for a permit`(): Unit = runBlocking {
+        val gate = start(enabled = true)
+        val pool = gate.inline.permitsFor(1)
+        val budgetMs = 200L
+        val parked = CompletableDeferred<MokuroPage?>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val calls = AtomicInteger(0)
+        coEvery {
+            ocrManager.recognizeDownloadedPage(any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            when (calls.incrementAndGet()) {
+                // The first chapter's page takes the only permit and parks there.
+                1 -> {
+                    firstStarted.complete(Unit)
+                    parked.await()
+                }
+                else -> MokuroPage(thirdArg(), 1000, 2000, listOf(MokuroBlock(listOf(1f, 2f, 3f, 4f), false, listOf("waited"))))
+            }
+        }
+        val waiting = session(permits = pool, pageBudgetMs = budgetMs, volumeUuid = "33333333-3333-3333-3333-333333333333")
+        val parkedSession = session(permits = pool, pageBudgetMs = budgetMs)
+        val parkedDir = FakeDir(listOf("0001.jpg"))
+        val waitingDir = FakeDir(listOf("0001.jpg"))
+
+        parkedSession.submit(page(0), parkedDir.file("0001.jpg"))
+        firstStarted.await()
+        // Queued behind the parked page for longer than the per-page budget: its *work* has not
+        // started yet, so nothing may be charged to it.
+        waiting.submit(page(0), waitingDir.file("0001.jpg"))
+        delay(budgetMs * 3)
+
+        // The parked page's work ran past its budget: that page fails, so its chapter is not baked.
+        parked.complete(MokuroPage("0001.jpg", 1000, 2000, emptyList()))
+        parkedSession.bake(parkedDir.dir, "Chapter 1", pageCount = 1) shouldBe false
+        verify(exactly = 0) { parkedDir.dir.createFile(any()) }
+
+        // ...while the page that only *waited* still succeeds — and the timeout released its permit.
+        waiting.bake(waitingDir.dir, "Chapter 1", pageCount = 1) shouldBe true
+        val volume = parseMokuro(waitingDir.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
+        convertMokuroBlocks(volume.pages.single()).single().lines shouldBe listOf("waited")
+        pool.availablePermits shouldBe 1
+
+        waiting.cancel()
+        parkedSession.cancel()
     }
 
     @Test

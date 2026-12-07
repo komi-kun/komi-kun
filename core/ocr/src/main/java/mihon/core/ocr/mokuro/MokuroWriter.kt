@@ -65,8 +65,9 @@ object MokuroWriter {
     /**
      * Assembles a volume from already-converted [pages], in chapter page order.
      *
-     * [cacheGeneration]/[cacheSignature] are the [MokuroProvenance] of the run that produced the
-     * pages; both are omitted from the JSON when null (a volume written without provenance).
+     * [provenance] is the [MokuroProvenance] of the run that produced the pages; its keys are omitted
+     * from the JSON when null (a volume written without provenance, or an engine that cannot report
+     * its model bytes).
      */
     fun volume(
         title: String,
@@ -87,6 +88,7 @@ object MokuroWriter {
         // KUN -->
         komiCacheGeneration = provenance?.cacheGeneration,
         komiCacheSignature = provenance?.cacheSignature,
+        komiModelIdentity = provenance?.modelIdentity,
         // KUN <--
     )
 

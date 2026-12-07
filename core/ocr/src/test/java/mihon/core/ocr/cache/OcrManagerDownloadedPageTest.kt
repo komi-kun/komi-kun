@@ -251,8 +251,9 @@ class OcrManagerDownloadedPageTest {
     }
 
     /**
-     * The provenance a baked `.mokuro` records is the manager's own generation + signature — the same
-     * pair the cache key is built from, exposed so the reader cannot drift onto its own copy.
+     * The provenance a baked `.mokuro` records is the manager's own generation + signature + model
+     * identity — the same three parts the cache key is built from, exposed so the reader cannot drift
+     * onto its own copy.
      */
     @Test
     fun `the current provenance is the engine generation and the release signature`(): Unit = runBlocking {
@@ -262,6 +263,9 @@ class OcrManagerDownloadedPageTest {
         // The release-derived signature is never empty: SFX-detector pages are never served as dialogue.
         (provenance.cacheSignature.isNotEmpty()) shouldBe true
         provenance.cacheSignature.contains("ocr-manga") shouldBe true
+        // Replacing the weights without changing the selection only moves the model identity, which
+        // is exactly what makes a baked sidecar stale (the cache key has the same three parts).
+        provenance.modelIdentity shouldBe FakeEngine.IDENTITY_A
     }
 
     @Test

@@ -285,44 +285,75 @@ class MokuroWriterTest {
                 titleUuid = "t",
                 volumeUuid = "v",
                 pages = emptyList(),
-                provenance = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "ocr-manga-v4t15"),
+                provenance = MokuroProvenance(
+                    cacheGeneration = "v10",
+                    cacheSignature = "ocr-manga-v4t15",
+                    modelIdentity = "ocr-manga-v4|det:100:200|rec:300:400",
+                ),
             ),
         )
 
         withProvenance shouldContain "\"komi_cache_generation\":\"v10\""
         withProvenance shouldContain "\"komi_cache_signature\":\"ocr-manga-v4t15\""
+        // Replacing the model files without changing the selection keeps the signature identical, so
+        // the model-byte identity is what makes such a volume stale.
+        withProvenance shouldContain "\"komi_model_identity\":\"ocr-manga-v4|det:100:200|rec:300:400\""
         val parsed = parseMokuro(withProvenance).shouldNotBeNull()
         parsed.komiCacheGeneration shouldBe "v10"
         parsed.komiCacheSignature shouldBe "ocr-manga-v4t15"
+        parsed.komiModelIdentity shouldBe "ocr-manga-v4|det:100:200|rec:300:400"
 
-        // No provenance: the keys are absent, not `null` — a foreign `.mokuro` has neither.
+        // No provenance: the keys are absent, not `null` — a foreign `.mokuro` has none of them.
         val withoutProvenance = encodedVolume()
-        (withoutProvenance.contains("komi_cache_generation")) shouldBe false
-        (withoutProvenance.contains("komi_cache_signature")) shouldBe false
+        listOf("komi_cache_generation", "komi_cache_signature", "komi_model_identity").forEach {
+            (withoutProvenance.contains(it)) shouldBe false
+        }
         val parsedPlain = parseMokuro(withoutProvenance).shouldNotBeNull()
         parsedPlain.komiCacheGeneration shouldBe null
         parsedPlain.komiCacheSignature shouldBe null
+        parsedPlain.komiModelIdentity shouldBe null
+
+        // An engine that cannot report its model bytes records no identity key at all.
+        val noIdentity = MokuroWriter.encode(
+            MokuroWriter.volume(
+                title = "T",
+                volume = "1",
+                titleUuid = "t",
+                volumeUuid = "v",
+                pages = emptyList(),
+                provenance = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "sig", modelIdentity = null),
+            ),
+        )
+        (noIdentity.contains("komi_model_identity")) shouldBe false
+        noIdentity shouldContain "\"komi_cache_generation\":\"v10\""
     }
 
     @Test
     fun `provenance matches only what it declares`() {
-        val current = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "sig-a")
+        val current = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "sig-a", modelIdentity = "id-a")
 
-        fun volumeWith(generation: String?, signature: String?) = parsedPlainVolume(generation, signature)
+        fun volumeWith(generation: String?, signature: String?, identity: String? = "id-a") =
+            parsedPlainVolume(generation, signature, identity)
 
-        // Declared and current: usable.
+        // Declared and current (all three): usable.
         volumeWith("v10", "sig-a").matchesProvenance(current) shouldBe true
         // Declared and different: an engine or model change, so the boxes are stale.
         volumeWith("v9", "sig-a").matchesProvenance(current) shouldBe false
         volumeWith("v10", "sig-b").matchesProvenance(current) shouldBe false
+        // The model files were replaced while the selection (and so the signature) stayed the same.
+        volumeWith("v10", "sig-a", identity = "id-b").matchesProvenance(current) shouldBe false
         // Nothing declared (a foreign or pre-provenance file): accepted.
-        volumeWith(null, null).matchesProvenance(current) shouldBe true
+        volumeWith(null, null, identity = null).matchesProvenance(current) shouldBe true
         // Half-declared: the key that is there still has to match.
         volumeWith("v10", null).matchesProvenance(current) shouldBe true
         volumeWith("v9", null).matchesProvenance(current) shouldBe false
+        // An engine that cannot report its bytes now is "unknown", not "different".
+        volumeWith("v10", "sig-a").matchesProvenance(
+            MokuroProvenance(cacheGeneration = "v10", cacheSignature = "sig-a", modelIdentity = null),
+        ) shouldBe true
     }
 
-    private fun parsedPlainVolume(generation: String?, signature: String?) = MokuroVolume(
+    private fun parsedPlainVolume(generation: String?, signature: String?, identity: String? = null) = MokuroVolume(
         version = MokuroWriter.VERSION,
         title = "T",
         titleUuid = "t",
@@ -331,6 +362,7 @@ class MokuroWriterTest {
         pages = emptyList(),
         komiCacheGeneration = generation,
         komiCacheSignature = signature,
+        komiModelIdentity = identity,
     )
 
     @Test

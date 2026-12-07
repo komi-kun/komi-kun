@@ -443,6 +443,17 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     `(limit, Semaphore)` pair and every session borrows it; the pair is swapped **only** when the
     preference value differs from the live one, so sessions already running finish on the old pool
     (bounded drift, never a blocked or leaked permit).
+  - **Budget the work, not the queueing.** Because the pool is shared, a page can wait behind the
+    other chapters of the same batch for a long time — and `parallelOcrLimit` defaults to 1 while
+    `parallelSourceLimit` defaults to 5. A per-chapter wall clock sized for that contention (it was
+    `60 s × pages`, capped at 15 min) expired on exactly the batch downloads the feature targets, so
+    the budget now starts when a page **holds a permit**: `withTimeoutOrNull(60 s)` wraps only
+    `OcrManager.recognizeDownloadedPage` (engine call + its cache write). A page that blows it lands
+    in `failedPages` — that page alone, the sibling pages keep running — so the chapter is not baked
+    and the queue keeps it. The permit is released by `withPermit`'s `finally` even when a cache
+    write is cut short, so a timeout cannot leak one. `bake` still joins under a generous safety net
+    (`pages × 60 s × 6`, capped at 2 h) for the one case a per-page timeout cannot cover: a native
+    call that never returns at all, so its timeout can never run.
   - Each page goes through `OcrManager.recognizeDownloadedPage`: the internal cache entry when the
     page is already cached, otherwise the engine, persisted under the same cache key/variant the
     reader and the queue use (so nothing is duplicated and a later queue run finds cache hits). An
@@ -453,16 +464,21 @@ Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`
     still counts the page as recognised and bakes it as `"blocks": []` — a genuinely silent page
     must not block the sidecar, or most chapters would never get one. Provenance (below) is what
     removes a stale empty volume after an engine or model change.
-  - **Provenance.** The volume records the pipeline that produced it in two additive top-level keys,
-    `komi_cache_generation` and `komi_cache_signature` (`MokuroVolume.komiCacheGeneration` /
-    `komiCacheSignature`, nullable so every foreign `.mokuro` and our own older files still parse).
-    The values are `OcrManager.currentProvenance()` — the same `ENGINE_CACHE_GENERATION` +
-    `OcrPreferences.cacheSignature()` pair the internal cache key is built from, so there is no
-    second copy of those constants. The reader refuses a sidecar whose **declared** values differ
-    from the current ones (`MokuroChapterLoader.blocksForPage(expectedProvenance = …)`), which treats
-    it as absent so the page falls through to the cache or the engine and is recognised again; a
-    volume that declares nothing is accepted. The file is left on disk — a re-download replaces it —
-    so nothing is deleted behind the user's back.
+  - **Provenance.** The volume records the pipeline that produced it in three additive top-level
+    keys: `komi_cache_generation`, `komi_cache_signature` and `komi_model_identity`
+    (`MokuroVolume.komiCacheGeneration` / `komiCacheSignature` / `komiModelIdentity`, nullable so
+    every foreign `.mokuro` and our own older files still parse). The values are
+    `OcrManager.currentProvenance()` — the same `ENGINE_CACHE_GENERATION`, `OcrPreferences.cacheSignature()`
+    and `OcrEngine.modelBytesIdentity()` the internal cache key is built from, so there is no second
+    copy of those constants. The model identity is what covers the case the signature cannot:
+    replacing the model files **without** changing the selection (a re-fetch of the same release, a
+    hand-staged replacement, the launch migration) leaves the signature byte-identical while the
+    cache key does invalidate. The reader refuses a sidecar whose **declared** values differ from the
+    current ones (`MokuroChapterLoader.blocksForPage(expectedProvenance = …)`), which treats it as
+    absent so the page falls through to the cache or the engine and is recognised again; a volume
+    that declares nothing is accepted, and so is a recorded model identity when the engine can no
+    longer report one ("unknown", not "different"). The file is left on disk — a re-download replaces
+    it — so nothing is deleted behind the user's back.
   - `title_uuid` is derived from the **manga** (`s<source>/m<manga>`) and `volume_uuid` from the
     chapter: a consumer grouping volumes by title must see one title per manga.
   - After `isDownloadSuccessful` and before `createComicInfoFile`, a chapter whose **every** page was

@@ -180,7 +180,16 @@ class InlineOcrSession internal constructor(
     /** The pipeline the run began under, written into the baked volume (see [MokuroProvenance]). */
     private val provenance: MokuroProvenance? = null,
     /**
-     * How long [bake] may wait for the submitted pages. Overridable so tests can shrink it.
+     * How long one page may be **worked on** once it holds a permit: the engine call plus its cache
+     * write. Time spent waiting for the permit is deliberately not charged — the pool is app-wide and
+     * several chapters of one batch queue behind each other. Overridable so tests can shrink it.
+     */
+    private val pageBudgetMs: Long = PER_PAGE_RECOGNITION_BUDGET_MS,
+    /**
+     * A safety net for [bake]'s join, not the primary bound: every page is already bounded by
+     * [pageBudgetMs], so only a permit that is never released (a native call that never returns at
+     * all, so that not even the timeout can run its `finally`) can keep this waiting. Overridable so
+     * tests can shrink it.
      */
     private val bakeTimeoutMs: (pageCount: Int) -> Long = ::defaultBakeTimeoutMs,
 ) {
@@ -214,15 +223,23 @@ class InlineOcrSession internal constructor(
                     return@withPermit
                 }
                 val mokuroPage = try {
-                    ocrManager.recognizeDownloadedPage(
-                        key = key,
-                        pageIndex = pageIndex,
-                        imgPath = imgPath,
-                        bytes = bytes,
-                        language = language,
-                        source = source,
-                    )
+                    // The **work** is budgeted, not the queueing: this page waited for the app-wide
+                    // pool like every other chapter of the batch, and that wait must not count
+                    // against it. A timeout fails this page (so the chapter is not baked) and
+                    // leaves the sibling pages alone; the permit is released by `withPermit`'s
+                    // `finally` even when a cache write is cut short mid-way.
+                    withTimeoutOrNull(pageBudgetMs) {
+                        ocrManager.recognizeDownloadedPage(
+                            key = key,
+                            pageIndex = pageIndex,
+                            imgPath = imgPath,
+                            bytes = bytes,
+                            language = language,
+                            source = source,
+                        )
+                    }
                 } catch (e: CancellationException) {
+                    // The session itself was cancelled (`cancel()`), not this page's budget.
                     throw e
                 } catch (e: Exception) {
                     logcat(LogPriority.WARN, e) { "InlineChapterOcr: OCR failed for page $pageIndex" }
@@ -321,21 +338,35 @@ class InlineOcrSession internal constructor(
 
 // KUN -->
 /**
- * How long [InlineOcrSession.bake] may wait for a chapter's pages: one
- * [PER_PAGE_BAKE_BUDGET_MS] per page — the same order as the reader's per-page OCR watchdog — capped
- * at [MAX_BAKE_TIMEOUT_MS] so a 300-page chapter cannot hold the download queue for hours.
+ * A **safety net** for [InlineOcrSession.bake]'s join — deliberately not the bound that keeps a
+ * chapter from stalling.
  *
- * Generous on purpose: the first page of a cold process pays for native engine init and model load,
- * and a legitimate chapter is processed `parallelOcrLimit` pages at a time. Exceeding it means
- * something is stuck, and the answer is to give up on the bake (the queue still owns the chapter),
- * never to keep the download waiting.
+ * The real bound is per page ([PER_PAGE_RECOGNITION_BUDGET_MS], applied around the recognition
+ * itself), so time spent waiting for the app-wide permit pool — which every downloading source, the
+ * queue and the reader share, one chapter per source — is not charged to a page. Sizing a
+ * *chapter-level* wall clock for that contention was the earlier defect: with
+ * `parallelSourceLimit` (5 by default) chapters sharing one permit, a legitimate chapter takes
+ * several times the per-page budget, and a fixed 15-minute cap expired on exactly the batch
+ * downloads this feature targets.
+ *
+ * What this still catches is the one case per-page timeouts cannot: a native call that never returns
+ * *at all*, so its timeout can never run and the permit is never released. The factor allows for the
+ * sources queued ahead of this chapter, and the cap keeps a dead process from holding the downloader.
  */
 internal fun defaultBakeTimeoutMs(pageCount: Int): Long =
-    (pageCount.coerceAtLeast(1).toLong() * PER_PAGE_BAKE_BUDGET_MS).coerceAtMost(MAX_BAKE_TIMEOUT_MS)
+    (pageCount.coerceAtLeast(1).toLong() * PER_PAGE_RECOGNITION_BUDGET_MS * PERMIT_CONTENTION_FACTOR)
+        .coerceAtMost(MAX_BAKE_TIMEOUT_MS)
 
-/** Per-page time `bake` allows a submitted recognition (60 s, like the reader's page watchdog). */
-private const val PER_PAGE_BAKE_BUDGET_MS = 60_000L
+/**
+ * Time one page's **recognition** may take once it holds a permit — 60 s, the same order as the
+ * reader's per-page OCR watchdog. The first page of a cold process also pays native engine init and
+ * model load inside this budget.
+ */
+private const val PER_PAGE_RECOGNITION_BUDGET_MS = 60_000L
 
-/** Hard cap on one chapter's bake wait (15 min). */
-private const val MAX_BAKE_TIMEOUT_MS = 15 * 60_000L
+/** Sources that may be queued ahead of one chapter on the shared pool (5 by default) plus slack. */
+private const val PERMIT_CONTENTION_FACTOR = 6L
+
+/** Hard cap on one chapter's bake wait (2 h): a deadlock breaker, not a work budget. */
+private const val MAX_BAKE_TIMEOUT_MS = 2 * 60 * 60_000L
 // KUN <--

@@ -603,14 +603,20 @@ class ReaderOcrBlockLoader(
         mokuroLookups.putIfAbsent(cacheKey, mine)?.let { return it.await() }
 
         try {
-            // Contained: a provider throwing must not leave the other pages of this chapter waiting
-            // on a deferred that never completes.
-            val resolved = runCatching { resolveMokuroContent(chapterFile) }.getOrNull()
-            if (resolved != null) {
-                mokuroContentByChapter[cacheKey] = resolved
-            } else {
-                mokuroContentByChapter[cacheKey] = ""
+            // A provider throwing must not leave the other pages of this chapter waiting on a
+            // deferred that never completes — but a **cancellation** is not a "no `.mokuro`" answer:
+            // memoising that would hide the sidecar from every later page of the session. It is
+            // rethrown, like every other suspension point in this file, and nothing is stored (the
+            // `finally` below releases the joiners).
+            val resolved = try {
+                resolveMokuroContent(chapterFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "ReaderOcr: failed to read the mokuro of ${chapterFile.name}" }
+                null
             }
+            mokuroContentByChapter[cacheKey] = resolved.orEmpty()
             mine.complete(resolved)
             return resolved
         } finally {

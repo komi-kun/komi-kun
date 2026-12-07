@@ -381,13 +381,16 @@ class OcrManager(
      * The pipeline identity the app is running **now**: what a baked `.mokuro` records, and what the
      * reader compares a sidecar against before trusting it (see [MokuroProvenance]).
      *
-     * It is the same pair the internal cache key is built from (`ENGINE_CACHE_GENERATION` +
-     * [OcrPreferences.cacheSignature]), exposed here so the reader cannot drift onto its own copy of
-     * the constants.
+     * The three components are the ones [cacheVariant] keys the internal cache with — the engine
+     * generation, [OcrPreferences.cacheSignature] and `OcrEngine.modelBytesIdentity` — exposed here
+     * so the reader cannot drift onto its own copy of the constants, and so replacing the model files
+     * without changing the selection (a re-fetch of the same release, a hand-staged replacement, the
+     * launch migration) makes a baked sidecar stale exactly like it invalidates the cache.
      */
     fun currentProvenance(): MokuroProvenance = MokuroProvenance(
         cacheGeneration = ENGINE_CACHE_GENERATION,
         cacheSignature = preferences.cacheSignature(),
+        modelIdentity = engine.modelBytesIdentity(),
     )
 
     /**

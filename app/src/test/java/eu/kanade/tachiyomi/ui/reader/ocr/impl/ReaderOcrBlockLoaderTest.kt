@@ -372,11 +372,16 @@ class ReaderOcrBlockLoaderTest {
      * A sidecar that declares the pipeline it was produced by (what `InlineOcrSession.bake` writes),
      * so the reader can refuse a stale one.
      */
-    private fun provenancedVolume(pageCount: Int, generation: String, signature: String): String =
-        mokuroVolume(pageCount).replace(
-            """"volume_uuid":"v",""",
-            """"volume_uuid":"v","komi_cache_generation":"$generation","komi_cache_signature":"$signature",""",
-        )
+    private fun provenancedVolume(
+        pageCount: Int,
+        generation: String,
+        signature: String,
+        identity: String = RUNNING_PROVENANCE.modelIdentity.orEmpty(),
+    ): String = mokuroVolume(pageCount).replace(
+        """"volume_uuid":"v",""",
+        """"volume_uuid":"v","komi_cache_generation":"$generation",""" +
+            """"komi_cache_signature":"$signature","komi_model_identity":"$identity",""",
+    )
 
     private fun downloadedPage(index: Int): ReaderPage {
         val chapter = ReaderChapter(chapterModel)
@@ -568,6 +573,46 @@ class ReaderOcrBlockLoaderTest {
         loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
         entries.get() shouldBe 1
         verify(exactly = 1) { archiveAccess.entryNames(chapter) }
+    }
+
+    /**
+     * A **cancelled** lookup is not an answer. Swallowing the `CancellationException` and memoising
+     * `""` would record "this chapter has no `.mokuro`" for the rest of the session — the exact
+     * moment a sidecar is most likely to appear (mid re-download) — and no later page would open the
+     * archive again. The next page of the chapter must still consult it.
+     */
+    @Test
+    fun `a cancelled lookup does not memoise a negative`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val chapter = cbzChapter()
+        val calls = AtomicInteger(0)
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        val names = listOf("0001.jpg", "0002.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.entryNames(chapter) } answers {
+            // The first owner is cancelled mid-lookup, like a page job torn down while it works.
+            if (calls.incrementAndGet() == 1) throw CancellationException("page work cancelled") else names
+        }
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns mokuroVolume(2)
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0)
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { calls.get() == 1 }
+
+        val second = downloadedPage(index = 1)
+        loader.ensureLoaded(listOf(second))
+        awaitSettled { loader.blocksFor(second).isNotEmpty() }
+
+        loader.blocksFor(second).map { it.lines } shouldBe listOf(listOf("embedded-1"))
+        verify(exactly = 2) { archiveAccess.entryNames(chapter) }
     }
 
     /**
@@ -1093,6 +1138,51 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
+     * The weights were replaced while the selection (and so the signature) stayed the same — a
+     * re-fetch of the same release, a hand-staged replacement, the launch migration. The internal
+     * cache invalidates on the model identity, so the sidecar has to be stale too, or the reader
+     * serves boxes from retired weights and never re-runs the engine.
+     */
+    @Test
+    fun `a sidecar from replaced model files is ignored so the engine re-runs`(): Unit = runBlocking {
+        coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
+        val ocrManager = ocrManagerReadingMokuro()
+        coEvery { ocrManager.cachedBlocks(any(), any(), any()) } returns null
+        val engineBlock = OcrTextBlock(
+            xmin = 0.5f,
+            ymin = 0.5f,
+            xmax = 0.6f,
+            ymax = 0.6f,
+            lines = listOf("new-weights"),
+            vertical = false,
+        )
+        coEvery { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) } returns listOf(engineBlock)
+        val chapter = cbzChapter()
+        val archiveAccess = mockk<ChapterArchiveAccess>()
+        every { archiveAccess.entryNames(chapter) } returns listOf("0001.jpg", "Chapter 1.mokuro")
+        every { archiveAccess.readEntryText(chapter, "Chapter 1.mokuro") } returns provenancedVolume(
+            1,
+            generation = RUNNING_PROVENANCE.cacheGeneration,
+            signature = RUNNING_PROVENANCE.cacheSignature,
+            identity = "ocr-manga-v4|det:100:200-REPLACED",
+        )
+        val loader = loader(
+            LOAD_TIMEOUT_MS,
+            ocrManager = ocrManager,
+            archiveAccess = archiveAccess,
+            downloadProvider = downloadProviderReturning(chapter),
+            sourceManager = sourceManagerReturning(),
+        )
+
+        val first = downloadedPage(index = 0).apply { stream = { ByteArrayInputStream(ByteArray(8)) } }
+        loader.ensureLoaded(listOf(first))
+        awaitSettled { loader.blocksFor(first).isNotEmpty() }
+
+        loader.blocksFor(first).map { it.lines } shouldBe listOf(listOf("new-weights"))
+        coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
+    }
+
+    /**
      * A sidecar from the **current** pipeline is used, and the engine is not consulted: that is what
      * makes the provenance check a filter rather than a cost on every chapter.
      */
@@ -1148,7 +1238,11 @@ class ReaderOcrBlockLoaderTest {
 
         // KUN -->
         /** The pipeline the app is running in these tests; see [ocrManagerReadingMokuro]. */
-        private val RUNNING_PROVENANCE = MokuroProvenance(cacheGeneration = "v10", cacheSignature = "ocr-manga-v4t15")
+        private val RUNNING_PROVENANCE = MokuroProvenance(
+            cacheGeneration = "v10",
+            cacheSignature = "ocr-manga-v4t15",
+            modelIdentity = "ocr-manga-v4|det:100:200",
+        )
         // KUN <--
     }
 }
