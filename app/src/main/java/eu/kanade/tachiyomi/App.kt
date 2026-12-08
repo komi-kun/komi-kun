@@ -66,6 +66,7 @@ import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.ocr.OcrChapterResolver
 import eu.kanade.tachiyomi.data.ocr.OcrQueueWorkProbe
 import eu.kanade.tachiyomi.data.ocr.OcrWorker
+import eu.kanade.tachiyomi.data.sync.PendingTombstones
 import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.NetworkHelper

@@ -8,6 +8,9 @@ import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.parsePendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.domain.history.service.HistoryTombstoneDeliverability
@@ -279,6 +282,27 @@ class SyncPreferences(
     }
 
     /**
+     * Empties every queued tombstone. Called when the configured sync server changes: a deletion
+     * queued for the old server names a row there, and sending it to the new one would delete a
+     * manga, chapter or category the user still has.
+     */
+    fun forgetAllDeletions() {
+        synchronized(tombstoneLock) {
+            pendingDeletedCategoryUids.set(emptySet())
+            pendingDeletedChapterKeys.set(emptySet())
+            pendingDeletedMangaKeys.set(emptySet())
+        }
+    }
+
+    /** The server the queued tombstones belong to. */
+    fun syncServer(): SyncServer = SyncServer(syncService.get(), clientHost.get(), clientAPIKey.get())
+
+    /** The configured server, emitted again whenever any part of it changes. */
+    fun syncServers(): Flow<SyncServer> =
+        combine(syncService.changes(), clientHost.changes(), clientAPIKey.changes(), ::SyncServer)
+            .distinctUntilChanged()
+
+    /**
      * Forgets the manga tombstones the server acknowledged, leaving any key recorded since the
      * request was built pending. Values that cannot be decoded are kept as they are rather than
      * thrown away with the acknowledged ones.
@@ -363,4 +387,16 @@ class SyncPreferences(
         true,
     )
     // KMK <--
+}
+
+/**
+ * KUN -->
+ * The configured sync server: which service, which host and which API key. A change to any of the
+ * three is a different server, so the tombstones queued for the old one no longer apply.
+ *
+ * Ported from TachiyomiSY (jobobby04/TachiyomiSY#1718).
+ */
+data class SyncServer(val service: Int, val host: String, val apiKey: String) {
+    // The key would end up in a log line otherwise.
+    override fun toString() = "SyncServer(service=$service, host=$host)"
 }

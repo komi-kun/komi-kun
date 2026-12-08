@@ -392,6 +392,10 @@ class SyncYomiSyncService(
     // a new service per run, so nothing is shared across runs. The retrying layer is in [SyncHttp];
     // the merge is sent through `sendOnce`, every idempotent request through `send`.
     private val syncHttp by lazy { RetryingHttp(buildSyncClient(CONNECT_TIMEOUT, SYNC_TIMEOUT)) }
+
+    // The server this run belongs to: the pending tombstones were recorded for it, and a change while
+    // a request is in flight must not have them cleared for a server that never received them.
+    private val server = syncPreferences.syncServer()
     // KUN <--
     // SY <--
 
@@ -600,6 +604,12 @@ class SyncYomiSyncService(
     // SY -->
     private suspend fun submitDeletedItems(host: String, apiKey: String) {
         // KUN -->
+        // A sync whose server changed before it got here has nothing to delete on the new one, and the
+        // queue was already dropped by the change itself.
+        if (!isStillOnServer()) {
+            logcat(LogPriority.DEBUG) { "SyncYomi v2 deletions not sent: the sync server changed" }
+            return
+        }
         val syncSettings = syncPreferences.getSyncSettings()
         // A device that does not sync a section does not manage the server's rows for it either, so
         // that section's tombstones stay pending instead of deleting what it never uploaded.
@@ -636,6 +646,9 @@ class SyncYomiSyncService(
                 // A transport failure or a non-2xx status: nothing was confirmed, so every key of
                 // this and every later batch stays pending for the next run.
                 ?: return
+            // The server changed while the request was in flight: the queue no longer belongs to it,
+            // so nothing is cleared here.
+            if (!isStillOnServer()) return
             // Only the keys actually sent: one recorded while the request was in flight stays
             // pending for the next run. A pre-#335 server answers 200 and ignores `items`, so the
             // kinds that have no legacy shape are only cleared when the response says it applied
@@ -684,6 +697,9 @@ class SyncYomiSyncService(
             afterId = historyRows.last().id
         }
     }
+
+    /** Whether this run still targets the server it started with. */
+    private fun isStillOnServer(): Boolean = syncPreferences.syncServer() == server
 
     /**
      * Sends one deletions request. Returns the 2xx response body, or null when the answer is not a

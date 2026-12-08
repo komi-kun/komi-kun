@@ -73,6 +73,10 @@ class SyncManager(
     private val backupCreatorFactory: BackupCreator.Factory,
     private val notifier: SyncNotifier,
     restorer: MangaRestorer,
+    // KUN -->
+    /** Owns the queued tombstones as a whole; see [PendingTombstones]. */
+    private val pendingTombstones: PendingTombstones,
+    // KUN <--
     private var json: Json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
@@ -229,11 +233,7 @@ class SyncManager(
         // drop the queue, so this runs after the capability probe above: a host that has not answered
         // yet (a changed host, a fresh install) is UNKNOWN, and clearing there would discard a queue
         // that this run's probe may well turn out to deliver.
-        val tombstoneDeliverability = syncPreferences.historyTombstoneDeliverability()
-        if (dropsStrandedHistoryTombstones(tombstoneDeliverability)) {
-            logcat(LogPriority.DEBUG) { "Dropping history tombstones no configured sync can deliver" }
-            historyRepository.clearAllPendingHistoryDeletions()
-        }
+        pendingTombstones.dropHistoryNoServerCanReceive()
         // KUN <--
 
         // KUN -->
