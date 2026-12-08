@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// KUN -->
 // The downloader's decisions for a **post-processing** chapter (pages on disk, only ComicInfo, the
 // archive and the OCR bake left), kept pure so the JVM can pin what `Downloader`/`DownloadNotifier`
 // consult but cannot be unit-tested.
-// KUN <--
-package eu.kanade.tachiyomi.data.download
+package komikun.download
 
 import eu.kanade.tachiyomi.data.download.model.Download
 import io.kotest.matchers.shouldBe

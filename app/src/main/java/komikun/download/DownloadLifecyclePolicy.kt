@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// KUN -->
 // The downloader's two lifecycle decisions for a **post-processing** chapter (pages all on disk,
 // only metadata/archive/OCR-bake left), kept pure to pin on the JVM. Without them a bake taking
 // minutes presented as a frozen 100 % and a network drop failed it as `ERROR` with no network cause.
-// KUN <--
-package eu.kanade.tachiyomi.data.download
+package komikun.download
 
 import eu.kanade.tachiyomi.data.download.model.Download
 

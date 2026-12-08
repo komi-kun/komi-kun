@@ -62,6 +62,7 @@ Markers record **what diverges from upstream** — they never mark upstream code
   earlier runs silently dropped them), so an added import stays unmarked and the marker goes on the
   statement that uses it instead. Do not add markers to import lists.
 - Wholly-new Kotlin files under the top-level `komikun.*` package are fork-only by construction and need no `// KUN` wrapper; markers are still required for edits to existing files and for SQL.
+- A file that is entirely the fork's own code belongs in a fork-created namespace (`komikun.<area>`, or an existing fork-created one like `data/ocr` / `core/ocr`); `// KUN` fencing is for edits to files that also exist upstream, never a way to place a new file in an upstream package.
 
 ### Internationalization (strings)
 
