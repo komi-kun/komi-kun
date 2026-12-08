@@ -308,9 +308,9 @@ OCRed-away parts (ignore Lens-only cases).
 
 ## 4. `.mokuro` — parsing, writing, resolution, rendering, discovery, download
 
-- **Parse / convert:** `parseMokuro` (`MokuroParser.kt:16-20`, lenient JSON) over `MokuroVolume`
-  (`MokuroModels.kt:12`), `MokuroPage` (`:78`) and `MokuroBlock` (`:93`); `convertMokuroBlocks` →
-  normalized `OcrTextBlock` (`MokuroConverter.kt:3-45`, polygon bbox `:47-73`).
+- **Parse / convert:** `parseMokuro` (`MokuroParser.kt:16`, lenient JSON) over `MokuroVolume`,
+  `MokuroPage` and `MokuroBlock` (`MokuroModels.kt`); `convertMokuroBlocks` → normalized
+  `OcrTextBlock` (`MokuroConverter.kt:13`, line polygons at `:62`).
 - **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:21-57`) matches `img_path`
   suffix, then basename, then position — position only when the caller passes
   `allowPositionalFallback`, `false` by default (an empty image list then answers `null`, so a
@@ -489,7 +489,7 @@ migration plus `chapter.sq` and the `*RepositoryImpl` mapper, then
 - `SettingsOcrScreen` (Chimahon `SettingsOcrScreen.kt:64`) owns the master switch, the source policy,
   the queue knobs, model download/status, cache size/clear and the engine tuning — no Lens/video or
   paddle-vs-cloud bits.
-- Register in `SettingsMainScreen.kt` (entries around `:189-259`) and `SettingsSearchScreen.kt`.
+- Register in `SettingsMainScreen.kt` (entries at `:195-267`) and `SettingsSearchScreen.kt`.
 - **All new strings → `i18n-kun`** (`i18n-kun/src/commonMain/moko-resources/base/strings.xml`) via
   **`KUNMR`** — never `i18n/` `MR`, `i18n-sy/` `SYMR` or `i18n-kmk/` `KMR`, and never non-base
   locales by hand.
