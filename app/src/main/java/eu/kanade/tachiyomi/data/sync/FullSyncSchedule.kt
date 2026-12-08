@@ -13,13 +13,16 @@ import kotlin.time.Instant
  */
 private val FULL_SYNC_INTERVAL = 7.days
 
+/** A device with no settings record has to adopt the server's settings before it uploads any of its own. */
 internal fun fullSyncDue(
     cursor: Long,
     fullRequested: Boolean,
     lastFullSyncMillis: Long,
+    settingsRecorded: Boolean,
     now: Instant,
 ): Boolean =
     cursor == 0L ||
         fullRequested ||
+        !settingsRecorded ||
         lastFullSyncMillis == 0L ||
         now - Instant.fromEpochMilliseconds(lastFullSyncMillis) > FULL_SYNC_INTERVAL

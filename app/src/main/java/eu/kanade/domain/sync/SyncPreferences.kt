@@ -6,12 +6,15 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.sync.ItemId
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.SettingsRecord
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.SyncedItem
 import eu.kanade.tachiyomi.data.sync.decodeSyncedItems
+import eu.kanade.tachiyomi.data.sync.decodeSyncedSettings
 import eu.kanade.tachiyomi.data.sync.encodeEntries
-import eu.kanade.tachiyomi.data.sync.parsePendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.encodeSettingEntries
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
+import eu.kanade.tachiyomi.data.sync.parsePendingMangaDeletion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -188,7 +191,10 @@ class SyncPreferences(
      * Whether the current SyncYomi host both merges for us and lists the client-defined sync items,
      * so an item written here is stored and echoed back instead of dropped.
      */
-    fun syncsItems(): Boolean = isSyncYomiV2() && serverSupportsItems.get()
+    fun syncsItems(): Boolean = mergesOnServer() && serverSupportsItems.get()
+
+    /** Whether the configured server merges an upload for us (SyncYomi protocol v2 on the probed host). */
+    fun mergesOnServer(): Boolean = isSyncYomiV2()
 
     /**
      * The three-state answer behind the removal gate and the stranded-marker sweep: whether a
@@ -311,12 +317,35 @@ class SyncPreferences(
 
     internal fun setSyncedItems(items: Map<ItemId, SyncedItem>) = syncedItemEntries.set(items.encodeEntries())
 
+    /** The fingerprints of the settings this device last synced, with the section switches they were made under. */
+    private val syncedSettingEntries = preferenceStore.getStringSet(
+        Preference.appStateKey("sync_settings_record"),
+        emptySet(),
+    )
+    private val syncedSettingKinds = preferenceStore.getStringSet(
+        Preference.appStateKey("sync_settings_record_kinds"),
+        emptySet(),
+    )
+
+    /** Null until a sync has settled, which is different from a record that holds no setting yet. */
+    internal fun syncedSettings(): SettingsRecord? {
+        if (!syncedSettingEntries.isSet()) return null
+        return SettingsRecord(syncedSettingKinds.get(), decodeSyncedSettings(syncedSettingEntries.get()))
+    }
+
+    internal fun setSyncedSettings(record: SettingsRecord) {
+        syncedSettingKinds.set(record.covers)
+        syncedSettingEntries.set(record.fingerprints.encodeSettingEntries())
+    }
+
     /**
-     * Forgets every synced item and asks for a full sync: the records describe an item store this
-     * device no longer trusts, and only a full answer re-establishes what the server holds.
+     * Forgets every synced item and setting record and asks for a full sync: the records describe a
+     * server this device no longer trusts, and only a full answer re-establishes what it holds.
      */
     fun resetSyncedItems() {
         syncedItemEntries.delete()
+        syncedSettingEntries.delete()
+        syncedSettingKinds.delete()
         fullSyncRequested.set(true)
     }
     // KUN <--

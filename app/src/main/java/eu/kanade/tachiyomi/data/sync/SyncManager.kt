@@ -270,30 +270,48 @@ class SyncManager(
             // SY -->
             .let { if (full) it else changedSince(it, syncPreferences.lastPushedAt.get()) }
         // SY <--
+
+        // KUN -->
+        // The settings this device holds, and what a merged upload may carry of them. Only a server
+        // that merges for us gets the delta: Drive, WebDAV and SyncYomi v1 always upload everything,
+        // since the merge there keeps the remote value anyway.
+        val settingsAsDelta = syncPreferences.mergesOnServer()
+        val settingsRecord = syncPreferences.syncedSettings()
+        val settingsCoverage = syncOptions.settingsCoverage()
+        val syncPinnedSources = syncOptions.syncPinnedSources
+        val localSettings = settingsItems(
+            backupManga.mapTo(mutableSetOf()) { it.source },
+            backupOptions,
+            syncOptions,
+            forServerMerge = settingsAsDelta,
+        )
+        val settingsUpload = if (settingsAsDelta) {
+            settingsUpload(localSettings, settingsRecord.fingerprintsFor(settingsCoverage), ProtoBuf)
+        } else {
+            SettingsUpload(localSettings, emptyMap())
+        }
+        // KUN <--
+
         val backup = Backup(
             backupManga = backupManga,
             backupCategories = backupCreator.backupCategories(backupOptions),
-            backupSources = backupCreator.backupSources(backupManga.mapTo(mutableSetOf()) { it.source }),
-            // SY -->
             // KUN -->
-            // Exclude derived flags, unmapped category IDs, device-specific hardware/layout settings,
-            // and credentials to prevent cross-device ping-pong and corruption.
-            backupPreferences = filterSyncableAppPreferences(
-                backupCreator.backupAppPreferences(backupOptions),
-                syncOptions.syncPinnedSources,
-            ),
-            // KUN <--
-            // SY <--
-            backupSourcePreferences = backupCreator.backupSourcePreferences(backupOptions),
-            backupExtensionStores = backupCreator.backupExtensionStores(backupOptions),
+            // Only the settings that changed here, when the server merges the upload for us. The
+            // filter also keeps derived flags, unmapped category IDs, device-specific hardware and
+            // layout settings, and credentials out of the upload.
+            backupSources = settingsUpload.items.sources,
+            backupPreferences = settingsUpload.items.preferences,
+            backupSourcePreferences = settingsUpload.items.sourcePreferences,
+            backupExtensionStores = settingsUpload.items.extensionStores,
 
             // SY -->
-            backupSavedSearches = backupCreator.backupSavedSearches(backupOptions),
+            backupSavedSearches = settingsUpload.items.savedSearches,
             // SY <--
 
             // KMK -->
             backupFeeds = backupCreator.backupFeeds(backupOptions),
             // KMK <--
+            // KUN <--
         )
         logcat(LogPriority.DEBUG) { "End create backup" }
 
@@ -360,6 +378,19 @@ class SyncManager(
         // KUN <--
 
         // Create the SyncData object
+        // KUN -->
+        // What every success exit records for the merged settings; see [SettingsSettlement].
+        val settingsSettlement = SettingsSettlement(
+            asDelta = settingsAsDelta,
+            record = settingsRecord,
+            coverage = settingsCoverage,
+            upload = settingsUpload,
+            localBefore = localSettings,
+            syncOptions = syncOptions,
+            backupOptions = backupOptions,
+        )
+        // KUN <--
+
         val syncData = SyncData(
             deviceId = syncPreferences.uniqueDeviceID(),
             backup = backup,
@@ -483,6 +514,8 @@ class SyncManager(
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // This branch runs no restore, so it cannot be a partial restore: deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
@@ -581,7 +614,7 @@ class SyncManager(
             // KUN <--
             // SY -->
             // a v2 delta only carries changed sources
-            backupSources = remoteBackup.backupSources.ifEmpty { backup.backupSources },
+            backupSources = remoteBackup.backupSources.ifEmpty { localSettings.sources },
             // SY <--
             // KUN -->
             // The server may still carry the device-local pinned-source key from when it was
@@ -644,22 +677,24 @@ class SyncManager(
         }
         // KUN <--
         // a v2 delta leaves out the sections nothing changed in; an absent section is not a change
-        val hasSourceChanges = newSyncData.backupSources != backup.backupSources
+        val hasSourceChanges = newSyncData.backupSources != localSettings.sources
         // KUN -->
         // Compare the same filtered view the upload used, or a server that still carries the
         // device-local pinned key would look changed on every sync and force the restore path.
+        // Compared against the settings this device holds, not the upload: a merged upload carries
+        // only what changed here, while the answer still describes the whole section.
         val hasPreferenceChanges = hasSyncPreferenceChanges(
             remotePreferences = remoteBackup.backupPreferences,
-            uploadedPreferences = backup.backupPreferences,
-            syncPinnedSources = syncOptions.syncPinnedSources,
+            uploadedPreferences = localSettings.preferences,
+            syncPinnedSources = syncPinnedSources,
         )
         // KUN <--
         val hasSourcePreferenceChanges = remoteBackup.backupSourcePreferences.isNotEmpty() &&
-            remoteBackup.backupSourcePreferences != backup.backupSourcePreferences
+            remoteBackup.backupSourcePreferences != localSettings.sourcePreferences
         val hasExtensionRepoChanges = remoteBackup.backupExtensionStores.isNotEmpty() &&
-            extensionStoresDiffer(backup.backupExtensionStores, remoteBackup.backupExtensionStores)
+            extensionStoresDiffer(localSettings.extensionStores, remoteBackup.backupExtensionStores)
         val hasSavedSearchChanges = remoteBackup.backupSavedSearches.isNotEmpty() &&
-            remoteBackup.backupSavedSearches != backup.backupSavedSearches
+            remoteBackup.backupSavedSearches != localSettings.savedSearches
         // KUN -->
         val hasFeedChanges = remoteBackup.backupFeeds.isNotEmpty() &&
             remoteBackup.backupFeeds != backup.backupFeeds
@@ -676,6 +711,8 @@ class SyncManager(
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // Nothing is restored here either, so full-snapshot deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
@@ -718,6 +755,8 @@ class SyncManager(
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // Nothing is restored here either, so full-snapshot deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
@@ -776,6 +815,13 @@ class SyncManager(
                 // failed restore drops the ids and the next full sync recomputes them.
                 applySnapshotMangaDeletions(mangaIdsToDelete)
                 applySnapshotHistoryPrune(historyIdsToPrune)
+                // The restore is applied, so the answer describes the settings the server holds: a
+                // full one lists all of them, a delta only the ones it changed.
+                settingsSettlement.settle(
+                    remoteBackup,
+                    restored = true,
+                    answerIsFull = full || result.fullSyncRequested,
+                )
                 // The restore is applied, so the chapters it changed are known: delete and download
                 // what the user's rules say, as if the change had happened on this device. A failure
                 // here does not undo the sync.
@@ -1097,6 +1143,63 @@ class SyncManager(
     }
 
     // KUN -->
+    /**
+     * The settings this device holds: exactly what the fork uploads, filtered for what may be synced
+     * at all, and — when a server merges the upload — for what it may carry (no unnamed source).
+     */
+    private suspend fun settingsItems(
+        sourceIds: Set<Long>,
+        options: BackupOptions,
+        syncOptions: SyncSettings,
+        forServerMerge: Boolean,
+    ): SettingsItems {
+        val settings = SettingsItems(
+            sources = backupCreator.backupSources(sourceIds),
+            preferences = filterSyncableAppPreferences(
+                backupCreator.backupAppPreferences(options),
+                syncOptions.syncPinnedSources,
+            ),
+            sourcePreferences = backupCreator.backupSourcePreferences(options),
+            extensionStores = backupCreator.backupExtensionStores(options),
+            savedSearches = backupCreator.backupSavedSearches(options),
+        )
+        return if (forServerMerge) settings.forServerMerge() else settings
+    }
+
+    /**
+     * Records what was synced for the merged settings, so the next run uploads only what changed
+     * afterwards. Settling is a no-op unless this run used a server that merges the upload, and it is
+     * called only on a success exit: a run that never reached the server settles nothing.
+     */
+    private inner class SettingsSettlement(
+        private val asDelta: Boolean,
+        private val record: SettingsRecord?,
+        private val coverage: Set<String>,
+        private val upload: SettingsUpload,
+        private val localBefore: SettingsItems,
+        private val syncOptions: SyncSettings,
+        private val backupOptions: BackupOptions,
+    ) {
+        suspend fun settle(remoteBackup: Backup, restored: Boolean, answerIsFull: Boolean) {
+            if (!asDelta) return
+            // Only an applied restore made the answer's settings the device's own.
+            val answeredItems = if (restored) remoteBackup.settingsItems().forServerMerge() else SettingsItems()
+            val answered = answeredItems.fingerprints(ProtoBuf)
+            val before = localBefore.fingerprints(ProtoBuf)
+            val after = if (answered.isEmpty()) {
+                before
+            } else {
+                // A setting changed between the restore and this read is recorded as it is now, so
+                // the change is uploaded next run instead of being lost.
+                val sourceIds = (localBefore.sources + answeredItems.sources).mapTo(mutableSetOf()) { it.sourceId }
+                settingsItems(sourceIds, backupOptions, syncOptions, forServerMerge = true).fingerprints(ProtoBuf)
+            }
+            syncPreferences.setSyncedSettings(
+                settledSettings(record, coverage, upload.sent, answered, before, after, answerIsFull),
+            )
+        }
+    }
+
     companion object {
         private val NON_SYNCABLE_PREFERENCE_KEYS = setOf(
             "categorized_display",

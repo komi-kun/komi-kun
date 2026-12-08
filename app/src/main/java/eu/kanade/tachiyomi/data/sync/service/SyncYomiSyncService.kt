@@ -9,7 +9,9 @@ import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import eu.kanade.tachiyomi.data.sync.dropTombstonedHistory
+import eu.kanade.tachiyomi.data.sync.fingerprintsFor
 import eu.kanade.tachiyomi.data.sync.fullSyncDue
+import eu.kanade.tachiyomi.data.sync.settingsCoverage
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.PUT
@@ -297,6 +299,10 @@ class SyncYomiSyncService(
             cursor = syncPreferences.syncCursor.get(),
             fullRequested = syncPreferences.fullSyncRequested.get(),
             lastFullSyncMillis = syncPreferences.lastFullSync.get(),
+            // A device that has never settled a sync has no settings record, so it must first adopt
+            // the server's settings (a delta does not carry them).
+            settingsRecorded = syncPreferences.syncedSettings()
+                .fingerprintsFor(syncPreferences.getSyncSettings().settingsCoverage()) != null,
             now = Clock.System.now(),
         )
     }

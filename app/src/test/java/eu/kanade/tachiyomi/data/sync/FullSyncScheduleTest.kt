@@ -23,7 +23,8 @@ class FullSyncScheduleTest {
         cursor: Long = 5,
         requested: Boolean = false,
         lastFull: Instant? = now - 1.hours,
-    ) = fullSyncDue(cursor, requested, lastFull?.toEpochMilliseconds() ?: 0, now)
+        settingsRecorded: Boolean = true,
+    ) = fullSyncDue(cursor, requested, lastFull?.toEpochMilliseconds() ?: 0, settingsRecorded, now)
 
     @Test
     fun `a full sync exactly a week old is not yet due`() {
@@ -63,5 +64,11 @@ class FullSyncScheduleTest {
     @Test
     fun `a recent full sync with a cursor is not due`() {
         assertFalse(due())
+    }
+
+    @Test
+    fun `a device that never recorded its settings is due`() {
+        // a delta does not carry the server's settings, so they have to be adopted before uploading
+        assertTrue(due(settingsRecorded = false))
     }
 }
