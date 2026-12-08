@@ -62,6 +62,15 @@ class SyncPreferences(
         Preference.appStateKey("sync_server_supports_v2"),
         false,
     )
+    // KUN -->
+    /** Whether the probed host lists the client-defined sync items ("items" capability). */
+    val serverSupportsItems = preferenceStore.getBoolean(
+        Preference.appStateKey("sync_server_supports_items"),
+        false,
+    )
+    /** When the capability probe last ran; a probe older than a day is refreshed. */
+    val v2ProbedAtMillis = preferenceStore.getLong(Preference.appStateKey("sync_v2_probed_at"), 0L)
+    // KUN <--
     val v2ProbedHost = preferenceStore.getString(Preference.appStateKey("sync_v2_probed_host"), "")
     val pendingDeletedCategoryUids = preferenceStore.getStringSet(
         Preference.appStateKey("sync_pending_deleted_category_uids"),
@@ -170,6 +179,12 @@ class SyncPreferences(
             v2ProbedHost.get() == clientHost.get() &&
             serverSupportsV2.get()
     }
+
+    /**
+     * Whether the current SyncYomi host both merges for us and lists the client-defined sync items,
+     * so an item written here is stored and echoed back instead of dropped.
+     */
+    fun syncsItems(): Boolean = isSyncYomiV2() && serverSupportsItems.get()
 
     /**
      * The three-state answer behind the removal gate and the stranded-marker sweep: whether a

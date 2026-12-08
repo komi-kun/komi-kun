@@ -302,45 +302,41 @@ class SyncYomiSyncService(
     }
 
     /**
-     * Probes the server once per host for protocol v2 support (`GET /api/sync/v2/capabilities`).
-     * 200 means v2, 404 means an old server; anything else is a transient failure and is not cached.
+     * Probes the server for protocol v2 support (`GET /api/sync/v2/capabilities`). 200 means v2, 404
+     * means an old server; anything else is a transient failure and is not cached.
      *
      * KUN -->
-     * [forceProbe] bypasses the cached host result for explicit repair actions, so a server that
-     * was upgraded in place is detected without waiting for a cache invalidation.
+     * The probe lives in [CapabilityProbe], which caches the answer per host, refreshes it daily and
+     * remembers whether the server lists sync items. [forceProbe] re-probes the current host for
+     * explicit repair actions, so a server that was upgraded in place is detected without waiting for
+     * the daily refresh.
      * KUN <--
      */
     suspend fun supportsV2(
         // KUN -->
         forceProbe: Boolean = false,
         // KUN <--
-    ): Boolean {
-        val host = syncPreferences.clientHost.get()
-        // KUN -->
-        if (!forceProbe && syncPreferences.v2ProbedHost.get() == host) {
-            return syncPreferences.serverSupportsV2.get()
-        }
-        // KUN <--
+    ): Boolean = capabilityProbe.supportsV2(force = forceProbe)
 
+    // KUN -->
+    private val capabilityProbe by lazy { CapabilityProbe(syncPreferences, ::probeCapabilities) }
+
+    private suspend fun probeCapabilities(): ServerCapabilities {
+        val host = syncPreferences.clientHost.get()
         val request = GET(
             url = "$host/api/sync/v2/capabilities",
             headers = baseHeaders(syncPreferences.clientAPIKey.get()).build(),
         )
-        // KUN -->
         // A probe is cheap and idempotent, so it is retried; a short budget detects a hung server
         // promptly instead of stalling the whole sync start-up for ten minutes.
-        val response = syncHttp.send(request, callTimeout = QUICK_TIMEOUT)
-        // KUN <--
-        val supported = when (response.code) {
-            HttpStatus.SC_OK -> true
-            HttpStatus.SC_NOT_FOUND -> false
-            else -> throw SyncYomiException("Failed to probe server capabilities: ${response.code}")
+        val response = syncHttp.send(request, callTimeout = QUICK_TIMEOUT, bodyLimit = BODY_LIMIT_BYTES)
+        return when (response.code) {
+            HttpStatus.SC_OK -> ServerCapabilities(v2 = true, items = CAPABILITY_ITEMS in capabilityFeatures(response.text()))
+            HttpStatus.SC_NOT_FOUND -> ServerCapabilities(v2 = false, items = false)
+            else -> throw SyncYomiException("Failed to probe server capabilities: ${response.code}", response.code)
         }
-        syncPreferences.v2ProbedHost.set(host)
-        syncPreferences.serverSupportsV2.set(supported)
-        logcat(LogPriority.INFO) { "SyncYomi server supports protocol v2: $supported" }
-        return supported
     }
+    // KUN <--
 
     // KUN -->
     /**
