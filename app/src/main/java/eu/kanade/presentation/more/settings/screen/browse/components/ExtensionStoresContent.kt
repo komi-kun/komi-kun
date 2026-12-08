@@ -200,6 +200,7 @@ private fun ExtensionStoresListItem(
         }
     }
 }
+
 // KMK -->
 /**
  * The store's own icon when it provides one, otherwise a bundled icon for stores signed by a known key,
