@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// `OcrManager.recognizeDownloadedPage` is the inline (download-time) OCR of one page. What it must
-// get right, and why each arm is here:
-//  * a page that is already cached is **not** re-inferred (that is what makes a resumed/repeated
-//    download cheap) and its cached blocks are still baked;
-//  * a miss is persisted under the *same* cache key variant the reader and the queue ask for, or the
-//    chapter would be recognised twice and the reader would see nothing;
-//  * a policy that does not read results back (MOKURO-only) is refused outright instead of spending
-//    the engine on output nothing consumes;
-//  * an engine that cannot run answers `null`, never a cached "this page has no text".
+// `OcrManager.recognizeDownloadedPage`, the inline OCR of one page: a cached page is baked without
+// re-inference and not re-saved; a miss is persisted under the same variant the reader/queue ask for;
+// a non-persisting (MOKURO) policy and a dead engine are refused, never cached as "no text".
 // KUN <--
 package mihon.core.ocr.cache
 
@@ -49,11 +43,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class OcrManagerDownloadedPageTest {
 
     /**
-     * An engine whose availability the test decides, and which counts its inferences.
-     *
-     * [identity] can be made to move **during** a recognition (`changeIdentityOnRecognize`), exactly
-     * like a model download landing mid-inference: the cache variant must then still be the one the
-     * engine had when the page was read, not the one it has afterwards.
+     * An engine whose availability the test decides and that counts inferences; [changeIdentityOnRecognize]
+     * moves its identity during a recognition, like a model download landing mid-inference.
      */
     private class FakeEngine(
         var available: Boolean = true,
@@ -88,20 +79,13 @@ class OcrManagerDownloadedPageTest {
         every { merge(any(), any(), any()) } returns listOf(block)
     }
 
-    /**
-     * Every variant the manager asked the cache for, in order. Non-null lists because MockK's
-     * `capture` takes a `MutableList<T : Any>`; both paths here are a persisting source, so the
-     * variant is never null.
-     */
+    /** Every variant the manager asked the cache for, in order (both paths persist, so never null). */
     private val loadedVariants = mutableListOf<String>()
     private val savedVariants = mutableListOf<String>()
 
     private val key = OcrCacheKey(sourceId = 1L, mangaId = 2L, chapterId = 3L)
 
-    /**
-     * The Android decode surface `imageDimensions`/`recognizePage` use, answered without native code:
-     * a 1000x1000 page, far below `TILE_TRIGGER_DIMENSION`, so the engine sees the whole page at once.
-     */
+    /** The Android decode surface, answered as a 1000x1000 page (below `TILE_TRIGGER_DIMENSION`). */
     @BeforeEach
     fun mockDecodingApi() {
         mockkStatic(BitmapFactory::class)
@@ -145,11 +129,10 @@ class OcrManagerDownloadedPageTest {
         )
 
         engine.recognitions.get() shouldBe 0
-        // The page was already cached: nothing is written a second time.
+        // Cached: do not write it again.
         coVerify(exactly = 0) { cacheManager.save(any(), any(), any(), any(), any()) }
         val baked = page.shouldNotBeNull()
         baked.imgPath shouldBe "0005.jpg"
-        // The page is emitted in `.mokuro` pixel space, against the decoded page size.
         baked.imgWidth shouldBe 1000
         baked.blocks.single().box shouldBe listOf(100f, 200f, 300f, 400f)
         baked.blocks.single().lines shouldBe listOf("こんにちは")
@@ -220,11 +203,8 @@ class OcrManagerDownloadedPageTest {
     }
 
     /**
-     * An **empty** recognition is a page with no text — but it is also what a degraded engine answers
-     * (models/`.so` missing, a failed init), which is why `recognizeAndCache` refuses to cache it. The
-     * inline path has to do the same, or the empty answer is hidden from every later run forever. It
-     * still counts as a recognised page for the bake (returned with no blocks), because a genuinely
-     * silent page must still produce a sidecar.
+     * An empty recognition is either a silent page or a degraded engine; like `recognizeAndCache` it
+     * is not cached (or it would hide the real result forever), but it is still returned to bake.
      */
     @Test
     fun `a silent page is not cached but is still returned for the bake`(): Unit = runBlocking {
@@ -250,11 +230,7 @@ class OcrManagerDownloadedPageTest {
         baked.imgWidth shouldBe 1000
     }
 
-    /**
-     * The provenance a baked `.mokuro` records is the manager's own generation + signature + model
-     * identity — the same three parts the cache key is built from, exposed so the reader cannot drift
-     * onto its own copy.
-     */
+    /** The provenance is the manager's own generation + signature + model identity, the cache key's parts. */
     @Test
     fun `the current provenance is the engine generation and the release signature`(): Unit = runBlocking {
         val provenance = manager(FakeEngine()).currentProvenance()
@@ -263,16 +239,14 @@ class OcrManagerDownloadedPageTest {
         // The release-derived signature is never empty: SFX-detector pages are never served as dialogue.
         (provenance.cacheSignature.isNotEmpty()) shouldBe true
         provenance.cacheSignature.contains("ocr-manga") shouldBe true
-        // Replacing the weights without changing the selection only moves the model identity, which
-        // is exactly what makes a baked sidecar stale (the cache key has the same three parts).
+        // Replacing weights without changing the selection only moves the model identity: that is what makes a sidecar stale.
         provenance.modelIdentity shouldBe FakeEngine.IDENTITY_A
     }
 
     @Test
     fun `the variant is pinned before the inference, not read after it`(): Unit = runBlocking {
-        // The model download lands *during* the recognition: `modelBytesIdentity()` changes between
-        // the read that keys the page and the write that stores it. A variant computed afterwards
-        // would file a page the old weights produced under the new identity — permanently.
+        // The identity changes between the read and the write; a variant computed after would file
+        // the page the old weights made under the new identity, permanently.
         val engine = FakeEngine(changeIdentityOnRecognize = true)
         coEvery { cacheManager.load(any(), any(), any()) } returns null
         coEvery { cacheManager.save(any(), any(), any(), any(), capture(savedVariants)) } returns Unit

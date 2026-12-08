@@ -24,22 +24,14 @@ object MokuroChapterLoader {
     const val MOKURO_EXTENSION: String = ".mokuro"
 
     /**
-     * Parses [content], resolves it against the chapter's [imageFiles] and returns the blocks of
-     * [pageIndex], or null when the JSON is malformed or the page cannot be resolved at all.
+     * Parses [content], resolves it against [imageFiles] and returns the blocks of [pageIndex], or
+     * null when the JSON is malformed or the page cannot be resolved.
      *
-     * A page the volume **holds** with no blocks (a silent page the bake recorded as `"blocks": []`)
-     * answers an **empty list, not null**: the sidecar is authoritative for that page, and returning
-     * null made the reader re-run the engine for it on every chapter open — the cost the bake exists
-     * to remove. Null stays reserved for "this volume says nothing about this page".
-     *
-     * [allowPositionalFallback] is passed straight to [Mokuro.resolveMokuroPage]: `true` only for a
-     * downloaded artifact, whose pages carry no URL at all, so position is the only mapping.
-     *
-     * [expectedProvenance] is the pipeline that is current **now**. A volume that declares a
-     * different generation or signature was produced by an engine/model the app no longer runs, so it
-     * is refused here (answered as if there were no sidecar) and the caller falls through to the
-     * cache or the engine for fresh results. A volume that declares nothing — every foreign
-     * `.mokuro`, and our own files from before the keys existed — is accepted.
+     * A page the volume holds with `"blocks": []` answers an **empty list, not null** (the sidecar is
+     * authoritative for it; null is reserved for "no data for this page"). [expectedProvenance] is
+     * the current pipeline: a volume declaring a different generation/signature is refused so the
+     * caller falls through for fresh results, while a volume declaring nothing (every foreign
+     * `.mokuro`) is accepted.
      */
     fun blocksForPage(
         content: String,
@@ -61,14 +53,9 @@ object MokuroChapterLoader {
     // KUN -->
 
     /**
-     * Where a chapter's `.mokuro` lives: its name, whether it is *inside* the chapter artifact (a CBZ
-     * entry, or a file in the chapter directory) rather than beside it, and whether its **name** ties
-     * it to this chapter ([matchedOwnership]).
-     *
-     * [matchedOwnership] is false only for the "any `.mokuro`" arm on a *sibling*: such a file may
-     * belong to a different chapter of the same folder — the normal shape of a local manga folder
-     * (`Vol 1.cbz` + `Vol 1.mokuro` beside `Vol 2.cbz`) — so a caller must not map it onto this
-     * chapter's pages by position. A file **inside** the artifact is always this chapter's.
+     * Where a chapter's `.mokuro` lives: its name, whether it is inside the artifact, and whether its
+     * name ties it to this chapter ([matchedOwnership]). The false case is the wildcard sibling arm,
+     * which may be another volume in a local folder — a caller must not map it by position.
      */
     data class SidecarLocation(
         val name: String,
@@ -77,20 +64,10 @@ object MokuroChapterLoader {
     )
 
     /**
-     * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact.
-     *
-     * [insideNames] are the names the artifact itself holds (a CBZ's entries, or the files of a
-     * chapter directory) and [siblingNames] the names beside it. A bake writes `<stem>.mokuro` into
-     * the chapter, which matches by stem for a CBZ (`Chapter 1.cbz` → `Chapter 1.mokuro`) or exactly
-     * for a directory, so the embedded copy wins over a stale sibling the user dropped next to it.
-     *
-     * The priority is **exact chapter name → archive stem → any `.mokuro`** (the last arm sorted, so a
-     * directory holding a single sidecar resolves deterministically), and each arm is resolved inside
-     * the artifact first and beside it second. Resolving arm by arm is what keeps an unrelated
-     * `foo.mokuro` inside the chapter from outranking a correctly named `Chapter 1.mokuro` sibling.
-     *
-     * This is the **only** sidecar selector: it used to sit beside a single-set `selectSidecar` that
-     * re-implemented the same three arms, and the two disagreed about that priority.
+     * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact:
+     * exact chapter name → archive stem → any `.mokuro` (sorted), each arm resolved inside first,
+     * beside second. Resolving arm by arm keeps an unrelated `foo.mokuro` inside the chapter from
+     * outranking a correctly named sibling. This is the **only** sidecar selector.
      */
     fun selectSidecarLocation(
         chapterName: String,
@@ -116,8 +93,7 @@ object MokuroChapterLoader {
             return SidecarLocation(it, insideChapter = true, matchedOwnership = true)
         }
         siblingNames.mokuroNames().minOrNull()?.let {
-            // The one arm without ownership: an arbitrary `.mokuro` beside the chapter, which may be
-            // another volume's.
+            // The one arm without ownership: an arbitrary sibling may be another volume's.
             return SidecarLocation(it, insideChapter = false, matchedOwnership = false)
         }
         return null

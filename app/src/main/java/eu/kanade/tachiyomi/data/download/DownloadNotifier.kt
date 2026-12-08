@@ -134,8 +134,8 @@ class DownloadNotifier(
             }
 
             // KUN -->
-            // A chapter that has every page on disk is only post-processing (ComicInfo, the archive,
-            // the OCR bake): a determinate 100 % would sit there for minutes and read as frozen.
+            // Every page is on disk and only post-processing remains: a determinate 100 % would read
+            // as frozen.
             if (DownloadLifecyclePolicy.isProgressIndeterminate(download.postProcessing)) {
                 setProgress(0, 0, true)
             } else {

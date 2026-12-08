@@ -378,14 +378,10 @@ class OcrManager(
 
     // KUN -->
     /**
-     * The pipeline identity the app is running **now**: what a baked `.mokuro` records, and what the
-     * reader compares a sidecar against before trusting it (see [MokuroProvenance]).
-     *
-     * The three components are the ones [cacheVariant] keys the internal cache with — the engine
-     * generation, [OcrPreferences.cacheSignature] and `OcrEngine.modelBytesIdentity` — exposed here
-     * so the reader cannot drift onto its own copy of the constants, and so replacing the model files
-     * without changing the selection (a re-fetch of the same release, a hand-staged replacement, the
-     * launch migration) makes a baked sidecar stale exactly like it invalidates the cache.
+     * The pipeline identity the app is running now, recorded into a baked `.mokuro` and compared
+     * before the reader trusts a sidecar (see [MokuroProvenance]). The three parts are exactly what
+     * [cacheVariant] keys with, so replacing the model files without changing the selection makes a
+     * sidecar stale just like it invalidates the cache.
      */
     fun currentProvenance(): MokuroProvenance = MokuroProvenance(
         cacheGeneration = ENGINE_CACHE_GENERATION,
@@ -394,14 +390,10 @@ class OcrManager(
     )
 
     /**
-     * The inline (download-time) OCR of one page: the cache entry when the page is already cached,
-     * the engine otherwise, persisted under [key] exactly like the queue run does — so the reader and
-     * the queue read the same results and a later queue run skips the page.
-     *
-     * Returns the page in `.mokuro` shape (pixel-space boxes against the decoded page size) for the
-     * caller to bake into the chapter, or null when nothing can be recognised right now: the feature
-     * is off, the source policy does not read results back, the engine cannot run, or the page could
-     * not be read. Null is never "this page has no text" — that case is an empty, but returned, page.
+     * The inline OCR of one page: the cache entry when present, the engine otherwise, persisted under
+     * [key] exactly like the queue run so both read the same results. Returns the page in `.mokuro`
+     * shape to bake, or null when nothing can be recognised now (off, policy does not persist, engine
+     * down, unreadable page) — never "no text", which is an empty but returned page.
      */
     suspend fun recognizeDownloadedPage(
         key: OcrCacheKey,
@@ -412,29 +404,23 @@ class OcrManager(
         source: ReaderOcrSource,
     ): MokuroPage? {
         if (ocrDisabled()) return null
-        // A policy that keeps no results (MOKURO-only) would have this page recognised, baked and
-        // then dropped on the floor: neither the reader nor the queue reads that key back. Refuse
-        // instead of spending the engine on output nothing consumes.
+        // A MOKURO-only policy keeps no results, so recognising and baking this page would be
+        // dropped on the floor; refuse instead of spending the engine on output nothing reads.
         if (!source.persistsOcrResults) return null
-        // Pinned before recognition, exactly like `runChapter`: the variant names the model bytes the
-        // engine holds, so reading it afterwards would file a page under an identity that a model
-        // download landing mid-inference just created.
+        // Pinned before recognition, like `runChapter`: the variant names the model bytes the engine
+        // holds, so reading it after would file the page under a just-created identity.
         val variant = cacheVariant(source)
 
         val pageBlocks = cacheManager.load(key, pageIndex, variant) ?: run {
-            // Nothing can be recognised while the engine cannot run, and `recognizePage` then answers
-            // an empty list — which must not be persisted as "this page has no text".
+            // A dead engine answers an empty list; return rather than persist it as "no text".
             if (!engine.isAvailable()) return null
             val recognized = retryWithBackoff(times = 2) { recognizePage(bytes, language) }
             // An opt-out after recognition must not persist a page for a feature that is now off.
             if (ocrDisabled()) return null
-            // An **empty** result is not cached, exactly like `recognizeAndCache`: it usually means a
-            // degraded engine (models/`.so` missing, a failed init), and caching it would hide a later
-            // successful run for good. It *is* a recognised page for the bake (see `InlineOcrSession`),
-            // written as `"blocks": []`: a genuinely silent page must still bake, or most chapters
-            // would never get a sidecar. If the empty page came from a degraded engine, the volume's
-            // provenance turns it stale on the next engine/model change, so the reader re-runs the
-            // engine instead of serving the empty page forever.
+            // An empty result is not cached, exactly like `recognizeAndCache`: it usually means a
+            // degraded engine, and caching it would hide a later successful run for good. It is still
+            // baked as `"blocks": []` so a genuinely silent page can bake; provenance turns a degraded
+            // one stale on the next engine/model change.
             if (recognized.isNotEmpty()) {
                 cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
             }

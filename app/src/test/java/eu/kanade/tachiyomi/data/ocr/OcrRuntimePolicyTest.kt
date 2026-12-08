@@ -142,13 +142,9 @@ class OcrRuntimePolicyTest {
 
     // KUN -->
     /**
-     * The inline (during-download) OCR gate. Each input is a way the bake could go wrong, so every
-     * one of them must close the gate on its own — a missing model release, for instance, would bake
-     * chapters with the previous release's detector, permanently.
-     *
-     * The two expensive inputs (the model manifest read and the native engine init) are suppliers:
-     * the gate must not even ask for them while a cheap input already says no, or a download that
-     * will not be OCR'd pays for engine initialisation on every chapter — the defect this pins.
+     * The inline gate: every input must close it on its own, and the two expensive ones (model
+     * manifest, native engine init) are suppliers the gate must not ask while a cheap input already
+     * says no — otherwise a download that will not be OCR'd pays for engine init on every chapter.
      */
     @Test
     fun `inline OCR needs the switch, the preference, the policy, the models and the engine`() {
@@ -189,8 +185,7 @@ class OcrRuntimePolicyTest {
         gate(autoOnDownload = false) shouldBe false
         // A MOKURO-only source policy means "read the sidecar, never run the engine".
         gate(persistsResults = false) shouldBe false
-        // PADDLE persists results but never reads a sidecar: baking for it would be wasted work on a
-        // file nothing opens (and would still drop the queue task).
+        // PADDLE persists results but never reads a sidecar: baking would be wasted (and still drop the task).
         gate(usesMokuro = false) shouldBe false
         modelsAsked shouldBe 0
         engineAsked shouldBe 0
@@ -218,8 +213,7 @@ class OcrRuntimePolicyTest {
 
     @Test
     fun `a complete inline run drops the queue task instead of queueing the chapter again`() {
-        // Every page was recognised during the download: queueing it would only re-read cache hits,
-        // and starting the worker would raise a notification for nothing.
+        // Every page was recognised: queueing would only re-read cache hits and raise a notification for nothing.
         OcrRuntimePolicy.downloadActions(
             enabled = true,
             promoted = true,

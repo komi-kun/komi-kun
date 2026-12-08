@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// Reads a chapter artifact's entries, so `.mokuro` discovery can look **inside** a downloaded CBZ
-// (the bake writes `<chapterDirName>.mokuro` into the archive) instead of only beside it.
-//
-// Kept behind an interface so `ReaderOcrBlockLoader` needs no `Context` and its discovery order is
-// testable without an archive: the real implementation is `ArchiveReader` — the libarchive-backed
-// reader the reader itself uses, which also handles the encrypted CBZs `CbzCrypto` produces.
+// Reads a chapter artifact's entries so `.mokuro` discovery can look inside a downloaded CBZ (the
+// bake writes `<chapterDirName>.mokuro` into it). An interface so `ReaderOcrBlockLoader` needs no
+// `Context` and discovery is testable; the real implementation is the libarchive reader the reader
+// uses, which also handles the encrypted CBZs `CbzCrypto` produces.
 // KUN <--
 package eu.kanade.tachiyomi.ui.reader.ocr.impl
 
@@ -34,8 +32,7 @@ class ArchiveChapterAccess(
             reader.useEntries { entries -> entries.filter { it.isFile }.map { it.name }.toList() }
         }
     }.getOrElse { e ->
-        // Logged rather than answered with empty: a chapter that cannot be opened must not look like
-        // "holds no `.mokuro`" with the cause invisible.
+        // Logged rather than answered empty, so an unopenable chapter does not look like "no `.mokuro`".
         logcat(LogPriority.WARN, e) { "ReaderOcr: cannot list the entries of ${chapterFile.name}" }
         emptyList()
     }

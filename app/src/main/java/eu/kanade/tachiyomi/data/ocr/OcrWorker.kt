@@ -184,7 +184,7 @@ class OcrChapterResolver(
     private val sourceManager: SourceManager,
     private val ocrManager: OcrManager,
     // KUN -->
-    /** The OCR language the reader and the inline run resolve too — one resolver, no drift. */
+    /** The OCR language the reader, queue and inline run share — one resolver, no drift. */
     private val languageResolver: OcrLanguageResolver,
     /** Opens a downloaded CBZ through the archive stack the reader uses (see [UniFileChapterImageProvider]). */
     private val context: Context,
@@ -228,7 +228,6 @@ class OcrChapterResolver(
     }
 
     // KUN -->
-    // One resolver for the reader, the queue and the inline run (see [OcrLanguageResolver]).
     private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage =
         languageResolver.resolve(mangaId = mangaId, sourceId = sourceId)
     // KUN <--

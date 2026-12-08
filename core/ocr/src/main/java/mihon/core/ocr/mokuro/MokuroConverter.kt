@@ -36,18 +36,15 @@ private fun toOcrTextBlock(block: MokuroBlock, imgWidth: Float, imgHeight: Float
     val xmax = (x2 / imgWidth).coerceIn(0f, 1f)
     val ymax = (y2 / imgHeight).coerceIn(0f, 1f)
 
-    // Text and geometry are filtered **together**, index by index: a real file can carry a blank
-    // line next to a degenerate quad, and filtering the two lists independently paired the surviving
-    // text with the wrong polygon whenever the counts happened to coincide. Same all-or-nothing rule
-    // the writer applies, so a converted block's `lines` and `lineGeometries` always agree.
+    // Text and geometry are filtered together, index by index: filtering them independently paired
+    // the wrong polygon with the surviving text when the counts coincided.
     val kept = block.lines.indices.filter { block.lines[it].isNotBlank() }
     if (kept.isEmpty()) return null
 
     val alignedGeometries = if (block.linesCoords.size == block.lines.size) {
         kept.mapNotNull { index -> toLineGeometry(block.linesCoords[index], imgWidth, imgHeight) }
     } else {
-        // No index alignment exists in the file itself; guessing which quad belongs to which line is
-        // exactly the drift this guards against, so the block keeps its box and text only.
+        // No index alignment exists in the file; the block keeps its box and text only.
         emptyList()
     }
 

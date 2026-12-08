@@ -26,10 +26,7 @@ data class DownloadOcrActions(
     /** Kick [OcrWorker] so a promoted/queued task drains. */
     val startWorker: Boolean,
     // KUN -->
-    /**
-     * Drop the chapter's queue task: the inline run already recognised every page, so the task
-     * would only re-read a chapter whose results (and baked `.mokuro`) are already there.
-     */
+    /** Drop the chapter's queue task: the inline run already recognised every page, so re-running it would only hit the cache. */
     val dropTask: Boolean = false,
     // KUN <--
 )
@@ -82,10 +79,9 @@ object OcrRuntimePolicy {
         // KUN <--
     ): DownloadOcrActions = when {
         // KUN -->
-        // `inlineBaked` is the inline run's outcome (`InlineOcrSession.bake`): every page of the
-        // chapter was already recognised during its download and baked into it, so nothing is left
-        // for the queue — the task the metadata just promoted is dropped instead of being run again,
-        // which would only spend the engine on cache hits.
+        // The inline run already recognised every page during the download, so nothing is left for
+        // the queue — drop the task the metadata just promoted instead of spending the engine on
+        // cache hits.
         inlineBaked -> DownloadOcrActions(queue = false, startWorker = false, dropTask = enabled)
         // KUN <--
         // Off: the metadata was already updated, but nothing may run.
@@ -98,31 +94,15 @@ object OcrRuntimePolicy {
 
     // KUN -->
     /**
-     * Whether a chapter's pages may be OCR'd **while they download** and baked into the chapter as a
-     * `.mokuro` (`InlineChapterOcr`).
+     * Whether a chapter's pages may be OCR'd while they download and baked into it as a `.mokuro`.
      *
-     * Every input is a hard requirement, and each one stands for a way the bake could go wrong:
-     *  * [enabled] — the combined dictionary/OCR opt-in. Off means no engine work at all, so a
-     *    download stays byte-for-byte what it was.
-     *  * [autoOnDownload] — the user's "OCR on download" preference. It is the only place the user
-     *    asks for a chapter to be recognised without opening it, and this is that recognition, one
-     *    step earlier; no new setting is introduced.
-     *  * [persistsResults] — the per-manga source policy. A `.mokuro`-only policy means "read the
-     *    sidecar, never run the engine", so baking engine output would contradict the user's choice
-     *    (and its pages could not be cached under the reader's variant either).
-     *  * [usesMokuro] — the same policy must also **read** a sidecar. `PADDLE` persists results but
-     *    never consults one (`ReaderOcrBlockLoader`: `if (source.usesMokuro)`), so baking for it
-     *    would spend a whole recognition pass on a file nothing opens — and still drop the queue task.
-     *  * [modelsReady] — `ModelDownloader.isPaddleDownloaded`: every release publishes identically
-     *    named files, so only the marker proves the *selected* detector/recogniser is installed. A
-     *    superseded install would bake chapters with the previous detector, permanently.
-     *  * [engineAvailable] — the engine can actually run (its `.so` and weights initialise). Without
-     *    it `recognizePage` answers an empty list, which must never be baked as "no text here".
-     *
-     * The last two are **suppliers**, not values, and they are asked only after every cheap input
-     * already holds: `isPaddleDownloaded` parses the cached model manifest and `isAvailable()`
-     * *initialises the native engine* (`System.loadLibrary` + `nativeInit`), so evaluating either one
-     * for a download that will not be OCR'd would make "off" cost engine work on every chapter.
+     * Every input is required: [enabled] (off means no engine work at all), [autoOnDownload] (the
+     * only place the user asks for unattended recognition, so no new setting), [persistsResults] and
+     * [usesMokuro] (a `.mokuro`-only policy never runs the engine; a `PADDLE` policy persists results
+     * but never reads a sidecar, so baking would be wasted and its queue task dropped), [modelsReady]
+     * (only the marker proves the selected release is installed), [engineAvailable] (a dead engine
+     * answers an empty list, never baked as "no text"). The last two are suppliers asked only after
+     * the cheap inputs hold, so a download that will not be OCR'd never pays for engine init.
      */
     fun shouldOcrInline(
         enabled: Boolean,

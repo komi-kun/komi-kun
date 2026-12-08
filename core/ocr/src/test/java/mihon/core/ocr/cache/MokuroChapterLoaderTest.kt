@@ -65,8 +65,7 @@ class MokuroChapterLoaderTest {
     // KUN -->
     @Test
     fun `resolves a downloaded chapter positionally only when the caller allows it`() {
-        // A downloaded chapter has no page URLs, so it passes an empty image list **and** the flag:
-        // the arm the resolver gained for exactly this case.
+        // A downloaded chapter passes an empty list **and** the flag — the resolver's arm for it.
         val blocks = MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 1, allowPositionalFallback = true)
 
         blocks.shouldNotBeNull()
@@ -77,8 +76,7 @@ class MokuroChapterLoaderTest {
     @Test
     fun `returns null when the page cannot be resolved`() {
         // KUN -->
-        // An empty image list **without** the flag maps nothing: it can also mean "the page list has
-        // not loaded", and mapping positionally there would overlay a foreign sidecar.
+        // Empty list without the flag maps nothing: it can also mean "not loaded", so positional mapping would overlay a foreign sidecar.
         MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 2).shouldBeNull()
         MokuroChapterLoader.blocksForPage(volumeJson, emptyList(), 0).shouldBeNull()
         // KUN <--
@@ -101,8 +99,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `a sidecar from an older engine generation is ignored`() {
-        // The boxes were produced by an engine generation the app no longer runs; serving them would
-        // keep the stale text forever, because nothing re-runs a sidecar.
+        // Produced by a generation the app no longer runs; serving it would keep stale text forever.
         MokuroChapterLoader.blocksForPage(
             content = provenanceJson(generation = "v9", signature = "sig-a"),
             imageFiles = images,
@@ -123,8 +120,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `a sidecar from replaced model files is ignored`() {
-        // The selection (and so the signature) did not change — only the weights on disk did. The
-        // internal cache key invalidates on the model identity, so the sidecar must be just as stale.
+        // Only the weights changed; the cache invalidates on the model identity, so the sidecar must be stale too.
         MokuroChapterLoader.blocksForPage(
             content = provenanceJson(generation = "v10", signature = "sig-a", identity = "id-b"),
             imageFiles = images,
@@ -146,8 +142,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `a sidecar that declares no provenance is accepted`() {
-        // Every foreign `.mokuro` (mokuro.moe, a hand-made sidecar) and our own files from before the
-        // keys existed declare nothing: refusing them would disable the feature for those sources.
+        // Foreign and pre-provenance files declare nothing: refusing them would disable the feature for those sources.
         val blocks = MokuroChapterLoader.blocksForPage(
             content = volumeJson,
             imageFiles = images,
@@ -176,9 +171,7 @@ class MokuroChapterLoaderTest {
     // KUN -->
     @Test
     fun `prefers the exact chapter sidecar name over the archive stem`() {
-        // `Chapter 1.cbz.mokuro` is the exact name of the artifact; `Chapter 1.mokuro` is only its
-        // stem. As a sibling, the exact name must win (the sidecar selector is the only one, so this
-        // is where the old `selectSidecar` cases live now).
+        // The exact artifact name wins over the stem; this replaces the old `selectSidecar` cases.
         val location = MokuroChapterLoader.selectSidecarLocation(
             chapterName = "Chapter 1.cbz",
             insideNames = emptyList(),
@@ -262,8 +255,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `a directory chapter finds the baked sidecar among its own files`() {
-        // Folder mode: the bake writes `<chapterDirName>.mokuro` inside the chapter directory, whose
-        // name carries no extension, so the exact-name arm matches it.
+        // Folder mode: the chapter directory has no extension, so the exact-name arm matches its sidecar.
         val location = MokuroChapterLoader.selectSidecarLocation(
             chapterName = "Chapter 1",
             insideNames = listOf("001.jpg", "002.jpg", "Chapter 1.mokuro"),
@@ -276,9 +268,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `a correctly named sibling outranks an unrelated mokuro inside the artifact`() {
-        // The order is exact name → archive stem → any `.mokuro`, each resolved inside first. Asking
-        // for "any `.mokuro` inside" before the exact/stem arms let a stray `foo.mokuro` inside the
-        // chapter beat the correctly named sibling beside it.
+        // Order is exact name → stem → any, each inside first; otherwise a stray `foo.mokuro` inside beats the named sibling.
         val location = MokuroChapterLoader.selectSidecarLocation(
             chapterName = "Chapter 1.cbz",
             insideNames = listOf("0001.jpg", "foo.mokuro"),
@@ -291,8 +281,7 @@ class MokuroChapterLoaderTest {
 
     @Test
     fun `an exact name inside still wins over a stem match beside it`() {
-        // A directory chapter (`Chapter 1`, no extension): the exact arm matches its own sidecar,
-        // while the sibling set only has a stem candidate.
+        // A directory chapter (no extension): the exact arm matches its own sidecar.
         val location = MokuroChapterLoader.selectSidecarLocation(
             chapterName = "Chapter 1",
             insideNames = listOf("001.jpg", "Chapter 1.mokuro"),

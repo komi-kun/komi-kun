@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
 // The device-only half of the inline-OCR bake: `InlineChapterOcr.bake` writes
-// `<chapterDirName>.mokuro` into the download's temp directory, and the chapter is then either
-// archived (`Downloader.archiveChapter` → `ZipWriter`, plain or AES-encrypted through `CbzCrypto`)
-// or renamed into place (`saveChaptersAsCBZ = false`). None of that can be a JVM unit test:
-// `ZipWriter`/`ArchiveReader` drive libarchive over a `ParcelFileDescriptor`, `CbzCrypto` wraps the
-// CBZ password with an AndroidKeyStore key, and `UniFile` goes through a `ContentResolver`.
+// `<chapterDirName>.mokuro` into the temp dir, and `Downloader` archives it (`ZipWriter`, plain or
+// AES via `CbzCrypto`) or renames the folder. None of that is JVM-testable (libarchive over a
+// `ParcelFileDescriptor`, the AndroidKeyStore-wrapped password, `UniFile`), so this reproduces it on
+// a device and reads the artifact back through the reader's own seams.
 //
-// This test therefore reproduces those exact steps on a device and reads the artifact back through
-// the seams the reader itself uses — `UniFile.archiveReader(context)` (the page loader) and
-// `ArchiveChapterAccess` (the `.mokuro` lookup) — so a bake whose sidecar never reaches the artifact,
-// or reaches it unreadable, fails here instead of on a user's chapter.
-//
-// Not covered here: the OCR engine, the bake's own decisions (page count, permit pool, provenance)
-// and the reader overlay UI; those are the JVM tests next to their classes.
+// Not covered here: the engine, the bake's own decisions and the overlay UI (their JVM tests).
 // KUN <--
 package eu.kanade.tachiyomi.ui.reader.ocr.impl
 
@@ -90,10 +83,7 @@ class OcrBakeArchiveTest {
         workDir.deleteRecursively()
     }
 
-    /**
-     * `Downloader.archiveChapter` with `encrypt = false`: every temp-directory file becomes an entry,
-     * the baked `.mokuro` included, and the reader reads it back byte for byte.
-     */
+    /** `Downloader.archiveChapter` with `encrypt = false`: the baked `.mokuro` becomes an entry, read back byte for byte. */
     @Test
     fun plainCbzRoundTripKeepsTheBakedMokuro() {
         val cbz = File(workDir, "$chapterName.cbz")
@@ -121,11 +111,7 @@ class OcrBakeArchiveTest {
         }
     }
 
-    /**
-     * The same with the CBZ password configured the way the Settings screen configures it
-     * (`SecurityPreferences.cbzPassword` ← `CbzCrypto.encryptCbz`), which is what
-     * `Downloader.archiveChapter` reads back for `ZipWriter(encrypt = true)`.
-     */
+    /** The same with the password configured as `SettingsSecurityScreen` does (`CbzCrypto.encryptCbz`), which `archiveChapter` reads for `ZipWriter(encrypt = true)`. */
     @Test
     fun encryptedCbzRoundTripKeepsTheBakedMokuro() {
         withCbzPassword(CORRECT_PASSWORD) {
@@ -148,11 +134,7 @@ class OcrBakeArchiveTest {
         }
     }
 
-    /**
-     * Without the passphrase the reader must **refuse** the archive: the page loader turns
-     * `wrongPassword` into an error, so a wrong password that looked like success would serve the
-     * decryption garbage of the sidecar as if it were JSON.
-     */
+    /** A wrong passphrase must be **refused**: the page loader turns `wrongPassword` into an error, so it must not serve decryption garbage as JSON. */
     @Test
     fun encryptedCbzReportsAWrongPassphrase() {
         withCbzPassword(CORRECT_PASSWORD) {
@@ -209,10 +191,7 @@ class OcrBakeArchiveTest {
         }
     }
 
-    /**
-     * `ArchivePageLoader` keeps an entry only when `ImageUtil.isImage(name) { … }` says so, so the
-     * baked volume must never become a page — neither by its extension nor by its content.
-     */
+    /** `ArchivePageLoader` keeps an entry only when `ImageUtil.isImage(...)` says so; the baked volume must never become a page. */
     @Test
     fun theBakedVolumeIsNotAPageEntry() {
         val cbz = File(workDir, "$chapterName.cbz")
@@ -233,10 +212,7 @@ class OcrBakeArchiveTest {
         }
     }
 
-    /**
-     * `saveChaptersAsCBZ = false`: `Downloader` renames the temp directory into place and the baked
-     * volume comes along; the reader then lists it as a file **inside** the chapter directory.
-     */
+    /** `saveChaptersAsCBZ = false`: `Downloader` renames the temp dir into place, the baked volume along with it. */
     @Test
     fun folderModeKeepsTheBakedMokuroAfterTheRename() {
         val tmpDir = File(workDir, chapterName + Downloader.TMP_DIR_SUFFIX).apply { mkdirs() }
@@ -278,10 +254,7 @@ class OcrBakeArchiveTest {
         }
     }
 
-    /**
-     * Runs [block] with [password] configured as the CBZ password, the way
-     * `SettingsSecurityScreen` stores it, and restores the previous value afterwards.
-     */
+    /** Runs [block] with [password] configured as the CBZ password, then restores the previous value. */
     private fun withCbzPassword(password: String, block: () -> Unit) {
         val securityPreferences = context.appGraph.securityPreferences
         val previous = securityPreferences.cbzPassword.get()

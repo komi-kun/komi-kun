@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// The download-time OCR run and its bake.
-//
-// What this pins, and why each arm exists:
-//  * a chapter whose **every** page was recognised gets a `<chapterDirName>.mokuro` that the reader's
-//    parser reads back, with the pages in chapter order (a volume built from the wrong order would
-//    put page 1's text on page 2);
-//  * a single failed page bakes **nothing** — the volume is mapped by position, so a missing page
-//    would shift every page after it;
-//  * a split page (more image files than source pages) bakes nothing, for the same reason;
-//  * a cancelled session writes nothing;
-//  * a stuck recognition cannot hold the download queue forever (`bake` is bounded);
-//  * while the feature is off the gate does not even *ask* whether the engine is up, because that
-//    initialises the native engine on every chapter download.
+// The download-time OCR run and its bake: a complete run bakes a parseable, page-ordered `.mokuro`;
+// a failed, split or cancelled page bakes nothing (position mapping would shift); a stuck
+// recognition is bounded; and the gate never initialises the engine while the feature is off.
 // KUN <--
 package eu.kanade.tachiyomi.data.ocr
 
@@ -62,13 +52,10 @@ class InlineChapterOcrTest {
         every { cacheKey(any(), any(), any()) } returns KEY
     }
 
-    // ------------------------------------------------------------------ the session
-
     /**
-     * The download's temp directory. [images] are the page files it lists; [seed] are files a previous
-     * attempt left behind (e.g. its `.mokuro`), which the bake may delete but never lists as a page.
-     * `createFile` records whatever the bake writes, so a test can assert both "was anything written"
-     * and its content.
+     * The temp directory. [images] are the page files it lists; [seed] are files a previous attempt
+     * left, which the bake may delete but never lists as a page. `createFile` records what the bake
+     * writes.
      */
     private class FakeDir(images: List<String>, seed: List<String> = emptyList()) {
         private val sinks = mutableMapOf<String, ByteArrayOutputStream>()
@@ -186,17 +173,14 @@ class InlineChapterOcrTest {
         fake.holds("Chapter 1.mokuro") shouldBe true
         val volume = parseMokuro(fake.textOf("Chapter 1.mokuro").shouldNotBeNull()).shouldNotBeNull()
         volume.pages shouldHaveSize 2
-        // `img_path` is the page's file inside the artifact, and the pages are in chapter order.
         volume.pages.map { it.imgPath } shouldBe listOf("0001.jpg", "0002.jpg")
-        // The blocks come back normalized, per page.
         convertMokuroBlocks(volume.pages[0]).single().lines shouldBe listOf("page-0")
         convertMokuroBlocks(volume.pages[1]).single().lines shouldBe listOf("page-1")
     }
 
     @Test
     fun `one unrecognised page bakes nothing`(): Unit = runBlocking {
-        // Page 1 could not be recognised (an unavailable engine, an unreadable file): a one-page
-        // volume would shift page 1's text onto page 2.
+        // A one-page volume would shift page 1's text onto page 2.
         recogniseWith(recognisable = setOf(0))
         val fake = FakeDir(listOf("0001.jpg", "0002.jpg"))
         val session = session()
@@ -211,8 +195,7 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a split page bakes nothing`(): Unit = runBlocking {
-        // Three image files for two source pages: the reader enumerates all three, so a two-page
-        // volume would map the third image onto the second source page.
+        // Three image files for two source pages: a two-page volume would map the third onto page 2.
         recogniseWith(recognisable = setOf(0, 1))
         val fake = FakeDir(listOf("0001.jpg", "0002__001.jpg", "0002__002.jpg"))
         val session = session()
@@ -226,9 +209,8 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a cancelled session writes nothing`(): Unit = runBlocking {
-        // The recognition is parked until the test releases it, so the session is cancelled **while a
-        // page is in flight** and the result arrives afterwards. Without the cancel the page would be
-        // stored and baked (see the complete-run test), so this discriminates.
+        // The recognition is parked so the session is cancelled while a page is in flight and its
+        // result arrives afterwards; without the cancel it would bake (see the complete-run test).
         val recognitionStarted = CompletableDeferred<Unit>()
         val pageResult = CompletableDeferred<MokuroPage?>()
         coEvery {
@@ -252,16 +234,8 @@ class InlineChapterOcrTest {
     }
 
     /**
-     * The budget bounds a page's **work**, not its queueing.
-     *
-     * The pool is app-wide: with `parallelOcrLimit` at its default of 1 and one chapter downloading
-     * per source, several chapters of one batch wait behind each other. A per-chapter wall clock sized
-     * for that contention expired on exactly those batches and silently disabled the bake, so the
-     * budget now starts when the page takes a permit: waiting is free, and only the recognition
-     * itself is bounded.
-     *
-     * Mutation check: charge the wait (move the timeout outside `withPermit`) and the second session
-     * fails; drop the budget entirely and the first, parked recognition succeeds instead of failing.
+     * The budget bounds a page's **work**, not its queueing: charging the wait (timeout outside
+     * `withPermit`) fails the waiting page; dropping the budget lets the parked one succeed.
      */
     @Test
     fun `the per-page budget charges the work, not the wait for a permit`(): Unit = runBlocking {
@@ -290,8 +264,7 @@ class InlineChapterOcrTest {
 
         parkedSession.submit(page(0), parkedDir.file("0001.jpg"))
         firstStarted.await()
-        // Queued behind the parked page for longer than the per-page budget: its *work* has not
-        // started yet, so nothing may be charged to it.
+        // Queued past the per-page budget without its work starting: nothing may be charged to it.
         waiting.submit(page(0), waitingDir.file("0001.jpg"))
         delay(budgetMs * 3)
 
@@ -311,12 +284,9 @@ class InlineChapterOcrTest {
     }
 
     /**
-     * The temp directory **is** reused between attempts (a retry skips the pages already on disk), so
-     * a sidecar a **previous** attempt wrote is still there when a retry runs. A retry that does not
-     * bake (a page failed, the gate closed, the engine unavailable) must not leave that stale volume
-     * for `archiveChapter` to package — the chapter would ship boxes from a run that no longer
-     * applies. (`Downloader` repeats the cleanup for the one case this method cannot see: a retry
-     * whose gate is closed never gets a session to call `bake` on.)
+     * The temp dir is reused, so a sidecar a previous attempt wrote is still there; a retry that does
+     * not bake must not leave it for `archiveChapter` to ship. (`Downloader` repeats this for the
+     * gate-closed retry that never gets a session.)
      */
     @Test
     fun `a run that does not bake removes the previous attempt's sidecar`(): Unit = runBlocking {
@@ -334,8 +304,7 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a bake that cannot write its file fails without throwing`(): Unit = runBlocking {
-        // A provider that refuses the new file (or throws while opening its stream) must not escape
-        // into `downloadChapter`: the download stays successful, it just has no baked sidecar.
+        // A provider refusing the file must not escape into `downloadChapter`: no bake, but no failure.
         recogniseWith(recognisable = setOf(0))
         val fake = FakeDir(listOf("0001.jpg"))
         every { fake.dir.createFile(any()) } returns null
@@ -348,8 +317,7 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a stuck recognition is bounded instead of stalling the download`(): Unit = runBlocking {
-        // The recognition never returns. `bake` runs inside `downloadChapter`, so without a bound the
-        // chapter would stay DOWNLOADING forever and the whole download queue would stall behind it.
+        // The recognition never returns; without a bound the chapter stays DOWNLOADING and the queue stalls.
         val neverRecognised = CompletableDeferred<MokuroPage?>()
         coEvery {
             ocrManager.recognizeDownloadedPage(any(), any(), any(), any(), any(), any())
@@ -364,8 +332,6 @@ class InlineChapterOcrTest {
         (System.currentTimeMillis() - started < 5_000) shouldBe true
         verify(exactly = 0) { fake.dir.createFile(any()) }
     }
-
-    // ------------------------------------------------------------------ the gate
 
     /** One `InlineChapterOcr` (the app-scoped singleton the downloader holds) plus its probes. */
     private class OpenGate(
@@ -416,8 +382,7 @@ class InlineChapterOcrTest {
 
     @Test
     fun `the gate never probes the engine or the models while the feature is off`() {
-        // The defect: `isAvailable()` initialises the native engine (System.loadLibrary + nativeInit),
-        // so probing it for a download that will not be OCR'd made "off" cost engine work per chapter.
+        // `isAvailable()` initialises the native engine, so probing it for a download not OCR'd made "off" cost engine work.
         val off = start(enabled = false)
         off.session().shouldBeNull()
         verify(exactly = 0) { off.models.isPaddleDownloaded }
@@ -449,20 +414,15 @@ class InlineChapterOcrTest {
         val probe = start(enabled = true)
 
         val session = probe.session().shouldNotBeNull()
-        // The cache key is built from (sourceId, mangaId, chapterId) in that order: a swap would
-        // file the chapter's pages under another manga's key, where the reader never looks.
+        // (sourceId, mangaId, chapterId) in that order: a swap files pages under another manga's key.
         verify { ocrManager.cacheKey(1L, 2L, 3L) }
         session.cancel()
     }
 
     /**
-     * A native call that never returns cannot be interrupted, so its permit is never released —
-     * `withTimeoutOrNull` cannot preempt non-suspending code and the `finally` that would release it
-     * never runs. `bake`'s safety net is the one place that can presume a permit lost, and retiring
-     * the pool is the only way the rest of the process keeps OCR-ing: with the default limit of one,
-     * every later chapter would wait on a semaphore that never frees.
-     *
-     * Mutation check: drop the `onPermitLost` call and the second session gets the same drained pool.
+     * A native call that never returns cannot be interrupted, so its permit is never released;
+     * retiring the pool is the only way the rest of the process keeps OCR-ing. Drop the `onPermitLost`
+     * call and the next session gets the drained pool.
      */
     @Test
     fun `a bake that times out retires the pool for the next session`(): Unit = runBlocking {
@@ -492,14 +452,9 @@ class InlineChapterOcrTest {
         next.cancel()
     }
 
-    // ------------------------------------------------------------------ the permit pool
-
     /**
-     * The defect this pins: the permit pool used to be created per session, and a session is one
-     * chapter — while `Downloader.launchSourceJob` runs one chapter per source concurrently. The
-     * number of decoded pages held and cache writes in flight was therefore
-     * `parallelOcrLimit × active sources`, although the preference reads as the global cap (native
-     * inference itself is capped separately, process-wide, by `PaddleOcrEngine.inferPermits`).
+     * The pool used to be per session, so the cap was `parallelOcrLimit × active sources` rather than
+     * the global cap the preference reads as (native inference is capped separately by `inferPermits`).
      */
     @Test
     fun `sessions of one app share one recognition permit pool`() {
@@ -521,8 +476,7 @@ class InlineChapterOcrTest {
 
     @Test
     fun `a changed parallel limit yields a pool of the new size`() {
-        // The preference can change between downloads; the pool is swapped (never leaked) so the next
-        // session is sized by the new value, while sessions already running finish on the old pool.
+        // A changed preference swaps in a new pool for the next session; running sessions finish on the old one.
         val gate = start(enabled = true)
         val before = gate.session(chapterId = 3L).shouldNotBeNull()
         before.permits.availablePermits shouldBe 2
@@ -545,11 +499,8 @@ class InlineChapterOcrTest {
         afterAgain.cancel()
     }
 
-    // ------------------------------------------------------------------ the baked volume
-
     /**
-     * `title_uuid` names the **manga** and `volume_uuid` the chapter. Both used to be chapter-scoped,
-     * so every chapter of one manga looked like a distinct title to a consumer grouping volumes.
+     * `title_uuid` names the manga and `volume_uuid` the chapter; both used to be chapter-scoped.
      */
     @Test
     fun `volumes of one manga share a title uuid and differ by volume uuid`(): Unit = runBlocking {

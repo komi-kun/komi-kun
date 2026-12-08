@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// Format conformance against what `mokuro` (kha-white/mokuro @ master, `_version.py` = 0.2.5) and
-// mokuro-reader actually write and read.
-//
-// The fixture is **hand-written here**, not vendored from upstream (that test data's licence is
-// unknown): six top-level keys, a per-page `version`, `img_path`/`img_width`/`img_height`/`blocks`,
-// and blocks carrying `box`/`vertical`/`font_size`/`lines`/`lines_coords` — plus the unknown keys a
-// real file also carries (`chars`, `spine_width`, and an **object**-valued `ocr_engine`, which is how
-// mokuro-reader reads it: `isPlainObject(obj.ocr_engine)`), which a lenient parser must ignore.
-//
-// One block writes its `box` and `font_size` as JSON **integers**, like the upstream sample
-// (`tests/data/expected_results/test0/vol1.mokuro`: `"box": [37, 0, 863, 235]`), so int-vs-float
-// loading is pinned here and not only in `MokuroTest`.
-//
-// `font_size` is the one that matters operationally: `mokuro`'s overlay pass seeds from the sidecar
-// and reads `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError` there.
+// Format conformance against what `mokuro` (kha-white/mokuro, `_version.py` = 0.2.5) and
+// mokuro-reader write and read: the fixture is hand-written here (upstream test data's licence is
+// unknown), and it keeps the extra keys real files carry (`chars`, `spine_width`, an object-valued
+// `ocr_engine`) plus integer `box`/`font_size`, which a lenient parser must ignore/load.
 // KUN <--
 package mihon.core.ocr.mokuro
 
@@ -105,8 +94,7 @@ class MokuroConformanceTest {
         block.linesCoords shouldHaveSize block.lines.size
         volume.pages[0].blocks[1].fontSize shouldBe 18.0f
 
-        // The sample file (`tests/data/expected_results/test0/vol1.mokuro`) writes boxes and
-        // `font_size` as **integers**: JSON int-vs-float must load into the same model.
+        // Upstream's sample writes boxes/font_size as integers: int vs float must load into the same model.
         val integerBlock = volume.pages[0].blocks[2]
         integerBlock.box shouldBe listOf(37f, 0f, 863f, 235f)
         integerBlock.fontSize shouldBe 24f
@@ -155,8 +143,7 @@ class MokuroConformanceTest {
 
     @Test
     fun `the silent page answers an empty block list, not null`() {
-        // The sidecar is authoritative for a page it holds: answering null made the reader re-run the
-        // engine for every silent page on every chapter open.
+        // The sidecar is authoritative for a page it holds: null made the reader re-run the engine for it.
         val blocks = MokuroChapterLoader.blocksForPage(
             content = realShapedJson,
             imageFiles = emptyList(),
@@ -169,8 +156,7 @@ class MokuroConformanceTest {
 
     @Test
     fun `a block without font_size still parses`() {
-        // Consumers tolerate the absence, and every file our own older builds wrote has none — but a
-        // file that omits it must not fail to load.
+        // Consumers tolerate its absence and older files have none, but omitting it must not fail to load.
         val withoutFontSize = realShapedJson.replace("\"font_size\": 30.5,", "")
 
         val block = parseMokuro(withoutFontSize).shouldNotBeNull().pages[0].blocks.first()

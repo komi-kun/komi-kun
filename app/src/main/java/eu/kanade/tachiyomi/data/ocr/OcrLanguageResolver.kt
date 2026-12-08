@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// The one place a chapter's OCR language is resolved.
-//
-// Three components used to carry their own verbatim copy of this (the download-time inline run, the
-// queue worker's chapter resolver and the reader's block loader). The OCR cache key does **not**
-// include the language, so a copy that drifted would file a page under a key another component reads
-// back in a different language — the overlay would then show the wrong language's text, or the
-// dictionary lookup would pick the wrong profile, with nothing to notice it.
+// The one place a chapter's OCR language is resolved. The OCR cache key does not include language,
+// so a component that drifted would read a page back in a different language with nothing to notice.
 // KUN <--
 package eu.kanade.tachiyomi.data.ocr
 
@@ -17,9 +12,8 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import mihon.core.ocr.OcrLanguage
 
 /**
- * Resolves the `OcrLanguage` a chapter must be recognised in: the manga's dictionary profile (which
- * falls back to the source's, then to the global one) mapped onto the engine's languages, defaulting
- * to [DEFAULT_LANGUAGE] when the profile names one the engine does not have.
+ * Resolves a chapter's `OcrLanguage` from its dictionary profile (manga → source → global), falling
+ * back to [DEFAULT_LANGUAGE] when the profile names a language the engine does not have.
  */
 @Inject
 @SingleIn(AppScope::class)

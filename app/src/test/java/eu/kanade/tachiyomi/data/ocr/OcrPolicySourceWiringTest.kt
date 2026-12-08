@@ -76,22 +76,12 @@ class OcrPolicySourceWiringTest {
 
     // KUN -->
     /**
-     * The inline OCR call sites. Behaviour is covered by `InlineChapterOcrTest` (the session/bake) and
-     * `OcrManagerDownloadedPageTest` (one page); this pins only that `downloadChapter` still **calls**
-     * them in the one safe order:
-     *
-     *  * a session is **opened** for the chapter before the pages are fanned out (a `null` here
-     *    silently disables the whole feature);
-     *  * each page is handed over after it was written, and from the page's own coroutine — whose
-     *    slot is released on completion, so the recognition never holds a download slot;
-     *  * the bake runs **after** the `isDownloadSuccessful` guard returned (a `.mokuro` counted as a
-     *    page would fail the download) and inside `runCatching` (OCR must never fail a download);
-     *  * the outcome reaches `OcrRuntimePolicy.downloadActions` and its `dropTask` branch clears the
-     *    queue entry the metadata just promoted;
-     *  * the session is cancelled on **every** exit, including a failed or cancelled download;
-     *  * a `.mokuro` is excluded from the page count.
-     *
-     * Not asserted: that these calls run (or the timeouts fire) at runtime — that needs a device.
+     * The inline OCR call sites; behaviour is in `InlineChapterOcrTest` and `OcrManagerDownloadedPageTest`.
+     * This pins only that `downloadChapter` calls them in the one safe order: a session opened before
+     * the page fan-out; each page submitted from its own coroutine (never holding a download slot); the
+     * bake after `isDownloadSuccessful` and inside `runCatching`; the outcome driving `dropTask`; the
+     * session cancelled on every exit; and `.mokuro` excluded from the page count. Runtime is untested
+     * (needs a device).
      */
     @Test
     fun `the download hook runs the inline OCR and bakes it after validation`() {
@@ -108,9 +98,7 @@ class OcrPolicySourceWiringTest {
             "the inline OCR session is not opened before the pages are fanned out"
         }
 
-        // Per page, after the image itself was written — and **inside the page's own coroutine**:
-        // moved after the fan-out (say, a second pass over the temp directory) it would no longer
-        // overlap the remaining downloads, and this guard is the only thing that says so.
+        // Per page, after the image was written, inside the page's own coroutine — else it stops overlapping downloads.
         val pageCoroutine = functionBody(chapterDownload, "launch(Dispatchers.IO) {")
         val pageBody = pageCoroutine.indexOf("getOrDownloadImage(").also {
             check(it >= 0) { "the page coroutine no longer downloads the page" }
@@ -146,13 +134,9 @@ class OcrPolicySourceWiringTest {
     }
 
     /**
-     * A retry whose OCR gate is closed never gets a session at all, so `InlineChapterOcr.bake` — which
-     * deletes a stale sidecar on its own declines — is never called. The temp directory **is**
-     * reused, so `Downloader` has to delete the previous attempt's `<chapterDirName>.mokuro` itself,
-     * and only when this run did not bake one.
-     *
-     * Same file, same caveat as the rest of this class: this pins the call sites, not their runtime
-     * effect (that needs a device).
+     * A retry whose gate is closed never gets a session, so `bake` never deletes its stale sidecar;
+     * `Downloader` must remove the previous attempt's `.mokuro` itself, only when this run did not
+     * bake one (calls only — runtime needs a device).
      */
     @Test
     fun `a run that does not bake removes a stale sidecar from the temp directory`() {
@@ -179,11 +163,8 @@ class OcrPolicySourceWiringTest {
     }
 
     /**
-     * A page's own bookkeeping is part of "this page worked": `page.uri` and the state writes must sit
-     * inside the page-level `try`. A provider whose `uri` accessor throws (some SAF/no-op
-     * implementations) then leaves **one page** in error, like a failed transfer — outside the guard
-     * the throw escapes the page coroutine, fails the enclosing `coroutineScope`, and the
-     * chapter-level `catch` marks the whole chapter `ERROR`.
+     * A page's `uri`/state writes must sit inside the page-level `try`: a throwing `uri` accessor then
+     * leaves **one page** in error, not the whole chapter.
      */
     @Test
     fun `a page's state writes are inside the page-level guard`() {

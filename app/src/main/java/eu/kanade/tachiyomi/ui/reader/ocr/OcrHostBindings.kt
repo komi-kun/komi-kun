@@ -43,8 +43,7 @@ object OcrHostBindings {
         dictionaryOcrPreferences: DictionaryOcrPreferences,
         // KUN <--
         // KUN -->
-        // Entry access so a `.mokuro` baked inside the chapter artifact is discovered, and the one
-        // OCR-language resolver every OCR component shares.
+        // Entry access for the baked `.mokuro`, plus the shared OCR-language resolver.
         archiveAccess: ChapterArchiveAccess,
         languageResolver: OcrLanguageResolver,
         // KUN <--
@@ -65,8 +64,8 @@ object OcrHostBindings {
 
     // KUN -->
     /**
-     * Reads `.mokuro` entries out of a downloaded chapter. `@Provides` rather than `@Inject` so the
-     * loader (and its tests) depend on the interface while the app gets the archive-backed reader.
+     * Reads `.mokuro` entries out of a downloaded chapter; `@Provides` so the loader depends on the
+     * interface while the app gets the archive-backed reader.
      */
     @Provides
     @SingleIn(AppScope::class)

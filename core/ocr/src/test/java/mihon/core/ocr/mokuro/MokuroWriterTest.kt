@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // KUN -->
-// The `.mokuro` writer must produce exactly what the parser/resolver/converter read back: pixel
-// boxes against the page size, `img_path` naming the archived page, deterministic ids, and a page
-// with no text that still keeps its position.
+// The `.mokuro` writer must produce what the parser/resolver/converter read back: pixel boxes against
+// the page size, `img_path` naming the archived page, deterministic ids, and empty pages kept in place.
 // KUN <--
 package mihon.core.ocr.mokuro
 
@@ -51,11 +50,7 @@ class MokuroWriterTest {
         pages = pages,
     )
 
-    /**
-     * The form the download bake writes: one page per chapter page, in page order. The pages carry
-     * **different** sizes on purpose — a writer that reused one page's dimensions for the whole
-     * volume would scale every box of the second page wrongly.
-     */
+    /** One page per chapter page, in order; different sizes so a reused dimension would mis-scale. */
     private fun encodedVolume() = MokuroWriter.encode(
         volume(
             listOf(
@@ -79,8 +74,7 @@ class MokuroWriterTest {
     fun `boxes are written in pixel space and convert back to the same normalized blocks`() {
         val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(block, horizontalBlock))
 
-        // Pixel space, against the page's own size — the unit `.mokuro` stores and the converter
-        // divides by. A writer that kept the normalized value would emit box [0.1, 0.2, 0.3, 0.4].
+        // Pixel space against the page size; a writer keeping normalized would emit box [0.1, 0.2, 0.3, 0.4].
         written.blocks[0].box shouldBe listOf(100f, 400f, 300f, 800f)
         written.blocks[0].vertical shouldBe true
         written.blocks[0].lines shouldBe listOf("あ", "い")
@@ -94,7 +88,6 @@ class MokuroWriterTest {
         written.blocks[1].box shouldBe listOf(500f, 1200f, 900f, 1400f)
         written.blocks[1].vertical shouldBe false
 
-        // ...and back: the normalized blocks the reader overlays are the ones the engine produced.
         val roundTripped = convertMokuroBlocks(parseMokuro(encodedVolume())!!.pages[0])
 
         roundTripped shouldHaveSize 2
@@ -118,8 +111,7 @@ class MokuroWriterTest {
         val written = MokuroWriter.page("0002.jpg", 1200, 1800, emptyList())
 
         written.blocks.shouldBeEmpty()
-        // The JSON the parser sees: `"blocks": []`, not an omitted key (which would not parse) and
-        // not a shorter `pages` array (which would shift every later page).
+        // `"blocks": []`, not an omitted key (unparseable) and not a shorter `pages` (which would shift later pages).
         val json = MokuroWriter.encode(
             volume(listOf(written, MokuroWriter.page("0003.jpg", 1200, 1800, emptyList()))),
         )
@@ -142,7 +134,6 @@ class MokuroWriterTest {
             1000,
             2000,
             listOf(
-                // The reader would drop these: a box with no area, and one with no non-blank line.
                 block.copy(xmax = 0.1f),
                 horizontalBlock.copy(lines = listOf(" ", "")),
                 block,
@@ -154,10 +145,8 @@ class MokuroWriterTest {
     }
 
     /**
-     * A blank line is dropped **with its polygon**, so the file's `lines` and `lines_coords` stay the
-     * same length — the reader's converter filters blank `lines` and maps `linesCoords`
-     * unconditionally, so a polygon without its text line made it read back more geometries than
-     * lines and its geometry-derived line order bailed out.
+     * A blank line is dropped with its polygon, so `lines` and `lines_coords` stay equal-length; the
+     * converter filters blank lines but maps coords unconditionally.
      */
     @Test
     fun `a blank line is dropped together with its polygon`() {
@@ -165,9 +154,7 @@ class MokuroWriterTest {
             lines = listOf("あ", "   ", "", "い"),
             lineGeometries = listOf(
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
-                // Blank text with a real box: dropped, and so is this polygon.
                 OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.3f, ymax = 0.3f),
-                // Neither: dropped.
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.1f, ymax = 0.2f),
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.31f, xmax = 0.3f, ymax = 0.4f),
             ),
@@ -176,7 +163,6 @@ class MokuroWriterTest {
         val written = MokuroWriter.page("0001.jpg", 1000, 2000, listOf(mixed)).blocks.single()
 
         written.lines shouldBe listOf("あ", "い")
-        // One polygon per kept line, in the same order.
         written.linesCoords shouldHaveSize written.lines.size
         written.linesCoords[0] shouldBe listOf(
             listOf(100f, 400f),
@@ -188,9 +174,8 @@ class MokuroWriterTest {
     }
 
     /**
-     * The assertion that would have caught the blank-line defect: the file must **round-trip** —
-     * `parseMokuro` then `convertMokuroBlocks` — with `lines` and the per-line geometry of the same
-     * length (or no geometry at all), never more polygons than lines.
+     * The blank-line regression: the file must round-trip with `lines` and the per-line geometry of
+     * the same length (or none), never more polygons than lines.
      */
     @Test
     fun `a mixed block round-trips through the parser with aligned lines and geometry`() {
@@ -211,17 +196,14 @@ class MokuroWriterTest {
 
         readBack.lines shouldBe listOf("あ", "い")
         val geometries = readBack.lineGeometries.orEmpty()
-        // Either no per-line geometry at all, or exactly one box per line — never more boxes than
-        // lines (which is what a kept-together blank line produced).
+        // Either no geometry, or exactly one box per line — never more (what a kept-together blank line produced).
         geometries shouldHaveSize readBack.lines.size
-        // ...and the geometry-derived reading order still works over it.
         readBack.orderedLineIndices() shouldBe listOf(0, 1)
     }
 
     /**
-     * The all-or-nothing half of the rule: one kept line without usable geometry drops
-     * `lines_coords` for the whole block (a shorter polygon array would misalign it), while the text
-     * of every line survives.
+     * The all-or-nothing half: one kept line without usable geometry drops `lines_coords` for the
+     * whole block (a shorter array misaligns), while every line's text survives.
      */
     @Test
     fun `a non-blank line without usable geometry keeps its text and drops the coords`() {
@@ -229,7 +211,6 @@ class MokuroWriterTest {
             lines = listOf("あ", "い"),
             lineGeometries = listOf(
                 OcrLineGeometry(xmin = 0.1f, ymin = 0.2f, xmax = 0.2f, ymax = 0.3f),
-                // Zero-width: unusable.
                 OcrLineGeometry(xmin = 0.21f, ymin = 0.2f, xmax = 0.21f, ymax = 0.3f),
             ),
         )
@@ -242,8 +223,7 @@ class MokuroWriterTest {
 
     @Test
     fun `a block whose lines and geometries disagree emits no per-line coords instead of misaligned ones`() {
-        // Two line texts but three geometries: no index alignment exists, so the block keeps its box
-        // and text and drops `lines_coords` rather than pairing line 2 with the wrong polygon.
+        // Two texts, three geometries: no alignment exists, so drop coords rather than pair line 2 with the wrong polygon.
         val unaligned = block.copy(
             lines = listOf("あ", "い"),
             lineGeometries = listOf(
@@ -260,10 +240,8 @@ class MokuroWriterTest {
     }
 
     /**
-     * `mokuro`'s overlay pass reads `result_blk["font_size"]` unconditionally, so every block we write
-     * must carry a number. Ours is the median line size in pixels (line height for horizontal text,
-     * line width for vertical text) and `-1` — upstream's own "unknown" default — when the block has
-     * no usable per-line geometry, because we do not invent quads to fill the gap.
+     * `mokuro` reads `font_size` unconditionally, so every block carries one: the median line size in
+     * pixels, or `-1` (upstream's "unknown") when there is no usable geometry.
      */
     @Test
     fun `every block carries a pixel font size, or the unknown sentinel`() {
@@ -271,9 +249,7 @@ class MokuroWriterTest {
 
         // `block` is vertical: its two line quads are ~100 px and ~90 px wide -> median ~100.
         written.blocks[0].fontSize!!.almost(100f)
-        // `horizontalBlock` carries no line geometry at all.
         written.blocks[1].fontSize shouldBe -1f
-        // Same block, text but no geometry.
         written.blocks[2].fontSize shouldBe -1f
         // A horizontal block's size is its line height: 0.1 of 2000 px.
         val horizontalWithGeometry = block.copy(
@@ -313,11 +289,7 @@ class MokuroWriterTest {
         first.length shouldBe 36
     }
 
-    /**
-     * The provenance keys are what lets the reader recognise a sidecar written by an engine/model it
-     * no longer runs (see `MokuroProvenance`), so the writer has to emit them — and only when it has
-     * them, or a provenance-less volume would look "current" forever.
-     */
+    /** The provenance keys let the reader reject a stale sidecar, so the writer emits them only when given. */
     @Test
     fun `the provenance is written when given and omitted when not`() {
         val withProvenance = MokuroWriter.encode(
@@ -337,8 +309,7 @@ class MokuroWriterTest {
 
         withProvenance shouldContain "\"komi_cache_generation\":\"v10\""
         withProvenance shouldContain "\"komi_cache_signature\":\"ocr-manga-v4t15\""
-        // Replacing the model files without changing the selection keeps the signature identical, so
-        // the model-byte identity is what makes such a volume stale.
+        // Replacing weights without changing the selection keeps the signature, so the identity is what makes it stale.
         withProvenance shouldContain "\"komi_model_identity\":\"ocr-manga-v4|det:100:200|rec:300:400\""
         val parsed = parseMokuro(withProvenance).shouldNotBeNull()
         parsed.komiCacheGeneration shouldBe "v10"
@@ -423,7 +394,6 @@ class MokuroWriterTest {
             "\"img_height\":1800",
             "\"lines_coords\":",
         ).forEach { json shouldContain it }
-        // The ids are the deterministic ones, not a random UUID per write.
         json shouldContain MokuroWriter.deterministicUuid("volume:s1/m2/c3")
     }
 }

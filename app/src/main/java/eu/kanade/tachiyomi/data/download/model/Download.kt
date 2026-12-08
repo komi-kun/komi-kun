@@ -34,12 +34,10 @@ data class Download(
 
     // KUN -->
     /**
-     * True while every page is on disk and only post-processing remains — `ComicInfo.xml`, the
-     * archive step and the inline OCR bake.
-     *
-     * The downloader sets it around the bake and clears it in a `finally`, so it is false on every
-     * exit. `DownloadLifecyclePolicy` reads it for the stop path (a post-processing chapter goes back
-     * to `QUEUE`, never `ERROR`) and the notifier for indeterminate progress.
+     * True while every page is on disk and only post-processing remains (ComicInfo, the archive step,
+     * the OCR bake). Set around the bake and cleared in a `finally`, so it is false on every exit; the
+     * stop path sends such a chapter back to `QUEUE` (never `ERROR`) and the notifier shows it as
+     * indeterminate.
      */
     @Transient
     @Volatile

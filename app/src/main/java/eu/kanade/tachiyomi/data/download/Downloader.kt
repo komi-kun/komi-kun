@@ -215,10 +215,8 @@ class Downloader(
         queueState.value
             .filter { it.status == Download.State.DOWNLOADING }
             // KUN -->
-            // A chapter whose pages are all on disk is only post-processing: it has not failed, and a
-            // stop (often the network watchdog, which has no idea what it interrupted) must not
-            // report a network problem for it. It goes back to the queue instead; the next start
-            // reuses its temp directory and skips the pages already downloaded.
+            // A stop (often the network watchdog) must not fail a chapter that only has to finish;
+            // back to `QUEUE`, so the next start reuses its temp dir and skips done pages.
             .forEach { it.status = DownloadLifecyclePolicy.statusWhenStopped(it.postProcessing) }
         // KUN <--
 
@@ -504,10 +502,8 @@ class Downloader(
         val tmpDir = mangaDir.createDirectory(chapterDirname + TMP_DIR_SUFFIX)!!
 
         // KUN -->
-        // Inline OCR (03 §4/§5.4): recognise each page as it lands, so the chapter is already OCR'd
-        // when it finishes downloading — no second pass over the archive. Null unless the feature is
-        // on, `autoOnDownload` is set and the selected models are installed and working; anything it
-        // throws is contained here, because OCR must never fail a download.
+        // Recognise each page as it lands; null unless the gate is open. Contained: OCR must never
+        // fail a download.
         val inlineOcr = runCatching {
             inlineChapterOcr.start(
                 mangaId = download.manga.id,
@@ -563,10 +559,8 @@ class Downloader(
                         }
 
                         // KUN -->
-                        // Hand the finished page to the inline OCR run. The recognition is launched
-                        // on the OCR session's own scope and permit, so it overlaps the remaining
-                        // downloads: the slot below is released as soon as the page is written, and
-                        // OCR never holds a download slot.
+                        // Recognise on the session's own scope/permit, so it overlaps the remaining
+                        // downloads and never holds a download slot.
                         val downloadedPage = getOrDownloadImage(page, download, tmpDir, dataSaver)
                         if (downloadedPage != null) inlineOcr?.submit(page, downloadedPage)
                         // KUN <--
@@ -587,17 +581,11 @@ class Downloader(
             }
 
             // KUN -->
-            // Bake the inline OCR results into the chapter (03 §4). Written *after*
-            // `isDownloadSuccessful`, so it can never be counted as a page, and into `tmpDir`, so the
-            // archive pass below packages it as an entry (or the folder rename keeps it) and the
-            // reader finds it inside the artifact. A run that did not recognise every page writes
-            // nothing: the queue still owns the chapter, exactly as before this feature.
-            //
-            // `postProcessing` marks the window in which every page is on disk and only this tail —
-            // the bake, then ComicInfo and the archive — remains: the notifier shows it as
-            // indeterminate instead of a frozen 100 %, and `stopLocked` sends such a chapter back to
-            // the queue rather than failing it with a network reason it does not have. Cleared in the
-            // `finally`, so no exit leaves it set.
+            // Bake into `tmpDir` after `isDownloadSuccessful`, so it is never counted as a page and
+            // the archive step packages it as an entry (the reader then finds it inside the
+            // artifact); a run that did not recognise every page writes nothing. `postProcessing`
+            // marks the tail so the notifier shows indeterminate progress and `stopLocked` queues,
+            // not errors, a chapter that only has to finish; cleared in the `finally`.
             download.postProcessing = true
             notifier.onProgressChange(download)
             val ocrBaked = try {
@@ -611,9 +599,8 @@ class Downloader(
                 download.postProcessing = false
             }
             if (!ocrBaked) {
-                // The temp directory is reused by a retry, and `bake` only sees the session it is
-                // given: when the gate is closed there is no session at all, so the cleanup has to
-                // happen here too or the previous attempt's `.mokuro` ships inside the artifact.
+                // A gate-closed retry gets no session, so `bake` cleans nothing: remove the previous
+                // attempt's `.mokuro` here or it ships inside the artifact.
                 removeStaleMokuro(tmpDir, chapterDirname)
             }
             // KUN <--
@@ -656,8 +643,7 @@ class Downloader(
             )
             when {
                 // KUN -->
-                // Every page was already recognised during the download: drop the task the metadata
-                // just promoted instead of re-running the engine over the same pages.
+                // Every page was already recognised: drop the promoted task instead of re-running.
                 ocrActions.dropTask -> {
                     logcat { "Downloader: inline OCR covered chapter=${download.chapter.id}; dropping its queue task" }
                     ocrManager.clearPendingChapters(listOf(download.chapter.id))
@@ -688,9 +674,7 @@ class Downloader(
             notifier.onError(error.message, download.chapter.name, download.manga.title, download.manga.id)
             // KUN -->
         } finally {
-            // A download that failed, was cancelled or never reached the bake leaves its inline OCR
-            // run behind: stop it, so no recognition outlives the download it belongs to. A no-op
-            // once the run is over.
+            // Stop the inline run so no recognition outlives its download; a no-op once it is over.
             inlineOcr?.cancel()
         }
         // KUN <--
@@ -704,13 +688,10 @@ class Downloader(
      * @param tmpDir the temporary directory of the download.
      */
     // KUN -->
-    // Returns the written page image (null when the page failed), so the inline OCR run can read the
-    // bytes it just wrote instead of re-opening the chapter.
-    //
-    // The page's own bookkeeping stays inside this `try`: a provider whose `uri` accessor throws (some
-    // SAF/no-op implementations) must leave **one page** in error, exactly like a failed transfer —
-    // outside the guard the throw escapes the page coroutine, fails the enclosing `coroutineScope`,
-    // and the chapter-level `catch` marks the whole chapter `ERROR`.
+    // Returns the written page image (null when the page failed) so the inline run reads the bytes it
+    // just wrote. The page's own bookkeeping stays inside this `try`: a throwing `uri` accessor must
+    // leave **one page** in error, not escape the page coroutine, fail the `coroutineScope` and mark
+    // the whole chapter `ERROR`.
     private suspend fun getOrDownloadImage(
         page: Page,
         download: Download,
@@ -870,8 +851,7 @@ class Downloader(
                 fileName in listOf(COMIC_INFO_FILE, NOMEDIA_FILE) -> false
                 fileName.endsWith(".tmp") -> false
                 // KUN -->
-                // A baked `.mokuro` is chapter metadata, never a page (it is written after this
-                // check anyway, and this keeps a retried download from counting one).
+                // A baked `.mokuro` is chapter metadata, never a page.
                 fileName.endsWith(MokuroChapterLoader.MOKURO_EXTENSION, ignoreCase = true) -> false
                 // KUN <--
                 // Only count the first split page and not the others
@@ -896,10 +876,8 @@ class Downloader(
 
     // KUN -->
     /**
-     * Deletes a `<chapterDirName>.mokuro` a previous attempt left in [tmpDir], for a run that did not
-     * bake one: `InlineChapterOcr.bake` does this for its own declines, but a run whose gate is
-     * closed never gets a session, and the temp directory is reused — so the stale volume would be
-     * packaged by `archiveChapter` (or kept by the folder rename).
+     * Deletes a stale `<chapterDirName>.mokuro` for a run that did not bake one: a gate-closed retry
+     * gets no session to clean it up, and the reused temp dir would otherwise ship it.
      */
     private fun removeStaleMokuro(tmpDir: UniFile, chapterDirname: String) {
         val name = "$chapterDirname${MokuroChapterLoader.MOKURO_EXTENSION}"

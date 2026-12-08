@@ -12,15 +12,11 @@ data class ImageFileInfo(
 )
 
 /**
- * Matches a chapter page to its `.mokuro` page: first by `img_path` suffix, then by basename, and
- * finally by position. Returns null when there is no chapter image at [pageIndex].
- *
- * [allowPositionalFallback] is what makes an **empty** [chapterImageFiles] mean "there is no name to
- * match with, because the chapter is a downloaded artifact whose pages come from its own archive
- * enumeration" — the only case where position is a sound mapping. It defaults to `false` on purpose:
- * an empty list can also mean "the page list has not loaded, or its URLs are blank", and mapping
- * positionally there would overlay a foreign or other-edition sidecar on every page. An index outside
- * the volume is null either way.
+ * Matches a chapter page to its `.mokuro` page: by `img_path` suffix, then basename, then position.
+ * [allowPositionalFallback] lets an **empty** [chapterImageFiles] mean "the pages have no names" (a
+ * downloaded artifact enumerated from its own archive); it defaults to `false` because an empty list
+ * can also mean the page list is not loaded, where a positional match would overlay a foreign
+ * sidecar. An index outside the volume is null either way.
  */
 fun resolveMokuroPage(
     mokuro: MokuroVolume,
@@ -32,9 +28,7 @@ fun resolveMokuroPage(
 ): MokuroPage? {
     // KUN -->
     // Only when the caller states the absence of names is intrinsic: a downloaded chapter has no page
-    // URLs (`ReaderPage` comes off the archive enumeration), so there is nothing to match by and the
-    // bake wrote the volume in that same order. Without this arm every downloaded chapter resolved
-    // nothing and fell back to the engine for every page.
+    // URLs, so nothing can be matched by name and the bake wrote the volume in that order.
     if (chapterImageFiles.isEmpty()) {
         return if (allowPositionalFallback) mokuro.pages.getOrNull(pageIndex) else null
     }

@@ -308,18 +308,13 @@ class ReaderOcrBlockLoaderTest {
     }
 
     // KUN -->
-    // ---------------------------------------------------------------- embedded `.mokuro`
-
-    /**
-     * The chapter artifact's size and modification time, answerable **per call** so a test can
-     * simulate the same chapter being re-downloaded (the reader's `.mokuro` memo is keyed on them).
-     */
+    /** The artifact's size and mtime, answerable per call to simulate a re-download (the memo keys on them). */
     private var chapterSize = 100L
     private var chapterModified = 1L
 
     /**
-     * A CBZ-shaped chapter (`Chapter 1.cbz`): not a directory, so a `.mokuro` is only reachable
-     * through the archive. [siblings] maps the names listed next to it to their text.
+     * A CBZ-shaped chapter (not a directory, so a `.mokuro` is only reachable through the archive);
+     * [siblings] maps the names listed beside it to their text.
      */
     private fun cbzChapter(name: String = "Chapter 1.cbz", siblings: Map<String, String> = emptyMap()): UniFile {
         val siblingFiles = siblings.map { (name, content) ->
@@ -362,11 +357,7 @@ class ReaderOcrBlockLoaderTest {
         """{"version":"0.2.0","title":"T","title_uuid":"t","volume":"1","volume_uuid":"v","pages":""" +
             """[{"version":"0.2.0","img_path":"0001.jpg","img_width":1000,"img_height":2000,"blocks":[]}]}"""
 
-    /**
-     * The pipeline the app is running, as the loader asks the manager for it. Every volume in these
-     * tests that declares nothing is accepted, so a plain (relaxed) answer would work — the explicit
-     * stub keeps the comparison meaningful.
-     */
+    /** The running pipeline, stubbed explicitly so a provenance comparison is meaningful. */
     private fun ocrManagerReadingMokuro(provenance: MokuroProvenance = RUNNING_PROVENANCE) = mockk<OcrManager>(relaxed = true) {
         every { queueState } returns MutableStateFlow(emptyList<OcrQueueItem>())
         every { sourceFor(any()) } returns ReaderOcrSource.AUTOMATIC
@@ -374,10 +365,7 @@ class ReaderOcrBlockLoaderTest {
         every { currentProvenance() } returns provenance
     }
 
-    /**
-     * A sidecar that declares the pipeline it was produced by (what `InlineOcrSession.bake` writes),
-     * so the reader can refuse a stale one.
-     */
+    /** A sidecar declaring its pipeline (what the bake writes), so the reader can refuse a stale one. */
     private fun provenancedVolume(
         pageCount: Int,
         generation: String,
@@ -400,9 +388,8 @@ class ReaderOcrBlockLoaderTest {
         }
 
     /**
-     * `SourceManager.get` is suspending, so it needs `coEvery`. The source's **id** is what
-     * `Source.isLocal()` reads, and a relaxed mock would answer `0` — the local source's id — so a
-     * remote source has to be stubbed explicitly.
+     * `get` is suspending (needs `coEvery`), and the source's id drives `isLocal()`: a relaxed mock
+     * answers `0` (the local id), so a remote source must be stubbed explicitly.
      */
     private fun sourceManagerReturning(sourceId: Long = REMOTE_SOURCE_ID): SourceManager {
         val manager = mockk<SourceManager>(relaxed = true)
@@ -410,10 +397,7 @@ class ReaderOcrBlockLoaderTest {
         return manager
     }
 
-    /**
-     * The sidecar a bake writes lives **inside** the chapter artifact, and no page of a downloaded
-     * chapter carries a URL to name a sibling file after — so the loader has to read the archive.
-     */
+    /** The baked sidecar is **inside** the artifact, and downloaded pages have no URL name — so read the archive. */
     @Test
     fun `an embedded mokuro is read out of the chapter archive`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
@@ -439,10 +423,7 @@ class ReaderOcrBlockLoaderTest {
         verify(exactly = 1) { archiveAccess.entryNames(chapter) }
     }
 
-    /**
-     * A chapter whose artifact holds no `.mokuro` still uses the sibling beside it: the discovery
-     * order is inside **then** out, not inside *instead of* out.
-     */
+    /** A chapter with no `.mokuro` inside still uses the sibling: discovery is inside **then** out. */
     @Test
     fun `a sibling mokuro is used when the artifact holds none`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
@@ -467,10 +448,7 @@ class ReaderOcrBlockLoaderTest {
         verify(exactly = 0) { archiveAccess.readEntryText(any(), any()) }
     }
 
-    /**
-     * An unrelated `.mokuro` inside the artifact must not outrank a correctly named sibling: the
-     * exact name and the archive stem are resolved across both sets before "any `.mokuro`" is.
-     */
+    /** An unrelated `.mokuro` inside must not outrank a correctly named sibling: name/stem resolve before "any". */
     @Test
     fun `a correctly named sibling beats an unrelated mokuro inside the artifact`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
@@ -497,12 +475,9 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * The archive is opened **once per chapter artifact**, not once per page — and `invalidate()`
-     * (the queue observer, a finished re-download) drops the memo so a newly baked `.mokuro` is read.
-     *
-     * The two pages are driven **sequentially**: the memo is a plain get→put, so two concurrent loads
-     * of one chapter may legally both miss it. What this pins is the steady state, which is what the
-     * per-frame reader drive produces.
+     * The archive is opened once per chapter artifact, not per page; `invalidate()` drops the memo
+     * so a newly baked `.mokuro` is read. Driven sequentially, because a plain get→put may legally
+     * miss under concurrency — this pins the steady state the per-frame reader drive produces.
      */
     @Test
     fun `the archive is consulted once per chapter and again after invalidate`(): Unit = runBlocking {
@@ -541,10 +516,8 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * Two pages of one chapter that are loaded **concurrently** must still open the archive once: the
-     * lookup is single-flight, so the second joins the first instead of repeating the (expensive)
-     * `entryNames`/`readEntryText` pair. Without it every first page of a chapter paid one archive
-     * open — which is the cost the memo exists to remove.
+     * Two pages loaded concurrently still open the archive once: the single-flight lookup makes the
+     * second join the first instead of repeating the expensive `entryNames`/`readEntryText` pair.
      */
     @Test
     fun `concurrent first pages of one chapter open the archive once`(): Unit = runBlocking {
@@ -586,10 +559,8 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * A **cancelled** lookup is not an answer. Swallowing the `CancellationException` and memoising
-     * `""` would record "this chapter has no `.mokuro`" for the rest of the session — the exact
-     * moment a sidecar is most likely to appear (mid re-download) — and no later page would open the
-     * archive again. The next page of the chapter must still consult it.
+     * A cancelled lookup is not "no `.mokuro`": memoising that would hide a sidecar that appears
+     * mid re-download for the rest of the session.
      */
     @Test
     fun `a cancelled lookup does not memoise a negative`(): Unit = runBlocking {
@@ -626,11 +597,9 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * A **local-source** chapter lives in a folder that normally holds a whole series of
-     * `Vol N.mokuro` files beside the archives. `DownloadProvider.findChapterDir` answers for that
-     * directory, so treating every answer as a downloaded artifact let the wildcard arm pick
-     * `Vol 1.mokuro` for `Vol 2.cbz` and map it **positionally** — the user saw another volume's
-     * text. Only a chapter saved by the downloader may fall back to position.
+     * A **local-source** chapter sits in a folder of `Vol N.mokuro` files, and `findChapterDir`
+     * answers for it too: the wildcard arm picked `Vol 1.mokuro` for `Vol 2.cbz` and mapped it
+     * positionally. Only a downloaded artifact may fall back to position.
      */
     @Test
     fun `a local chapter is not mapped onto an unrelated sidecar`(): Unit = runBlocking {
@@ -659,10 +628,7 @@ class ReaderOcrBlockLoaderTest {
         coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
     }
 
-    /**
-     * ...while the sidecar that **is** this chapter's — matched by name (`Vol 1.cbz` → `Vol 1.mokuro`)
-     * — is still used for a local chapter: the name proves the volume, so position is sound there.
-     */
+    /** ...while a sibling matched by name (`Vol 1.cbz` → `Vol 1.mokuro`) is still used for a local chapter. */
     @Test
     fun `a local chapter still uses the sidecar named after it`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = LocalSource.ID)
@@ -688,9 +654,8 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * The memo is keyed by the artifact's **size and modification time**, not just its uri: a
-     * re-download that bakes a `.mokuro` into the same path must be read again, without waiting for
-     * `invalidate()`. A uri-only key answers the stale (negative) result here.
+     * The memo is keyed by size + mtime, not just uri: a re-download that bakes a `.mokuro` into the
+     * same path is read again without `invalidate()` (a uri-only key answers the stale result).
      */
     @Test
     fun `a re-downloaded chapter is looked up again without invalidate`(): Unit = runBlocking {
@@ -1169,9 +1134,8 @@ class ReaderOcrBlockLoaderTest {
 
     // KUN -->
     /**
-     * A baked `.mokuro` is a **result** of the engine, but unlike the internal cache it survives an
-     * engine or model change. Without the provenance check the reader served the old boxes for good —
-     * `cachedBlocks` misses on the new variant, falls to the sidecar, and never re-runs the engine.
+     * A baked `.mokuro` survives an engine change; without the provenance check the reader served
+     * the old boxes for good (`cachedBlocks` misses the new variant, then falls to the sidecar).
      */
     @Test
     fun `a stale sidecar is ignored so the engine produces fresh blocks`(): Unit = runBlocking {
@@ -1210,10 +1174,8 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * The weights were replaced while the selection (and so the signature) stayed the same — a
-     * re-fetch of the same release, a hand-staged replacement, the launch migration. The internal
-     * cache invalidates on the model identity, so the sidecar has to be stale too, or the reader
-     * serves boxes from retired weights and never re-runs the engine.
+     * Weights replaced while the selection (so the signature) stayed the same: the cache invalidates
+     * on the model identity, so the sidecar must be stale too or the reader serves retired weights.
      */
     @Test
     fun `a sidecar from replaced model files is ignored so the engine re-runs`(): Unit = runBlocking {
@@ -1255,10 +1217,8 @@ class ReaderOcrBlockLoaderTest {
     }
 
     /**
-     * A page the sidecar **holds** with no text (`"blocks": []`, what the bake writes for a silent
-     * page) is a resolved page: the reader must not re-run the engine for it on every chapter open,
-     * which is exactly the cost the bake exists to remove. The internal cache path never persists an
-     * empty result, so the sidecar is the only place that answer can come from.
+     * A page the sidecar holds with `"blocks": []` is resolved: don't re-run the engine for it (the
+     * cache never persists an empty result, so the sidecar is the only source of this answer).
      */
     @Test
     fun `a silent page in the sidecar is honoured without running the engine`(): Unit = runBlocking {
@@ -1285,10 +1245,7 @@ class ReaderOcrBlockLoaderTest {
         coVerify(exactly = 0) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
     }
 
-    /**
-     * A page the sidecar does **not** hold is "no answer", not "no text": the engine still runs, so a
-     * sidecar that covers only part of a chapter cannot hide the rest of it.
-     */
+    /** A page the sidecar does not hold is "no answer", not "no text": the engine still runs. */
     @Test
     fun `a page missing from the sidecar falls through to the engine`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)
@@ -1317,10 +1274,7 @@ class ReaderOcrBlockLoaderTest {
         coVerify(exactly = 1) { ocrManager.recognizeAndCache(any(), any(), any(), any(), any()) }
     }
 
-    /**
-     * A sidecar from the **current** pipeline is used, and the engine is not consulted: that is what
-     * makes the provenance check a filter rather than a cost on every chapter.
-     */
+    /** A sidecar from the **current** pipeline is used without touching the engine. */
     @Test
     fun `a sidecar from the current pipeline is used without running the engine`(): Unit = runBlocking {
         coEvery { getManga.await(any()) } returns Manga.create().copy(id = 7L, source = 1L)

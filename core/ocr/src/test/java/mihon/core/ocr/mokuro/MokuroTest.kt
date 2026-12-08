@@ -123,8 +123,7 @@ class MokuroTest {
 
     @Test
     fun `a block whose lines and quads disagree keeps its text and drops the geometry`() {
-        // A malformed file (two lines, one quad): pairing the surviving text with an arbitrary quad is
-        // the drift the converter must not introduce, so no per-line geometry survives.
+        // Malformed (two lines, one quad): no per-line geometry survives rather than pairing arbitrarily.
         val page = MokuroPage(
             imgPath = "x.jpg",
             imgWidth = 1000,

@@ -18,13 +18,9 @@ data class MokuroVolume(
     val pages: List<MokuroPage>,
     // KUN -->
     /**
-     * The OCR pipeline that produced this file ([MokuroProvenance]): the engine cache generation, the
-     * model/threshold signature and the identity of the model bytes the engine held. `null` on a
-     * foreign `.mokuro` (mokuro.moe, a hand-made sidecar, a file our own older build wrote), which the
-     * reader therefore accepts.
-     *
-     * They are additive top-level keys, so every other `.mokuro` consumer keeps working and an old
-     * file still parses.
+     * The OCR pipeline that produced this file ([MokuroProvenance]); `null` on a foreign `.mokuro`
+     * (which the reader accepts). Additive top-level keys, so every other consumer keeps working and
+     * old files still parse.
      */
     @SerialName("komi_cache_generation") val komiCacheGeneration: String? = null,
     @SerialName("komi_cache_signature") val komiCacheSignature: String? = null,
@@ -34,21 +30,13 @@ data class MokuroVolume(
 
 // KUN -->
 /**
- * The pipeline identity a baked `.mokuro` records, and that the reader checks before using it.
+ * The pipeline identity a baked `.mokuro` records, checked before the reader trusts it.
  *
- * A sidecar is a *result* of the engine, but unlike the internal cache it survives an engine or
- * model change: without this, an upgrade that bumps the cache generation (or a swapped model) made
- * `cachedBlocks` miss and the reader fell through to the sidecar — serving the old boxes for good,
- * until a re-download or a forced redo. The reader therefore ignores a sidecar whose declared
- * provenance differs from the current one ([mihon.core.ocr.cache.MokuroChapterLoader.blocksForPage]),
- * so the page falls through to the engine and gets fresh results. The file itself is left alone: a
- * re-download replaces it.
- *
- * [modelIdentity] is `OcrEngine.modelBytesIdentity()`: replacing the model files **without** changing
- * the selection (a re-fetch of the same release, a hand-staged replacement, the launch migration)
- * leaves [cacheSignature] byte-identical, and the internal cache key only invalidates because of it —
- * so without it here the reader would keep serving boxes from retired weights. `null` means the
- * engine could not tell; a recorded identity is then never treated as stale.
+ * Unlike the internal cache, a sidecar survives an engine/model change: without this, an upgrade
+ * served the stale boxes for good. The reader ignores a sidecar whose declared provenance differs
+ * (the file is left alone; a re-download replaces it). [modelIdentity] covers replacing the model
+ * files without changing the selection, which leaves [cacheSignature] identical; `null` means the
+ * engine could not tell, and a recorded identity is then never treated as stale.
  */
 data class MokuroProvenance(
     val cacheGeneration: String,
@@ -57,13 +45,9 @@ data class MokuroProvenance(
 )
 
 /**
- * Whether this volume may be used under [expected] provenance.
- *
- * A volume that declares **no** provenance (every `.mokuro` not written by this app) is accepted: the
- * keys are ours, and refusing foreign files would disable the feature for the sources that ship
- * sidecars. A declared value that differs from the current one is stale, and the volume is refused —
- * except the model identity, which only counts when the engine can report one now (a null is
- * "unknown", not "different").
+ * Whether this volume may be used under [expected] provenance. A volume declaring none (every
+ * foreign `.mokuro`) is accepted; a differing value is stale, except model identity which only
+ * counts when the engine reports one now (`null` is "unknown", not "different").
  */
 fun MokuroVolume.matchesProvenance(expected: MokuroProvenance): Boolean {
     if (komiCacheGeneration != null && komiCacheGeneration != expected.cacheGeneration) return false
@@ -81,10 +65,7 @@ data class MokuroPage(
     @SerialName("img_height") val imgHeight: Int,
     val blocks: List<MokuroBlock>,
     // KUN -->
-    /**
-     * The producer version this page was written by (`manga_page_ocr.py` puts one on every page).
-     * Optional: consumers tolerate its absence, and every file our own older builds wrote has none.
-     */
+    /** The producer version, optional: consumers tolerate its absence and older files have none. */
     @SerialName("version") val version: String? = null,
     // KUN <--
 )
@@ -97,12 +78,9 @@ data class MokuroBlock(
     @SerialName("lines_coords") val linesCoords: List<List<List<Float>>> = emptyList(),
     // KUN -->
     /**
-     * Glyph size in pixels — **required by `mokuro` itself**: its overlay pass seeds from the sidecar
-     * and reads `result_blk["font_size"]` unconditionally, so a file without it raises `KeyError`
-     * there, and mokuro-reader silently loses per-line sizing.
-     *
-     * Nullable so a file that omits it still parses; the writer always emits it, using upstream's
-     * `-1` sentinel when the block carries no usable line geometry.
+     * Glyph size in pixels, required by `mokuro` itself (its overlay reads `font_size`
+     * unconditionally). Nullable so a file omitting it still parses; the writer always emits it,
+     * using `-1` when unknown.
      */
     @SerialName("font_size") val fontSize: Float? = null,
     // KUN <--
