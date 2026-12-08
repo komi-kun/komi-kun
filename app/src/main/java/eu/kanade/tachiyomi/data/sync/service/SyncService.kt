@@ -44,6 +44,11 @@ data class SyncResult(
     val failureStatus: Int? = null,
     /** True when retrying the same request cannot succeed (e.g. the forced payload exceeds a body limit). */
     val permanentFailure: Boolean = false,
+    /**
+     * The failure behind a null [backup], so the caller can tell a connectivity failure the next run
+     * may get past from one that will not (see [eu.kanade.tachiyomi.data.sync.SyncOutcome]).
+     */
+    val failure: Throwable? = null,
     // KUN <--
 )
 

@@ -111,13 +111,16 @@ class SyncManager(
      * versions live only in the upload until the server accepts it; an interrupted run resumes on a
      * later sync through [SyncPreferences.forcePushPending].
      * KUN <--
+     *
+     * Returns whether the run completed, may be repeated, or failed for good; `SyncDataJob` retries
+     * only a retryable automatic run.
      */
     suspend fun syncData(
         // KUN -->
         forceFull: Boolean = false,
         forcePush: Boolean = false,
         // KUN <--
-    ) {
+    ): SyncOutcome {
         // SY -->
         // Epoch seconds. Everything modified before this instant is in this upload; the next delta starts here.
         val syncStart = Clock.System.now().epochSeconds
@@ -211,9 +214,10 @@ class SyncManager(
             }
             service?.needsFullSync() ?: true
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e) { "Failed to probe sync server" }
             notifier.showSyncError(e.message)
-            return
+            return outcomeOf(e)
         }
         val full = forcePushV2 || shouldUploadFullLibrary(forceFull, serviceNeedsFull)
         // KUN <--
@@ -239,11 +243,11 @@ class SyncManager(
         // pending force push keeps its flag and uploads nothing.
         if (effectiveForcePush && !forcePushV2) {
             notifier.showSyncError(context.stringResource(KMR.strings.pref_sync_force_push_requires_v2))
-            return
+            return SyncOutcome.FAILED
         }
         if (forcePushV2 && !syncOptions.supportsForcePush) {
             notifier.showSyncError(context.stringResource(KMR.strings.pref_sync_force_push_requires_sections))
-            return
+            return SyncOutcome.FAILED
         }
 
         // Shared by the in-memory upload bump and the database bump that server acceptance triggers.
@@ -304,7 +308,7 @@ class SyncManager(
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Failed to fetch snapshot for force push" }
                 notifier.showSyncError(e.message)
-                return
+                return outcomeOf(e)
             }
         }
 
@@ -324,7 +328,7 @@ class SyncManager(
                 notifier.showSyncError(
                     context.stringResource(KMR.strings.pref_sync_force_push_snapshot_unavailable),
                 )
-                return
+                return SyncOutcome.FAILED
             }
         }
 
@@ -375,7 +379,7 @@ class SyncManager(
         // KUN <--
 
         // SY -->
-        val result: SyncResult = syncService?.doSync(syncData, full) ?: return
+        val result: SyncResult = syncService?.doSync(syncData, full) ?: return SyncOutcome.FAILED
         val remoteBackup = result.backup
         // SY <--
 
@@ -399,7 +403,9 @@ class SyncManager(
             }
             notifier.showSyncError("Sync failed to get remote data")
             // KUN <--
-            return
+            // A merge the server rejected (a status it answered with) is final; a request that never
+            // reached it is not, and the next run may get through.
+            return outcomeOfFailedSync(result.failure)
         }
 
         // KUN -->
@@ -480,7 +486,7 @@ class SyncManager(
             applySnapshotHistoryPrune(historyIdsToPrune)
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
 
         // KUN -->
@@ -673,7 +679,7 @@ class SyncManager(
             applySnapshotHistoryPrune(historyIdsToPrune)
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
         // SY <--
 
@@ -715,7 +721,7 @@ class SyncManager(
             applySnapshotHistoryPrune(historyIdsToPrune)
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
         // SY <--
 
@@ -771,12 +777,18 @@ class SyncManager(
                 logcat(LogPriority.ERROR) { "Sync restore failed; requesting full sync on next run" }
                 // SY <--
             }
+            // KUN -->
+            // The delta was applied, so the run completed; a failed restore is not a connectivity
+            // failure and repeating it would only fail again.
+            return SyncOutcome.COMPLETED
+            // KUN <--
         } else {
             // KUN -->
             syncPreferences.fullSyncRequested.set(true)
             notifier.showSyncError("Failed to write sync data to cache; will retry with a full sync")
             // KUN <--
             logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
+            return SyncOutcome.FAILED
         }
     }
 

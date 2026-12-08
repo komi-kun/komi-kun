@@ -420,6 +420,8 @@ class SyncYomiSyncService(
                 changed = false,
                 protocolV2 = v2,
                 failureStatus = (e as? SyncYomiException)?.statusCode,
+                // The cause travels so the worker can tell a connectivity failure from a final one.
+                failure = e,
             )
             // KUN <--
         } catch (e: OutOfMemoryError) {
@@ -428,7 +430,7 @@ class SyncYomiSyncService(
             reportSyncEvent(SyncEventStatus.SYNC_ERROR, "OutOfMemoryError")
             // KUN -->
             // A forced full upload that runs out of memory will do it again; a later delta may fit.
-            return SyncResult(null, changed = false, protocolV2 = v2, permanentFailure = true)
+            return SyncResult(null, changed = false, protocolV2 = v2, permanentFailure = true, failure = e)
             // KUN <--
         }
     }
