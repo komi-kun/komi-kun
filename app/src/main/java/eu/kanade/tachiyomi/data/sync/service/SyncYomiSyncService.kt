@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.sync.service
 import android.content.Context
 import android.os.Build
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
@@ -36,6 +37,59 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+
+// KUN -->
+/**
+ * A failed SyncYomi request or answer. [statusCode] is the HTTP status when the server answered one;
+ * `SyncManager` uses it to tell a permanent rejection (a force push that can never fit) from a
+ * transient failure. File-level so the request-header builder below can raise the same error.
+ */
+internal class SyncYomiException(message: String?, val statusCode: Int? = null) : Exception(message)
+
+/** The app name a sync request identifies itself with. */
+internal const val SYNC_APP_NAME = "Komikun"
+
+/** The version a sync request reports: the nightly's own version name already carries its build count. */
+internal fun syncAppVersion(versionName: String): String = versionName
+
+/**
+ * The headers every SyncYomi request carries: the device identity, the app's name and version, and
+ * the user's extra proxy headers while that switch is on.
+ */
+internal fun syncRequestHeaders(
+    apiKey: String,
+    deviceId: String,
+    deviceName: String,
+    appVersion: String,
+    extraHeadersEnabled: Boolean = false,
+    extraHeaders: String = "",
+): Headers.Builder {
+    val headers = try {
+        Headers.Builder()
+            .add("X-API-Token", apiKey)
+            .add("X-Device-ID", deviceId)
+            .add("X-Device-Name", deviceName)
+            .add("X-App-Name", SYNC_APP_NAME)
+            .add("X-App-Version", appVersion)
+    } catch (e: IllegalArgumentException) {
+        throw SyncYomiException(INVALID_SYNC_HEADER_MESSAGE)
+    }
+    if (!extraHeadersEnabled) return headers
+    val pairs = try {
+        extraHeaderPairs(extraHeaders)
+    } catch (e: IllegalArgumentException) {
+        throw SyncYomiException(e.message)
+    }
+    pairs.forEach { (name, value) ->
+        try {
+            headers.add(name, value)
+        } catch (e: IllegalArgumentException) {
+            throw SyncYomiException(INVALID_EXTRA_HEADER_MESSAGE)
+        }
+    }
+    return headers
+}
+// KUN <--
 
 class SyncYomiSyncService(
     context: Context,
@@ -75,15 +129,6 @@ class SyncYomiSyncService(
         // SY <--
     }
     // KMK <--
-
-    private class SyncYomiException(
-        message: String?,
-        // KUN -->
-        // The HTTP status of a failed request, when there was one. SyncManager uses it to tell a
-        // permanent rejection (a force push that can never fit) from a transient failure.
-        val statusCode: Int? = null,
-        // KUN <--
-    ) : Exception(message)
 
     @Serializable
     private data class SyncEvent(
@@ -319,35 +364,18 @@ class SyncYomiSyncService(
     }
     // KUN <--
 
-    private fun baseHeaders(apiKey: String): Headers.Builder {
-        val headers = try {
-            Headers.Builder()
-                .add("X-API-Token", apiKey)
-                .add("X-Device-ID", syncPreferences.uniqueDeviceID())
-                .add("X-Device-Name", Build.MODEL)
-        } catch (e: IllegalArgumentException) {
-            throw SyncYomiException(INVALID_SYNC_HEADER_MESSAGE)
-        }
+    private fun baseHeaders(apiKey: String): Headers.Builder = syncRequestHeaders(
+        apiKey = apiKey,
+        deviceId = syncPreferences.uniqueDeviceID(),
+        deviceName = Build.MODEL,
         // KUN -->
-        // User-defined proxy headers, sent only while the switch is on. A pair that cannot be sent,
-        // or one that names a header the client sets itself, fails the request instead of sending a
-        // duplicate or a mangled value.
-        if (!syncPreferences.clientExtraHeadersEnabled.get()) return headers
-        val pairs = try {
-            extraHeaderPairs(syncPreferences.clientExtraHeaders.get())
-        } catch (e: IllegalArgumentException) {
-            throw SyncYomiException(e.message)
-        }
-        pairs.forEach { (name, value) ->
-            try {
-                headers.add(name, value)
-            } catch (e: IllegalArgumentException) {
-                throw SyncYomiException(INVALID_EXTRA_HEADER_MESSAGE)
-            }
-        }
+        // The app names itself and its version on every request, so the server can tell which client
+        // sent it and which builds a problem was seen on.
+        appVersion = syncAppVersion(BuildConfig.VERSION_NAME),
+        extraHeadersEnabled = syncPreferences.clientExtraHeadersEnabled.get(),
+        extraHeaders = syncPreferences.clientExtraHeaders.get(),
         // KUN <--
-        return headers
-    }
+    )
     // SY <--
 
     // SY -->
@@ -703,7 +731,14 @@ internal fun clientHeaderMessage(name: String): String =
         "Remove it from the extra headers in the sync settings."
 
 /** Headers the client sets itself; an extra header with one of these names would be sent twice. */
-private val CLIENT_HEADER_NAMES = setOf("X-API-Token", "X-Device-ID", "X-Device-Name", "Content-Encoding")
+private val CLIENT_HEADER_NAMES = setOf(
+    "X-API-Token",
+    "X-Device-ID",
+    "X-Device-Name",
+    "X-App-Name",
+    "X-App-Version",
+    "Content-Encoding",
+)
 private const val CLIENT_HEADER_PREFIX = "X-Sync-"
 
 /**
