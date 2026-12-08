@@ -76,6 +76,8 @@ class SyncManager(
     // KUN -->
     /** Owns the queued tombstones as a whole; see [PendingTombstones]. */
     private val pendingTombstones: PendingTombstones,
+    /** Applies the download rules to the chapters a sync changed; see [SyncChapterActions]. */
+    private val chapterActions: SyncChapterActions,
     // KUN <--
     private var json: Json = Json {
         encodeDefaults = true
@@ -725,6 +727,12 @@ class SyncManager(
         }
         // SY <--
 
+        // KUN -->
+        // The restore overwrites the local chapter state, so remember it now to tell afterwards which
+        // chapters the sync read or added, and apply the download rules to those.
+        val chaptersBeforeRestore = chapterActions.snapshot(newSyncData.backupManga)
+        // KUN <--
+
         val backupUri = writeSyncDataToCache(context, newSyncData)
         logcat(LogPriority.DEBUG) { "Got Backup Uri: $backupUri" }
         if (backupUri != null) {
@@ -768,6 +776,16 @@ class SyncManager(
                 // failed restore drops the ids and the next full sync recomputes them.
                 applySnapshotMangaDeletions(mangaIdsToDelete)
                 applySnapshotHistoryPrune(historyIdsToPrune)
+                // The restore is applied, so the chapters it changed are known: delete and download
+                // what the user's rules say, as if the change had happened on this device. A failure
+                // here does not undo the sync.
+                try {
+                    chapterActions.apply(chaptersBeforeRestore)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to apply download rules after sync" }
+                }
                 // KUN <--
             } else {
                 // SY -->

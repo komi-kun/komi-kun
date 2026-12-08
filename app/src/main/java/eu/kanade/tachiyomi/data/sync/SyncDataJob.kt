@@ -91,6 +91,8 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
     @Inject private lateinit var savedSearchRepository: SavedSearchRepository
 
     @Inject private lateinit var pendingTombstones: PendingTombstones
+
+    @Inject private lateinit var chapterActions: SyncChapterActions
     // KUN <--
 
     @Inject private lateinit var backupCreatorFactory: BackupCreator.Factory
@@ -138,6 +140,7 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                 sourceManager = sourceManager,
                 savedSearchRepository = savedSearchRepository,
                 pendingTombstones = pendingTombstones,
+                chapterActions = chapterActions,
                 // KUN <--
                 backupCreatorFactory = backupCreatorFactory,
                 notifier = notifier,
