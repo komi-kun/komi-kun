@@ -201,20 +201,22 @@ class SyncYomiSyncService(
         // KUN -->
         // The merge lets the server's whole ten-minute budget run: any call where the server may
         // import or render the library gets this budget (merge, snapshot, deletions).
-        val response = syncClient.newCall(request).await()
+        //
+        // Sent once and never retried. The merge is the one request the server applies on receipt, and
+        // a merge it applied but did not answer cannot be told apart from one it never applied, so a
+        // replay would merge the same cursor a second time; the next run retries it instead.
+        val response = syncHttp.sendOnce(request)
         // KUN <--
 
         if (!response.isSuccessful) {
-            val responseBody = response.body.string()
-            logcat(LogPriority.ERROR) { "SyncError (${response.code}): $responseBody" }
+            logcat(LogPriority.ERROR) { "SyncError (${response.code}): ${response.text()}" }
             reportSyncEvent(SyncEventStatus.SYNC_FAILED, "Server answered ${response.code}")
             // KUN -->
-            throw SyncYomiException("Failed to sync: ${response.code} $responseBody", statusCode = response.code)
+            throw SyncYomiException("Failed to sync: ${response.code} ${response.text()}", statusCode = response.code)
             // KUN <--
         }
 
-        val bytes = response.body.bytes()
-        val remote = protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
+        val remote = protoBuf.decodeFromByteArray(Backup.serializer(), response.body)
         val cursor = response.headers["X-Sync-Cursor"]?.toLongOrNull()
             ?: throw SyncYomiException("Missing X-Sync-Cursor")
         val changed = response.headers["X-Sync-Changed"]?.toBoolean() ?: true
@@ -273,11 +275,10 @@ class SyncYomiSyncService(
             headers = baseHeaders(syncPreferences.clientAPIKey.get()).build(),
         )
         // KUN -->
-        // A probe is cheap; a short budget detects a hung server promptly instead of stalling the
-        // whole sync start-up for ten minutes.
-        val response = quickClient.newCall(request).await()
+        // A probe is cheap and idempotent, so it is retried; a short budget detects a hung server
+        // promptly instead of stalling the whole sync start-up for ten minutes.
+        val response = syncHttp.send(request, callTimeout = QUICK_TIMEOUT)
         // KUN <--
-        response.close()
         val supported = when (response.code) {
             HttpStatus.SC_OK -> true
             HttpStatus.SC_NOT_FOUND -> false
@@ -306,17 +307,15 @@ class SyncYomiSyncService(
             url = "$host/api/sync/v2/snapshot",
             headers = baseHeaders(syncPreferences.clientAPIKey.get()).build(),
         )
-        val response = syncClient.newCall(request).await()
-        response.use { resp ->
-            if (resp.code == HttpStatus.SC_NOT_FOUND) return null
-            if (!resp.isSuccessful) {
-                throw SyncYomiException("Failed to fetch sync snapshot: ${resp.code}")
-            }
-            val bytes = resp.body.bytes()
-            // 404 and an empty protobuf mean the same thing to the caller: no stored data.
-            if (bytes.isEmpty()) return null
-            return protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
+        // A read of the server's state changes nothing there, so it may be retried.
+        val response = syncHttp.send(request)
+        if (response.code == HttpStatus.SC_NOT_FOUND) return null
+        if (!response.isSuccessful) {
+            throw SyncYomiException("Failed to fetch sync snapshot: ${response.code}")
         }
+        // 404 and an empty protobuf mean the same thing to the caller: no stored data.
+        if (response.body.isEmpty()) return null
+        return protoBuf.decodeFromByteArray(Backup.serializer(), response.body)
     }
     // KUN <--
 
@@ -328,24 +327,11 @@ class SyncYomiSyncService(
 
     // SY -->
     // KUN -->
-    // Lazily initialised so the dispatcher and connection pool are shared by the requests of one
-    // sync run instead of a fresh client (and pool) being built per call. `SyncManager` builds a
-    // new service per run, so nothing is shared across runs.
-    private val syncClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT)
-            .readTimeout(SYNC_TIMEOUT)
-            .writeTimeout(SYNC_TIMEOUT)
-            .build()
-    }
-
-    private val quickClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT)
-            .readTimeout(QUICK_TIMEOUT)
-            .writeTimeout(QUICK_TIMEOUT)
-            .build()
-    }
+    // One client for the whole run, so the dispatcher and connection pool are shared by the requests
+    // of one sync run instead of a fresh client (and pool) being built per call. `SyncManager` builds
+    // a new service per run, so nothing is shared across runs. The retrying layer is in [SyncHttp];
+    // the merge is sent through `sendOnce`, every idempotent request through `send`.
+    private val syncHttp by lazy { RetryingHttp(buildSyncClient(CONNECT_TIMEOUT, SYNC_TIMEOUT)) }
     // KUN <--
     // SY <--
 
@@ -655,11 +641,13 @@ class SyncYomiSyncService(
                 .toRequestBody("application/json; charset=utf-8".toMediaType()),
         )
 
-        val response = try {
+        val answer = try {
             // Not a cheap call: the server applies these tombstones, runs any pending legacy import
             // and, if any of them applies, re-renders the whole library inside this request, so it
-            // shares the merge's ten-minute budget.
-            syncClient.newCall(request).await()
+            // shares the merge's ten-minute budget. It is safe to retry: every entry carries its own
+            // key, and the server dedupes a key it already tombstoned. The pending keys are cleared
+            // only on the confirmation below, so a lost answer costs nothing but a resend.
+            syncHttp.send(request)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -669,20 +657,11 @@ class SyncYomiSyncService(
         // The body is read, not just the status: a server that ignores `items` still answers 200.
         // An unreadable body is not a confirmation either, so a failure here keeps every key pending
         // for the next run instead of aborting the sync.
-        return response.use { resp ->
-            if (!resp.isSuccessful) {
-                logcat(LogPriority.WARN) { "SyncYomi v2 deletions not applied: ${resp.code}" }
-                return null
-            }
-            try {
-                resp.body.string()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.WARN) { "SyncYomi v2 deletions response unreadable: ${e.message}" }
-                null
-            }
+        if (!answer.isSuccessful) {
+            logcat(LogPriority.WARN) { "SyncYomi v2 deletions not applied: ${answer.code}" }
+            return null
         }
+        return answer.text()
     }
     // KUN <--
     // SY <--
