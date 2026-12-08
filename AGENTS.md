@@ -355,6 +355,7 @@ Gradle `-P` flags (`buildSrc/src/main/kotlin/mihon/buildlogic/BuildConfig.kt`):
 - **Framework:** JUnit (Jupiter) + Kotest assertions + MockK
 - **Locations:** `domain/src/test/`, `app/src/test/` (e.g. `app/src/test/java/mihon/core/migration/MigratorTest.kt`). No broad UI test suite — focus on domain and critical logic.
 - **Single class:** `./gradlew :domain:testDebugUnitTest --tests "*.ClassName"`
+- **Instrumented (device) test:** `app/src/androidTest/` holds exactly one — `OcrBakeArchiveTest`, the OCR bake's archive round trip (plain/encrypted CBZ through `ZipWriter`, read back through `archiveReader`/`ArchiveChapterAccess`, plus the folder-mode rename), which cannot run on the JVM because libarchive, the AndroidKeyStore-backed `CbzCrypto` password and `UniFile` need a device. It needs `androidx.test:runner`/`:core`/ext:junit (declared as `androidTestImplementation` in `app/build.gradle.kts`) and is run **locally only** — CI does not dispatch an emulator: boot a headless AVD (`emulator -avd <x86_64 AVD> -no-window -no-audio -gpu swiftshader_indirect`, wait for `sys.boot_completed`) and `./gradlew :app:connectedDebugAndroidTest`.
 
 ---
 
