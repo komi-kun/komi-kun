@@ -35,10 +35,10 @@ class SavedSearchRestorer(
                 if (existing != null) {
                     if (existing.query != query || existing.filtersJson != filtersJson) {
                         savedSearchRepository.update(
-                            existing.copy(
-                                query = query,
-                                filtersJson = filtersJson,
-                            ),
+                            id = existing.id,
+                            name = existing.name,
+                            query = query,
+                            filtersJson = filtersJson,
                         )
                     }
                 } else {
