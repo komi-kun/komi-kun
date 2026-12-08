@@ -24,6 +24,7 @@ import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactory
 import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import eu.kanade.core.preference.asState
 import eu.kanade.domain.manga.interactor.UpdateManga
+import eu.kanade.domain.source.SavedSearchFilters
 import eu.kanade.domain.source.interactor.GetExhSavedSearch
 import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.domain.source.interactor.ToggleIncognito
@@ -664,6 +665,7 @@ open class BrowseSourceViewModel(
     /** Save a search */
     fun saveSearch(
         name: String,
+        onToast: (StringResource) -> Unit,
     ) {
         viewModelScope.launchNonCancellable {
             val source = source ?: return@launchNonCancellable
@@ -671,13 +673,19 @@ open class BrowseSourceViewModel(
                 it.isBlank() || it == GetRemoteManga.QUERY_POPULAR || it == GetRemoteManga.QUERY_LATEST
             }?.trim()
             val filterList = state.value.filters.ifEmpty { source.getFilterList() }
+            val filtersJson = try {
+                SavedSearchFilters.serialize(filterList)
+            } catch (_: Exception) {
+                withUIContext {
+                    onToast(SYMR.strings.save_search_invalid)
+                }
+                return@launchNonCancellable
+            }
             insertSavedSearch.await(
                 source = source.id,
                 name = name.trim(),
                 query = query,
-                filtersJson = runCatching {
-                    filterSerializer.serialize(filterList).ifEmpty { null }?.let { Json.encodeToString(it) }
-                }.getOrNull(),
+                filtersJson = filtersJson,
             )
         }
     }
