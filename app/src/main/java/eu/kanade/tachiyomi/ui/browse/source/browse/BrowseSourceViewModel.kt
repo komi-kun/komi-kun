@@ -446,8 +446,10 @@ open class BrowseSourceViewModel(
                     updateMangaFromRemote(
                         source = source,
                         manga = manga,
-                        fetchDetails = fetchMetadataOnAdd,
-                        fetchChapters = fetchChaptersOnAdd,
+                        // KUN --> upstream 27cee4dfc3 renamed these flags
+                        updateDetails = fetchMetadataOnAdd,
+                        updateChapters = fetchChaptersOnAdd,
+                        // KUN <--
                     )
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e)

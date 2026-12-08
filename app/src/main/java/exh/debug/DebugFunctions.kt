@@ -99,7 +99,9 @@ object DebugFunctions {
                         else -> return@forEach
                     },
                     manga = manga,
-                    fetchDetails = true,
+                    // KUN --> upstream 27cee4dfc3 renamed the flag
+                    updateDetails = true,
+                    // KUN <--
                     // KMK -->
                     manualFetch = true,
                     // KMK <--

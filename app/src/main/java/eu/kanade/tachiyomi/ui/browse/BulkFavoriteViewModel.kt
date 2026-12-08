@@ -261,8 +261,10 @@ class BulkFavoriteViewModel(
                         updateMangaFromRemote(
                             source = source,
                             manga = manga,
-                            fetchDetails = fetchMetadataOnAdd,
-                            fetchChapters = fetchChaptersOnAdd,
+                            // KUN --> upstream 27cee4dfc3 renamed these flags
+                            updateDetails = fetchMetadataOnAdd,
+                            updateChapters = fetchChaptersOnAdd,
+                            // KUN <--
                             // FIXME (KMK): Should have throttle here
                         )
                     } catch (e: Exception) {
@@ -362,8 +364,10 @@ class BulkFavoriteViewModel(
                     updateMangaFromRemote(
                         source = source,
                         manga = manga,
-                        fetchDetails = fetchMetadataOnAdd,
-                        fetchChapters = fetchChaptersOnAdd,
+                        // KUN --> upstream 27cee4dfc3 renamed these flags
+                        updateDetails = fetchMetadataOnAdd,
+                        updateChapters = fetchChaptersOnAdd,
+                        // KUN <--
                         // FIXME (KMK): Should have throttle here
                     )
                 } catch (e: Exception) {

@@ -147,8 +147,10 @@ class GalleryAdder(
             manga = retry(retry) {
                 updateMangaFromRemote(
                     manga = manga,
-                    fetchDetails = true,
-                    fetchChapters = true,
+                    // KUN --> upstream 27cee4dfc3 renamed the flags
+                    updateDetails = true,
+                    updateChapters = true,
+                    // KUN <--
                     throttleFunc = throttleFunc,
                 ).getOrThrow().manga
             }

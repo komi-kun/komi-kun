@@ -84,8 +84,9 @@ class SyncChapterProgressWithTrack(
             // Update Tracker to localLastRead if needed
             if (lastRead > remoteTrack.lastChapterRead) {
                 // KUN -->
-                // Trackers apply changes such as the status to this track; some return a search result
-                val _ = tracker.update(updatedTrack)
+                // Trackers apply changes such as the status to this track; some return a search result.
+                // The result is dropped as a statement: `val _ =` needs `-XXLanguage:+UnnamedLocalVariables`.
+                tracker.update(updatedTrack)
                 // update Track in database
                 upsertTrack.await(updatedTrack.toDomainTrack(idRequired = false)!!)
                 // KUN <--
