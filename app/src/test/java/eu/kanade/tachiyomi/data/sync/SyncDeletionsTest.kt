@@ -131,7 +131,7 @@ class SyncDeletionsTest {
             ),
         )
 
-        plan.manga shouldBe listOf(1L to "/m", 3L to "/a|b")
+        plan.manga shouldBe listOf(MangaTombstone(1, "/m"), MangaTombstone(3, "/a|b"))
         plan.chapters shouldBe listOf(ChapterTombstone(sourceId = 1, mangaUrl = "/m", chapterUrl = "/m/ch1"))
         plan.history shouldBe listOf(
             HistoryDeletion(
@@ -203,16 +203,49 @@ class SyncDeletionsTest {
     fun `a manga tombstone deletes the row and its chapters and history with it`(): Unit = runBlocking {
         val fixture = Fixture()
         try {
+            // the row's `last_modified_at` is 10 (see insertManga), so a later removal outranks it
             fixture.insertManga(id = 7L, sourceId = 1L, url = "/m")
             fixture.insertChapter(mangaId = 7L, chapterId = 107L, url = "/m/ch1")
             fixture.insertHistory(mangaId = 7L, chapterId = 107L, historyId = 1007L)
 
-            fixture.apply(deletionPlan(listOf(item("manga", "1|/m")))) shouldBe emptySet()
+            fixture.apply(deletionPlan(listOf(item("manga", "1|/m", at = 20)))) shouldBe emptySet()
 
             fixture.mangaIds().shouldBeEmpty()
             // the foreign keys carry the children: no separate chapter or history call is needed
             fixture.chapterIds().shouldBeEmpty()
             fixture.historyIds().shouldBeEmpty()
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `a manga tombstone the local row is not older than keeps the row`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            // touched at 10: a removal stamped at the same second, or earlier, may predate the row
+            fixture.insertManga(id = 7L, sourceId = 1L, url = "/m")
+
+            fixture.apply(deletionPlan(listOf(item("manga", "1|/m", at = 10)))) shouldBe emptySet()
+            fixture.mangaIds() shouldBe listOf(7L)
+
+            fixture.apply(deletionPlan(listOf(item("manga", "1|/m", at = 9)))) shouldBe emptySet()
+            fixture.mangaIds() shouldBe listOf(7L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `a manga tombstone without a time cannot outrank a local row`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertManga(id = 7L, sourceId = 1L, url = "/m")
+
+            fixture.apply(deletionPlan(listOf(item("manga", "1|/m")))) shouldBe emptySet()
+
+            // nothing says when it was removed, so the row may have been re-added since: it stays
+            fixture.mangaIds() shouldBe listOf(7L)
         } finally {
             fixture.close()
         }
@@ -752,7 +785,7 @@ class SyncDeletionsTest {
         try {
             fixture.insertManga(id = 7L, sourceId = 1L, url = "/m")
 
-            fixture.apply(deletionPlan(listOf(item("manga", "1|/m")))) shouldBe emptySet()
+            fixture.apply(deletionPlan(listOf(item("manga", "1|/m", at = 20)))) shouldBe emptySet()
 
             // The hook is the only thing that can still reach the download directory (keyed by the
             // row's title and source) and the queued chapters, so it has to run before the row goes.

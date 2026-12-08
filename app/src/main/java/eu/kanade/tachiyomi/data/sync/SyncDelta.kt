@@ -58,6 +58,45 @@ internal fun mangaTombstoneKey(sourceId: Long, mangaUrl: String): String = "$sou
 
 // KUN -->
 /**
+ * A manga deletion queued for the next SyncYomi v2 request: the server key plus, when this device
+ * knows it, the time the row was last modified (Unix seconds). Ported from TachiyomiSY
+ * (jobobby04/TachiyomiSY#1716).
+ *
+ * The entry is encoded into the set this fork already used, whose entries were bare keys; an entry
+ * written by an older build therefore stays readable and is simply untimed. Nothing is re-derived
+ * from the row: a queue that lost its entries would let a peer keep a manga this device deleted.
+ */
+internal data class PendingMangaDeletion(
+    /** `<source id>|<manga url>`, the server's key. */
+    val key: String,
+    /** The row's own `lastModifiedAt`, or null when the device did not know it. */
+    val atSeconds: Long?,
+) {
+    fun encode(): String = atSeconds?.takeIf { it > 0 }?.let { "$PENDING_MANGA_TIME_PREFIX$it$MANGA_KEY_SEPARATOR$key" } ?: key
+}
+
+/** Marks the timed form; a bare key always starts with its source id, so the two cannot collide. */
+private const val PENDING_MANGA_TIME_PREFIX = '@'
+
+/**
+ * Reads one queued entry: the timed form this version writes, or the bare key an older build wrote.
+ * Null when the value is neither, which is the only case in which an entry is not sent.
+ */
+internal fun parsePendingMangaDeletion(encoded: String): PendingMangaDeletion? {
+    if (encoded.startsWith(PENDING_MANGA_TIME_PREFIX)) {
+        val separator = encoded.indexOf(MANGA_KEY_SEPARATOR)
+        if (separator <= 1 || separator == encoded.lastIndex) return null
+        val at = encoded.substring(1, separator).toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val key = encoded.substring(separator + 1)
+        if (mangaKeyOf(key) == null) return null
+        return PendingMangaDeletion(key, at)
+    }
+    return PendingMangaDeletion(encoded, null).takeIf { mangaKeyOf(encoded) != null }
+}
+// KUN <--
+
+// KUN -->
+/**
  * Chapters missing from a complete remote chapter list. A SyncYomi v2 response carries each
  * manga's complete (remaining) chapter list, so a local chapter absent from it was tombstoned on
  * the server by another device.

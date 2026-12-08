@@ -25,7 +25,10 @@ import tachiyomi.domain.sync.repository.SyncRepository
  */
 
 private const val LOG_TAG = "SyncDeletions"
-private const val MANGA_KEY_SEPARATOR = '|'
+// KUN -->
+// Shared with the key builders and the pending-manga-deletion codec in SyncDelta.kt.
+internal const val MANGA_KEY_SEPARATOR = '|'
+// KUN <--
 private const val SAVED_SEARCH_KEY_SEPARATOR = '|'
 private const val CHAPTER_KEY_SEPARATOR = '\u001f'
 private const val CATEGORY_UID_PREFIX = "uid:"
@@ -52,6 +55,19 @@ internal val unappliedTombstoneKinds = setOf(
     "source_pref",
     "ext_store",
     "extra",
+)
+
+/**
+ * A manga tombstone: the server's `<sourceId>|<mangaUrl>` key, read back into its parts, plus the
+ * action time in Unix seconds when the server sent one.
+ *
+ * A tombstone without a time cannot outrank a local row: the row may have been re-added after a
+ * removal that happened at an unknown moment, so it is only ever deleted when it is provably older.
+ */
+internal data class MangaTombstone(
+    val sourceId: Long,
+    val url: String,
+    val atSeconds: Long? = null,
 )
 
 /** A chapter or history tombstone: `<sourceId>|<mangaUrl>\u001f<chapterUrl>`. */
@@ -84,7 +100,7 @@ internal data class SavedSearchTombstone(
 
 /** The local deletions [deletionPlan] derived from a delta, one entry per row the server tombstoned. */
 internal class DeletionPlan(
-    val manga: List<Pair<Long, String>>,
+    val manga: List<MangaTombstone>,
     val chapters: List<ChapterTombstone>,
     val history: List<HistoryDeletion>,
     val categories: List<CategoryTombstone>,
@@ -136,7 +152,7 @@ internal fun savedSearchKeyOf(key: String): SavedSearchTombstone? {
  * [DeletionPlan.skippedKinds].
  */
 internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
-    val manga = mutableListOf<Pair<Long, String>>()
+    val manga = mutableListOf<MangaTombstone>()
     val chapters = mutableListOf<ChapterTombstone>()
     val history = mutableListOf<HistoryDeletion>()
     val categories = mutableListOf<CategoryTombstone>()
@@ -145,7 +161,11 @@ internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
 
     deletions.forEach { item ->
         when (item.kind) {
-            TOMBSTONE_MANGA -> mangaKeyOf(item.key)?.let { manga += it } ?: unreadableKey(item)
+            TOMBSTONE_MANGA ->
+                mangaKeyOf(item.key)
+                    ?.let { (sourceId, url) -> manga += MangaTombstone(sourceId, url, item.at.takeIf { at -> at > 0 }) }
+                    ?: unreadableKey(item)
+
             TOMBSTONE_CHAPTER -> chapterKeyOf(item.key)?.let { chapters += it } ?: unreadableKey(item)
             TOMBSTONE_HISTORY ->
                 chapterKeyOf(item.key)?.let { history += HistoryDeletion(it, item.at) } ?: unreadableKey(item)
@@ -163,6 +183,12 @@ internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
 
     return DeletionPlan(manga, chapters, history, categories, savedSearches, skipped)
 }
+
+/**
+ * Whether this row is at least as new as the action that would remove it. An action without a time
+ * cannot be compared, so it never outranks the row.
+ */
+private fun Long.isNotOlderThan(actionTimeSeconds: Long): Boolean = this >= actionTimeSeconds
 
 private fun unreadableKey(item: BackupDeletedItem) {
     logcat(LOG_TAG, LogPriority.WARN) { "Ignoring ${item.kind} tombstone with an unreadable key: ${item.key}" }
@@ -223,8 +249,18 @@ internal suspend fun applyDeletions(
     }
 
     if (librarySyncEnabled) {
-        plan.manga.forEach { (sourceId, mangaUrl) ->
-            val manga = localMangaByKey[sourceId to mangaUrl] ?: return@forEach
+        plan.manga.forEach { tombstone ->
+            val manga = localMangaByKey[tombstone.sourceId to tombstone.url] ?: return@forEach
+            // A tombstone without a time cannot be compared with the row, and a row modified at or
+            // after the removal is not the row the peer deleted: it was touched again here (re-added,
+            // edited) since. Both keep the row.
+            val at = tombstone.atSeconds ?: return@forEach
+            if (manga.lastModifiedAt.isNotOlderThan(at)) {
+                logcat(LOG_TAG, LogPriority.DEBUG) {
+                    "Keeping ${manga.url}: it is not older than the tombstone at $at"
+                }
+                return@forEach
+            }
             logcat(LOG_TAG, LogPriority.DEBUG) { "Deleting ${manga.url}: the delta tombstoned it" }
             deleteManga(manga)
         }

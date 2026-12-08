@@ -5,6 +5,7 @@ import android.os.Build
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.backup.models.Backup
+import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import eu.kanade.tachiyomi.data.sync.dropTombstonedHistory
@@ -603,10 +604,13 @@ class SyncYomiSyncService(
         // A device that does not sync a section does not manage the server's rows for it either, so
         // that section's tombstones stay pending instead of deleting what it never uploaded.
         val historiesEnabled = syncSettings.history
+        // Each carries the row's own modification time where this device knows it, so a peer can
+        // tell the removal from a copy it modified afterwards; one queued by an older build has no
+        // time and is sent as it is.
         val mangas = if (syncSettings.libraryEntries) {
-            syncPreferences.pendingDeletedMangaKeys.get()
+            syncPreferences.pendingMangaDeletions()
         } else {
-            emptySet()
+            emptyList()
         }
         // KUN <--
         val chapters = syncPreferences.pendingDeletedChapterKeys.get()
@@ -623,7 +627,7 @@ class SyncYomiSyncService(
                 emptyList()
             }
             val batchChapters = if (firstBatch) chapters else emptySet()
-            val batchMangas = if (firstBatch) mangas else emptySet()
+            val batchMangas = if (firstBatch) mangas else emptyList()
             if (historyRows.isEmpty() && batchChapters.isEmpty() && batchMangas.isEmpty()) return
 
             val tombstones = historyTombstones(historyRows)
@@ -636,7 +640,12 @@ class SyncYomiSyncService(
             // pending for the next run. A pre-#335 server answers 200 and ignores `items`, so the
             // kinds that have no legacy shape are only cleared when the response says it applied
             // them.
-            val acknowledged = acknowledgedDeletions(responseBody, batchChapters, batchMangas, historyKeys)
+            val acknowledged = acknowledgedDeletions(
+                responseBody,
+                batchChapters,
+                batchMangas.map { it.key },
+                historyKeys,
+            )
             syncPreferences.forgetDeletedChapters(acknowledged.chapters)
             if (acknowledged.mangas.isNotEmpty()) syncPreferences.forgetDeletedManga(acknowledged.mangas)
             if (batchMangas.isNotEmpty() && acknowledged.mangas.isEmpty()) {
@@ -684,7 +693,7 @@ class SyncYomiSyncService(
         host: String,
         apiKey: String,
         chapters: Collection<String>,
-        mangas: Collection<String>,
+        mangas: Collection<PendingMangaDeletion>,
         histories: List<HistoryTombstone>,
     ): String? {
         val request = POST(
@@ -851,12 +860,13 @@ internal data class DeletionRequest(
 // by a chapter too, and a manga tombstone takes them with it.
 internal fun deletionItems(
     chapters: Collection<String>,
-    mangas: Collection<String>,
+    mangas: Collection<PendingMangaDeletion>,
     histories: List<HistoryTombstone> = emptyList(),
 ): List<DeletionItem> =
     chapters.map { DeletionItem("chapter", it) } +
         histories.map { DeletionItem("history", it.key, at = it.removedAtSeconds) } +
-        mangas.map { DeletionItem("manga", it) }
+        // A queued deletion this device has no time for is sent without `at`, as before.
+        mangas.map { DeletionItem("manga", it.key, at = it.atSeconds) }
 
 /**
  * The body of a 2xx `POST /api/sync/v2/deletions`. It carries **counts, not keys**: `applied` counts

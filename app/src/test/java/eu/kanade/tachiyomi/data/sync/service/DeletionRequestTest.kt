@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.sync.service
 
+import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -27,7 +28,7 @@ class DeletionRequestTest {
                 DeletionItem("chapter", "c1"),
                 DeletionItem("manga", "1|/m"),
             ),
-            deletionItems(chapters = listOf("c1"), mangas = listOf("1|/m")),
+            deletionItems(chapters = listOf("c1"), mangas = listOf(PendingMangaDeletion("1|/m", null))),
         )
     }
 
@@ -35,7 +36,9 @@ class DeletionRequestTest {
     fun `the deletions body is the canonical items JSON`() {
         val body = json.encodeToString(
             DeletionRequest.serializer(),
-            DeletionRequest(deletionItems(chapters = listOf("c1"), mangas = listOf("1|/m"))),
+            DeletionRequest(
+                deletionItems(chapters = listOf("c1"), mangas = listOf(PendingMangaDeletion("1|/m", null))),
+            ),
         )
 
         assertEquals(
@@ -49,7 +52,9 @@ class DeletionRequestTest {
     fun `manga-only deletions carry just the manga items`() {
         val body = json.encodeToString(
             DeletionRequest.serializer(),
-            DeletionRequest(deletionItems(chapters = emptyList(), mangas = listOf("7|/m"))),
+            DeletionRequest(
+                deletionItems(chapters = emptyList(), mangas = listOf(PendingMangaDeletion("7|/m", null))),
+            ),
         )
 
         assertEquals("""{"items":[{"kind":"manga","key":"7|/m"}],"deletedChapters":[]}""", body)
@@ -63,7 +68,10 @@ class DeletionRequestTest {
         val body = json.encodeToString(
             DeletionRequest.serializer(),
             DeletionRequest(
-                items = deletionItems(chapters = listOf("c1", "c2"), mangas = listOf("1|/m")),
+                items = deletionItems(
+                    chapters = listOf("c1", "c2"),
+                    mangas = listOf(PendingMangaDeletion("1|/m", null)),
+                ),
                 deletedChapters = listOf("c1", "c2"),
             ),
         )
@@ -92,7 +100,7 @@ class DeletionRequestTest {
             DeletionRequest(
                 items = deletionItems(
                     chapters = listOf(chapterKey),
-                    mangas = listOf("1|/m"),
+                    mangas = listOf(PendingMangaDeletion("1|/m", null)),
                     histories = listOf(HistoryTombstone(historyKey, removedAtSeconds = 1_700_000_000L)),
                 ),
                 deletedChapters = listOf(chapterKey),
@@ -256,7 +264,7 @@ class DeletionRequestTest {
             DeletionRequest(
                 items = deletionItems(
                     chapters = listOf("c1"),
-                    mangas = listOf("1|/m"),
+                    mangas = listOf(PendingMangaDeletion("1|/m", null)),
                     histories = listOf(HistoryTombstone(historyKey, removedAtSeconds = 1_700_000_000L)),
                 ),
                 deletedChapters = listOf("c1"),
@@ -274,9 +282,30 @@ class DeletionRequestTest {
                 """"deletedChapters":[]}""",
             json.encodeToString(
                 DeletionRequest.serializer(),
-                DeletionRequest(deletionItems(chapters = listOf("c1"), mangas = listOf("1|/m"))),
+                DeletionRequest(
+                    deletionItems(chapters = listOf("c1"), mangas = listOf(PendingMangaDeletion("1|/m", null))),
+                ),
             ),
         )
+    }
+
+    @Test
+    fun `a manga deletion with a recorded time sends it`() {
+        // catches a manga tombstone that arrives as "no time", which a peer cannot compare with its row
+        val body = json.encodeToString(
+            DeletionRequest.serializer(),
+            DeletionRequest(
+                items = deletionItems(
+                    chapters = emptyList(),
+                    mangas = listOf(PendingMangaDeletion("1|/m", 1_700_000_000L)),
+                ),
+            ),
+        )
+
+        val item = Json.parseToJsonElement(body).jsonObject.getValue("items").jsonArray.single().jsonObject
+        assertEquals("manga", item.getValue("kind").jsonPrimitive.content)
+        assertEquals("1|/m", item.getValue("key").jsonPrimitive.content)
+        assertEquals(1_700_000_000L, item.getValue("at").jsonPrimitive.long)
     }
 
     @Test

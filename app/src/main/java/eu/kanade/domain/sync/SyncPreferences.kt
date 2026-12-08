@@ -4,7 +4,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
+import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SyncManager
+import eu.kanade.tachiyomi.data.sync.parsePendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -68,7 +70,12 @@ class SyncPreferences(
         Preference.appStateKey("sync_pending_deleted_chapter_keys"),
         emptySet(),
     )
-    /** Manga keys a local hard delete removed, kept until the server acknowledges the tombstone. */
+    /**
+     * Manga keys a local hard delete removed, kept until the server acknowledges the tombstone.
+     *
+     * Each entry is a [PendingMangaDeletion] encoding, not a bare key: an entry queued by an older
+     * build is still a bare key and still decodes (untimed), so upgrading loses no queued deletion.
+     */
     val pendingDeletedMangaKeys = preferenceStore.getStringSet(
         Preference.appStateKey("sync_pending_deleted_manga_keys"),
         emptySet(),
@@ -247,28 +254,40 @@ class SyncPreferences(
     }
 
     // KUN -->
+    /** The queued manga deletions, decoded; an entry that cannot be read is left out and re-sent never. */
+    internal fun pendingMangaDeletions(): List<PendingMangaDeletion> =
+        pendingDeletedMangaKeys.get().mapNotNull(::parsePendingMangaDeletion)
+
     /**
-     * Remembers a locally hard-deleted manga so the next SyncYomi v2 request can tombstone it.
+     * Remembers locally hard-deleted manga so the next SyncYomi v2 request can tombstone them.
+     *
+     * [PendingMangaDeletion.atSeconds] travels with the key so a peer can tell a tombstone from a
+     * row it touched again afterwards (see `applyDeletions`); a deletion this device has no time
+     * for is still queued, untimed, since dropping it would let the peer keep the manga.
      *
      * A device with library sync disabled does not manage the server's library rows, so it must not
      * record manga tombstones either; they would delete rows it never uploaded.
      */
-    fun rememberDeletedManga(keys: Collection<String>) {
-        if (keys.isEmpty() || !isSyncYomiV2() || !getSyncSettings().libraryEntries) return
+    internal fun rememberDeletedManga(deletions: Collection<PendingMangaDeletion>) {
+        if (deletions.isEmpty() || !isSyncYomiV2() || !getSyncSettings().libraryEntries) return
+        val rememberedKeys = deletions.mapTo(mutableSetOf()) { it.key }
         synchronized(tombstoneLock) {
-            pendingDeletedMangaKeys.set(pendingDeletedMangaKeys.get() + keys)
+            // A key deleted twice keeps one entry, the newest time this device knows.
+            val kept = pendingMangaDeletions().filterNot { it.key in rememberedKeys }
+            pendingDeletedMangaKeys.set((kept + deletions).mapTo(mutableSetOf()) { it.encode() })
         }
     }
 
     /**
      * Forgets the manga tombstones the server acknowledged, leaving any key recorded since the
-     * request was built pending.
+     * request was built pending. Values that cannot be decoded are kept as they are rather than
+     * thrown away with the acknowledged ones.
      */
     fun forgetDeletedManga(keys: Collection<String>) {
         synchronized(tombstoneLock) {
             val pending = pendingDeletedMangaKeys.get()
-            val remaining = pending - keys.toSet()
-            if (remaining.size != pending.size) pendingDeletedMangaKeys.set(remaining)
+            val remaining = pending.filterNot { parsePendingMangaDeletion(it)?.key in keys }
+            if (remaining.size != pending.size) pendingDeletedMangaKeys.set(remaining.toSet())
         }
     }
     // KUN <--
