@@ -306,28 +306,50 @@ OCRed-away parts (ignore Lens-only cases).
 
 ---
 
-## 4. `.mokuro` — parsing, resolution, rendering, discovery, download
+## 4. `.mokuro` — parsing, writing, resolution, rendering, discovery, download
 
-- **Parse:** `parseMokuro` (`MokuroParser.kt:10-14`) with lenient JSON; models
-  `MokuroVolume/MokuroPage/MokuroBlock` (`MokuroModels.kt:6-30`). Copy as-is.
-- **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:9-35`) matches by
-  `img_path` suffix, then basename, then positional fallback.
-- **Convert to IR:** `convertMokuroBlocks` → `OcrTextBlock` normalized
-  (`MokuroConverter.kt:3-45`, polygon bbox at `:47-73`). Copy.
-- **Discovery** (adapt, de-hack): Chimahon's reader looks inside the chapter folder, for a sibling
-  `{base}.mokuro`, and inside the archive, stripping a `_[A-Za-z0-9]{6}$` hash
-  (`ReaderViewModel.kt:2217` read, `:2275` base names, `:2280` exists-check). Keep the generic
-  discovery; **extract the hash/`mokuro.moe` specifics into the extension**, not core (today it is a
-  hardcoded `source.name == "Mokuro"` check at `MokuroSidecarCopier.kt:69` and
-  `ReaderViewModel.kt:2070`, and a `mokuro.moe` URL builder — that is extension policy).
-- **Sidecar download:** `MokuroSidecarCopier` (`:18-105`) runs after download
-  (`Downloader.kt:465`) and `MokuroOcrInterceptor` (`core/common/.../MokuroOcrInterceptor.kt:19-73`)
-  caches any `.mokuro` HTTP response by URL hash. Port the **generic** sidecar-copy hook (source/
-  extension supplies the URL via a source capability) + the network cache; keep them Apache-clean if
-  they stay upstream-facing (⚠ they are shared `core/common` — see §7 GPL boundary).
-- **Rendering:** identical to engine OCR — `.mokuro` blocks feed the same `OcrTextBlock` overlay
-  path; no engine call. `ReaderOcrSource.MOKURO` disables the persistent cache
-  (`ReaderOcrSource.kt:16-20`) because the sidecar *is* the cache.
+- **Parse / convert:** `parseMokuro` (`MokuroParser.kt:16`, lenient JSON) over `MokuroVolume`,
+  `MokuroPage` and `MokuroBlock` (`MokuroModels.kt`); `convertMokuroBlocks` → normalized
+  `OcrTextBlock` (`MokuroConverter.kt:13`, line polygons at `:62`).
+- **Resolve page→block:** `resolveMokuroPage` (`MokuroPageResolver.kt:21-57`) matches `img_path`
+  suffix, then basename, then position — position only when the caller passes
+  `allowPositionalFallback`, `false` by default (an empty image list then answers `null`, so a
+  sidecar is never mapped onto unknown pages). The reader passes `true` only when the sidecar's name
+  ties it to the chapter (`matchedOwnership`) or the source is not local: a downloaded artifact's
+  URL-less pages mean "the artifact gave no names", while a local folder holds a whole series of
+  `Vol N.mokuro`, where a wildcard sibling would map another volume.
+- **Write:** `MokuroWriter` (`mokuro/MokuroWriter.kt`): per-page engine results → `MokuroPage` with
+  **pixel** boxes against the decoded (orientation-applied) size, the archived file name as
+  `img_path`, four-corner `lines_coords`, and name-based `title_uuid`/`volume_uuid`
+  (`UUID.nameUUIDFromBytes` over the source/manga/chapter identity, so a re-bake is the same volume).
+  `encode` is UTF-8 JSON with `encodeDefaults` and `explicitNulls = false`, so `lines_coords` and an
+  empty page's `"blocks": []` are always present and null provenance keys are omitted. A
+  write → parse → convert round trip reproduces the blocks (`MokuroWriterTest`); the conformance
+  rules are in §5.4.
+- **Reader precedence** (`ReaderOcrBlockLoader.load`): internal cache → `.mokuro` sidecar → engine,
+  each half subject to the source policy (`AUTOMATIC` does both, `MOKURO` stops at the sidecar,
+  `PADDLE` skips it).
+- **Sidecar selection** (`MokuroChapterLoader.selectSidecarLocation`, the only selector): **exact
+  chapter name → archive stem → any `.mokuro` (sorted)**, each arm resolved **inside the artifact
+  first** (CBZ entry via `ChapterArchiveAccess`, or a file in a directory chapter), **then** the
+  sibling in the manga directory. Arm by arm matters: the last arm is a wildcard, so an unrelated
+  `foo.mokuro` inside must not outrank a correctly named `Chapter 1.mokuro` beside it. The bake's
+  `<chapterDirName>.mokuro` hits the stem arm for a CBZ and the exact arm for a directory, and only
+  the wildcard **sibling** arm is unowned (`matchedOwnership = false`), so it is never mapped by
+  position. The lookup runs once per chapter artifact (keyed by uri + size + mtime, **single-flight**
+  so concurrent page loads open the archive once) and is memoized for the session including the
+  negative answer. The app never writes a sibling `.mokuro`; an entry no chapter resolves is
+  deletable to `OrphanedDownloadScanner`. Chimahon's hash-stripping and `mokuro.moe`/`source.name`
+  specifics were **not** ported — extension policy.
+- **Sidecar download:** `MokuroOcrInterceptor` (`core/common/.../mokuro/`, Apache-2.0, installed in
+  `NetworkHelper`) caches `.mokuro` HTTP responses by URL hash and is inert while the feature is off;
+  Chimahon's post-download `MokuroSidecarCopier` was not ported.
+- **Rendering:** `.mokuro` blocks feed the same `OcrTextBlock` overlay path, no engine call;
+  `ReaderOcrSource.MOKURO` disables the persistent cache because the sidecar *is* the cache.
+- **"Redo OCR" versus a baked volume:** a forced redo writes the **internal cache** only, which the
+  reader prefers, so the redo is what the user sees — the `.mokuro` inside the chapter keeps the
+  pre-redo boxes, so clearing the cache falls back to it and an external consumer never sees the
+  redo. Rewriting inside a CBZ is out of scope; a re-download replaces the volume.
 
 ---
 
@@ -335,71 +357,142 @@ OCRed-away parts (ignore Lens-only cases).
 
 ### 5.1 Services → Metro
 
-Port with `@Inject` constructors and `@Provides`/`@Binds` in `AppBindings.kt`
-(`app/src/main/java/mihon/app/di/AppBindings.kt`), replacing Chimahon's Injekt registrations
-(`AppModule.kt:335-341`). ⚠ IFACE-01: `01` §4/§1.3 puts the Metro bindings in
-`mihon.core.ocr.di.OcrBindings` (a `@BindingContainer` registered on `AppGraph.kt`) and binds
-`OcrEngine`; app-level services (`OcrManager`/`OcrStore`/`OcrCacheManager`/`OcrJob`/`ModelDownloader`)
-go in `AppBindings.kt` (they need `Context`/`DownloadManager`). Confirm which side owns each binding
-when `:core:ocr` is scaffolded.
+Chimahon's Injekt registrations (`AppModule.kt:335-341`) become Metro `@Inject` constructors plus
+bindings: the `:core:ocr` services and the engine in `mihon.core.ocr.di.OcrBindings` (a
+`@BindingContainer` registered on `AppGraph`, per `01` §4/§1.3), the app-level services in
+`AppBindings.kt` (they need `Context`/`DownloadManager`). The engine is Paddle-only — there is no
+engine selector.
 
 | Service | Source | Notes |
 |---|---|---|
 | `OcrManager` | `OcrManager.kt:43` | drops Lens; keeps queue + `processTask` |
 | `OcrStore` | `OcrStore.kt:11` | SharedPreferences JSON queue |
 | `OcrCacheManager` | `OcrCacheManager.kt:37` | dir/CBZ/internal persistence |
-| `OcrJob` | `OcrJob.kt:23` | WorkManager foreground worker |
+| `OcrJob` | `OcrJob.kt:23` | the queue runner; wrapped by the app's `OcrWorker` |
 | `ModelDownloader` | `ModelDownloader.kt:22` | rewritten (§2) |
 | `PaddleOcrEngine` | §2.4 | bound as `OcrEngine` |
 
-`OcrEngineSelector.recognizePage` (`OcrEngineSelector.kt:33/:108`) collapses to **Paddle-only**:
-delete the CLOUD/LOCAL branches and `LocalOcrBridge`.
-
 ### 5.2 Input = page bytes, not the view
 
-Chimahon already reads page bytes through `ChapterImageProvider` (`OcrManager.kt:854-919`,
-`DirectoryImageProvider:858`, `CbzImageProvider:878`) and feeds `recognizePage(bytes, lang)`
-(`:571-601`). Keep exactly this — it is the required decoupling from rendering (WebGPU exposes no
-bitmap). Reader-side OCR likewise decodes page bytes (`ReaderViewModel.kt:2329 fetchOcrBlocks`,
-`:1442 OcrBitmapDecoder.decode`). Do **not** introduce any `View.draw()`/bitmap-capture path.
+Pages are read as bytes through `ChapterImageProvider` (`OcrManager.kt:854-919`,
+`DirectoryImageProvider:858`, `CbzImageProvider:878`) and fed to `recognizePage(bytes, lang)`
+(`:571-601`); the reader likewise decodes page bytes (`ReaderOcrBlockLoader.pageBytes`). No
+`View.draw()`/bitmap-capture path — WebGPU exposes no bitmap.
 
 ### 5.3 Per-manga OCR source preference & thresholds
 
-Port `ReaderOcrSource` (`ReaderOcrSource.kt:5-53`) but **shrink** to `AUTOMATIC`, `MOKURO`,
-`PADDLE` (drop `GOOGLE_LENS`, `LOCAL`). Keep `usesMokuro`/`usesPersistentCache`/
-`persistentCacheVariant` (`<base>-v8[-<signature>]`). Per-manga key: `readerOcrSourcePreferenceKey(mangaId)`
-(`ReaderPreferences.kt:370`, app-state scoped). Add prefs to komi-kun `ReaderPreferences.kt`:
-`ocrOverlayEnabled` / `ocrSource(mangaId)` / `ocrOutlineVisible` / `ocrAutoOnDownload`
-(`ReaderPreferences.kt:117-127`). Detector thresholds (thresh, box, unclip) and recognizer floor
-(`DEFAULT_REC_FLOOR = 35` / `0.35f`) are managed in `OcrPreferences.kt`.
+`ReaderOcrSource` (`tachiyomi.core.common.ocr`, Apache-2.0) is shrunk to `AUTOMATIC`, `MOKURO`,
+`PADDLE` (no `GOOGLE_LENS`/`LOCAL`), with `usesMokuro`, `usesPersistentCache` and
+`persistentCacheVariant = "paddle"` (`AUTOMATIC` and `PADDLE` share it, so engine pages are one
+set). The **source policy** lives in `OcrPreferences`: global `defaultSource` (`pref_ocr_source`,
+default `AUTOMATIC`), per-manga `source(mangaId)` (`pref_ocr_source_<id>`, blank = global),
+resolved by `resolveSource`/`OcrManager.sourceFor`. The **reader display toggles** live in
+`ReaderPreferences` (`ocrOverlayEnabled`, `ocrOutlineVisible`, `ocrActiveBlockHighlight`, text
+overlay and box/text scale, two-finger gesture) because those files are GPL-free; the queue knobs
+(`autoOnDownload`, `parallelOcrLimit`) and the detector/recogniser thresholds
+(`DEFAULT_REC_FLOOR = 35`) are in `OcrPreferences` too.
 
 ### 5.4 Chapter OCR actions + progress
 
-- Actions: `ChapterDownloadAction.OCR` / `DELETE_OCR` (`ReaderViewModel.kt:269-270`), reader top-bar
-  `OcrSourceAction` (`ReaderTopBar.kt:124-201`), chapter 3-dot menu, and the chapter-list badge from
-  the new `ocr_ready` column.
-- Progress: `OcrManager.queueState` (`:80-81`) → `OcrProgressHud` (`ReaderActivity.kt:525`) and the
-  OCR queue screen; `OcrJob` foreground notification (`OcrJob.kt:27-41`). Parallelism from
-  `dictionaryPreferences.parallelOcrLimit` (`OcrManager.kt:304`) → move to an OCR-owned preference.
-- Download integration: `Downloader` calls `markChapterReadyForOcr`/`queueChapters`
-  (`Downloader.kt:465-474`); port into komi-kun's `Downloader` with `// KUN` markers.
+- Reader actions: the overlay toggle (bottom-bar `ReaderBottomButton.Ocr`) and its long-press redo
+  dialog (`ReaderActivity.showRedoOcrDialog` → `ReaderOcrBlockLoader.redoOcr`, one page or the whole
+  chapter, reported as `RedoOcrResult`); the source policy is a preference (§5.3), not an action.
+- Progress: `OcrWorker`'s foreground notification is the queue's progress surface;
+  `OcrManager.queueState` drives the reader's live refresh (`ReaderOcrBlockLoader.observeOcrQueue`).
+  There is no OCR progress HUD, chapter badge or `ocr_ready` column (§5.5). `Downloader` calls
+  `markChapterReadyForOcr`/`queueChapters` under `// KUN` markers.
+
+  **Inline OCR + bake.** The queue path re-opens the finished chapter and runs the engine over it a
+  second time, so `Downloader.downloadChapter` additionally recognises each page **as it lands in
+  the temp directory**, concurrently with the remaining downloads, and bakes the result into the
+  chapter:
+
+  - **Gate** (`OcrRuntimePolicy.shouldOcrInline`, read once per chapter) — all of: the
+    `DictionaryOcrPreferences.isEnabled()` opt-in, `OcrPreferences.autoOnDownload` (the existing
+    switch, no new setting), a source that both `persistsOcrResults` and `usesMokuro` (`PADDLE` reads
+    no sidecar, so baking for it would be work nothing consumes), the selected release installed
+    (`ModelDownloader.isPaddleDownloaded`) and a working engine (`OcrEngine.isAvailable()`). Any one
+    missing means no session and the pre-existing pipeline unchanged. The last two are **suppliers**,
+    asked only once every cheap input holds (the model check parses the cached manifest;
+    `isAvailable()` initialises the native engine).
+  - **Concurrency.** One `InlineOcrSession` per download; each page is submitted from its own download
+    coroutine and recognised on the session's scope under a **shared** permit pool, never the
+    downloader's page slots — the slot is released as soon as the page is written, so page N's
+    recognition overlaps page N+1's download. The pool is **app-wide, not per chapter**:
+    `InlineChapterOcr` is an `@SingleIn(AppScope)` singleton holding one atomic `(limit, Semaphore)`
+    pair that every session borrows, swapped only when `parallelOcrLimit` changes (running sessions
+    finish on the old pool), so the cap is not `parallelOcrLimit × active sources`. It covers the
+    **inline run only** — the queue caps its own chapters with the same preference
+    (`OcrManager.runPendingQueue`), the reader takes no permit — and bounds decoded page buffers held
+    plus `OcrCacheManager` writes in flight. `PaddleOcrEngine.inferPermits` is the only process-wide
+    cap on inference; the aggregate is `parallelOcrLimit` inline pages + `parallelOcrLimit` queue
+    chapters + the reader's pages. **A lost permit retires the pool:** a native call that never
+    returns cannot be interrupted, so `bake`'s safety net is the one place that presumes its permit
+    lost and asks `InlineChapterOcr` to retire that semaphore, letting the next chapter build a fresh
+    one. Ordinary cancellation never retires anything.
+  - **The 60 s budget starts when the page holds a permit** (`withTimeoutOrNull` around
+    `OcrManager.recognizeDownloadedPage` only), because `parallelOcrLimit` defaults to 1 while
+    `parallelSourceLimit` defaults to 5 and a page may wait behind the rest of the batch. A page that
+    blows it lands in `failedPages` alone — siblings keep running, the chapter is not baked, the queue
+    keeps it — and `withPermit`'s `finally` releases the permit even when a cache write is cut short.
+    `bake` joins under a net (`pages × 60 s × 6`, capped at 2 h) for the one case a per-page timeout
+    cannot cover: a native call that never returns at all.
+  - **Per page** through `OcrManager.recognizeDownloadedPage`: the internal cache entry when cached,
+    otherwise the engine, persisted under the same key/variant the reader and the queue use (a later
+    queue run then hits the cache). An unavailable engine aborts the page rather than persisting "no
+    text". **An empty recognition is not cached but is still a page** — matching `recognizeAndCache`,
+    since an empty result usually means a degraded engine — it counts as recognised and bakes as
+    `"blocks": []`, because a silent page must not block the sidecar. Provenance is what removes a
+    stale empty volume after an engine or model change.
+  - **Format and provenance** — the file must be a real `.mokuro`, not just something our parser reads:
+
+    | field | value | why it matters |
+    |---|---|---|
+    | `version` (volume **and** page) | `0.2.0` | the revision this writer emits (mokuro has no 1.x) |
+    | `font_size` (every block) | median per-line extent in px — line height horizontal, line width vertical; `-1` when no geometry is usable | mokuro's overlay reads `result_blk["font_size"]` unconditionally, so its absence raises `KeyError`; upstream averages instead, and ours is not claimed to match its numbers |
+    | `lines_coords` | four-corner quads; `[]` for a block with no usable per-line geometry | we never invent boxes — a deliberate divergence from mokuro's one-quad-per-line; mokuro-reader falls back to block layout (visual, not functional, loss) |
+    | `komi_cache_generation`, `komi_cache_signature`, `komi_model_identity` | `OcrManager.currentProvenance()`: the same `ENGINE_CACHE_GENERATION`, `OcrPreferences.cacheSignature()` and `OcrEngine.modelBytesIdentity()` the internal cache key uses | additive and nullable, so foreign `.mokuro`s and our older files parse; a differing **declared** value makes the reader refuse the sidecar (`blocksForPage(expectedProvenance = …)`) and fall through to the cache or the engine; model identity catches a replaced model file under an unchanged selection; nothing declared is accepted, and so is a recorded identity the engine can no longer report ("unknown", not "different"). The file stays on disk — a re-download replaces it |
+  - `title_uuid` comes from the **manga** (`s<source>/m<manga>`), `volume_uuid` from the chapter, so a
+    consumer grouping by title sees one title per manga.
+  - **Bake.** After `isDownloadSuccessful`, before `createComicInfoFile`, a chapter whose **every**
+    page was recognised **and** whose temp dir holds exactly `pageCount` images (a split page would
+    shift a position-mapped volume) gets `<chapterDirName>.mokuro` written there: `archiveChapter`
+    packages it as a CBZ entry, the folder rename keeps it. It is written after the page-count check
+    and excluded from it (`isDownloadSuccessful` ignores a `.mokuro`), so it is never counted as a
+    page; a partial run writes nothing.
+  - **Failure isolation.** Session start, per-page recognition and bake are contained and logged, so no
+    OCR error reaches `downloadChapter`'s `catch` and OCR never marks a download `ERROR`; a failed or
+    cancelled download cancels the session. **A retry that does not bake deletes the previous
+    attempt's sidecar** — `InlineChapterOcr.bake` for its own declines, `Downloader` for the
+    gate-closed case with no session — because the temp dir is reused.
+  - **Post-processing window** (`Download.postProcessing`, set once every page is on disk, cleared in a
+    `finally`): the ongoing notification shows **indeterminate** progress instead of a determinate
+    100 % that would sit there for minutes, and `Downloader.stopLocked` returns such a chapter to
+    `QUEUE` rather than `ERROR` — the network watchdog stops the downloader on a dropped connection
+    and must not report a network failure for a chapter whose pages are all downloaded. A stop leaves
+    it queued (temp dir reused, nothing downloaded twice), never failed.
+  - **Queue consistency.** A complete run makes `OcrRuntimePolicy.downloadActions(inlineBaked = true)`
+    drop the promoted task (`OcrManager.clearPendingChapters`) and start no worker — `PENDING` would
+    redo cached work; an incomplete run keeps today's queue + worker and simply is not baked.
 
 ### 5.5 DB schema: `ocr_ready`
 
-Mirror Chimahon: `ALTER TABLE chapters ADD COLUMN ocr_ready INTEGER NOT NULL DEFAULT 0`
-(`data/src/main/sqldelight/tachiyomi/migrations/11.sqm:10-11`), plus `Chapter.isOcrReady`
-(`Chapter.kt:22`) and `ChapterUpdate.isOcrReady` (`ChapterUpdate.kt:20`). **komi-kun's latest
-migration is `53.sqm` → add `54.sqm`**, update `chapter.sq` + the `*RepositoryImpl` mapper, then run
+**Not implemented, and not needed.** Chapters carry no `ocr_ready` column — the schema has none and
+the migrations stop at `66.sqm` — and no screen shows a per-chapter OCR badge. OCR state lives in the
+persisted queue instead (`OcrStore`'s `OcrQueueStatus`: `PENDING`, `WAITING_DOWNLOAD`, `PROCESSING`,
+`COMPLETED`, `ERROR`, `CANCELLED`), read by `OcrQueueWorkProbe`/`OcrWorker`. A column would be a new
+migration plus `chapter.sq` and the `*RepositoryImpl` mapper, then
 `./gradlew :data:generateSqlDelightInterface`.
 
 ### 5.6 Settings + i18n
 
-- `SettingsOcrScreen` (Chimahon `SettingsOcrScreen.kt:64`: engine, parallel limit, box scale/opacity,
-  active text/bg opacity, outline, cache size/clear) — **trim** Lens/video/paddle-vs-cloud bits.
-- Register in `SettingsMainScreen.kt` (entries around `:189-259`) and `SettingsSearchScreen.kt`.
-- **All new strings → `i18n-kmk/src/commonMain/moko-resources/base/strings.xml` via `KMR`** (never
-  `i18n/` `MR` or `i18n-sy/` `SYMR`; never non-base locales). Replace Chimahon's
-  `MR.strings.pref_category_ocr` etc.
+- `SettingsOcrScreen` (Chimahon `SettingsOcrScreen.kt:64`) owns the master switch, the source policy,
+  the queue knobs, model download/status, cache size/clear and the engine tuning — no Lens/video or
+  paddle-vs-cloud bits.
+- Register in `SettingsMainScreen.kt` (entries at `:195-267`) and `SettingsSearchScreen.kt`.
+- **All new strings → `i18n-kun`** (`i18n-kun/src/commonMain/moko-resources/base/strings.xml`) via
+  **`KUNMR`** — never `i18n/` `MR`, `i18n-sy/` `SYMR` or `i18n-kmk/` `KMR`, and never non-base
+  locales by hand.
 
 ---
 
@@ -439,10 +532,10 @@ language)`) between this plan and the dictionary plan so the popup never imports
 | Paddle engine + JNI | `:core:ocr` `paddle/` | GPL-3.0 Kotlin + **Apache-2.0** `.so`/libs we build | `.so` in `jniLibs/` or fetched AAR (`01` §5.4) |
 | App orchestration | `:core:ocr` + `:app` bindings | GPL-3.0 (services) | Metro-bound (`OcrBindings` + `AppBindings`) |
 | Reader overlay composables | `app/.../ui/reader/overlay/…` | GPL-3.0 | behind `ReaderOcrHost` / `OcrViewport` |
-| `ReaderActivity`/`ReaderViewModel`/`ReaderPreferences`/`Downloader` | existing upstream files | **stay Apache-2.0** | only tiny `// KUN` hunks importing an **Apache `ReaderOcrHost` interface**; no GPL imports |
+| `ReaderActivity`/`ReaderViewModel`/`ReaderPreferences`/`Downloader` | existing upstream files | **stay Apache-2.0** | not §1.3 seam files. The three reader files reach the GPL modules only through the Apache `ReaderOcrHost`/policy interfaces; **`Downloader` imports GPL types** (`OcrManager`, `OcrPreferences`, and now `InlineChapterOcr` + `MokuroChapterLoader`), so it must stay app-level and can never be contributed upstream as-is |
 | `MokuroOcrInterceptor` (`core/common`) | shared upstream-ish | **Apache-2.0** | must not depend on the GPL module; keep generic |
-| DB migration `54.sqm`, `Chapter`, `chapter.sq` | `data/` | Apache-2.0 (schema only) | no GPL imports |
-| Strings | `i18n-kmk` | — | `KMR` only |
+| DB schema (`chapter.sq`, executor) | `data/` | Apache-2.0 (schema only) | no GPL imports |
+| Strings | `i18n-kun` | — | `KUNMR` only |
 
 Define the Apache `ReaderOcrHost` interface (in `app`, no GPL imports) and implement it in `:core:ocr`;
 `ReaderActivity`/`ReaderViewModel` touch only that interface — this is what keeps the reader file

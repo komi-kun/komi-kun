@@ -11,6 +11,7 @@ package eu.kanade.tachiyomi.data.ocr
 
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
 
 class OcrRuntimePolicyTest {
 
@@ -138,4 +139,107 @@ class OcrRuntimePolicyTest {
         OcrRuntimePolicy.workerFailureDisposition(OcrRuntimePolicy.OCR_WORKER_MAX_ATTEMPTS + 5) shouldBe
             OcrWorkerFailure.FAIL
     }
+
+    // KUN -->
+    /**
+     * The inline gate: every input must close it on its own, and the two expensive ones (model
+     * manifest, native engine init) are suppliers the gate must not ask while a cheap input already
+     * says no — otherwise a download that will not be OCR'd pays for engine init on every chapter.
+     */
+    @Test
+    fun `inline OCR needs the switch, the preference, the policy, the models and the engine`() {
+        var modelsAsked = 0
+        var engineAsked = 0
+        fun gate(
+            enabled: Boolean = true,
+            autoOnDownload: Boolean = true,
+            persistsResults: Boolean = true,
+            usesMokuro: Boolean = true,
+            modelsReady: Boolean = true,
+            engineAvailable: Boolean = true,
+        ) = OcrRuntimePolicy.shouldOcrInline(
+            enabled = enabled,
+            autoOnDownload = autoOnDownload,
+            persistsResults = persistsResults,
+            usesMokuro = usesMokuro,
+            modelsReady = {
+                modelsAsked++
+                modelsReady
+            },
+            engineAvailable = {
+                engineAsked++
+                engineAvailable
+            },
+        )
+
+        gate() shouldBe true
+        // Every cheap refusal must short-circuit *before* the expensive probes.
+        modelsAsked shouldBe 1
+        engineAsked shouldBe 1
+
+        modelsAsked = 0
+        engineAsked = 0
+        // Off: the switch is the master gate for every OCR action.
+        gate(enabled = false) shouldBe false
+        // On, but the user never asked for OCR-on-download.
+        gate(autoOnDownload = false) shouldBe false
+        // A MOKURO-only source policy means "read the sidecar, never run the engine".
+        gate(persistsResults = false) shouldBe false
+        // PADDLE persists results but never reads a sidecar: baking would be wasted (and still drop the task).
+        gate(usesMokuro = false) shouldBe false
+        modelsAsked shouldBe 0
+        engineAsked shouldBe 0
+
+        // The models are the next probe: without them the engine must not be initialised at all.
+        gate(modelsReady = false) shouldBe false
+        modelsAsked shouldBe 1
+        engineAsked shouldBe 0
+
+        // Models installed but the engine cannot initialise: it would answer "no text" for every page.
+        gate(engineAvailable = false) shouldBe false
+        modelsAsked shouldBe 2 // asked again by this call
+        engineAsked shouldBe 1
+
+        // No single input can carry it: everything has to hold together.
+        OcrRuntimePolicy.shouldOcrInline(
+            enabled = false,
+            autoOnDownload = false,
+            persistsResults = false,
+            usesMokuro = false,
+            modelsReady = { fail("models probed while off") },
+            engineAvailable = { fail("engine probed while off") },
+        ) shouldBe false
+    }
+
+    @Test
+    fun `a complete inline run drops the queue task instead of queueing the chapter again`() {
+        // Every page was recognised: queueing would only re-read cache hits and raise a notification for nothing.
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = true,
+            autoOnDownload = true,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = true)
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = false,
+            autoOnDownload = false,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = true)
+        // The bake only ever happens behind the switch, but the table stays total: off never acts.
+        OcrRuntimePolicy.downloadActions(
+            enabled = false,
+            promoted = false,
+            autoOnDownload = true,
+            inlineBaked = true,
+        ) shouldBe DownloadOcrActions(queue = false, startWorker = false, dropTask = false)
+        // A partial or failed bake changes nothing about today's behaviour.
+        OcrRuntimePolicy.downloadActions(
+            enabled = true,
+            promoted = false,
+            autoOnDownload = true,
+            inlineBaked = false,
+        ) shouldBe DownloadOcrActions(queue = true, startWorker = true, dropTask = false)
+    }
+    // KUN <--
 }

@@ -36,21 +36,26 @@ private fun toOcrTextBlock(block: MokuroBlock, imgWidth: Float, imgHeight: Float
     val xmax = (x2 / imgWidth).coerceIn(0f, 1f)
     val ymax = (y2 / imgHeight).coerceIn(0f, 1f)
 
-    val lineGeometries = block.linesCoords.takeIf { it.isNotEmpty() }?.mapNotNull { coords ->
-        toLineGeometry(coords, imgWidth, imgHeight)
-    }
+    // Text and geometry are filtered together, index by index: filtering them independently paired
+    // the wrong polygon with the surviving text when the counts coincided.
+    val kept = block.lines.indices.filter { block.lines[it].isNotBlank() }
+    if (kept.isEmpty()) return null
 
-    val filteredLines = block.lines.filter { it.isNotBlank() }
-    if (filteredLines.isEmpty()) return null
+    val alignedGeometries = if (block.linesCoords.size == block.lines.size) {
+        kept.mapNotNull { index -> toLineGeometry(block.linesCoords[index], imgWidth, imgHeight) }
+    } else {
+        // No index alignment exists in the file; the block keeps its box and text only.
+        emptyList()
+    }
 
     return OcrTextBlock(
         xmin = xmin,
         ymin = ymin,
         xmax = xmax,
         ymax = ymax,
-        lines = filteredLines,
+        lines = kept.map { block.lines[it] },
         vertical = block.vertical,
-        lineGeometries = lineGeometries?.takeIf { it.isNotEmpty() },
+        lineGeometries = alignedGeometries.takeIf { it.size == kept.size && it.isNotEmpty() },
     )
 }
 

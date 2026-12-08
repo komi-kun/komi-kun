@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.util.lang.chop
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.notify
+import komikun.download.DownloadLifecyclePolicy
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import java.util.regex.Pattern
@@ -133,7 +134,15 @@ class DownloadNotifier(
                 setContentText(downloadingProgressText)
             }
 
-            setProgress(download.pages!!.size, download.downloadedImages, false)
+            // KUN -->
+            // Every page is on disk and only post-processing remains: a determinate 100 % would read
+            // as frozen.
+            if (DownloadLifecyclePolicy.isProgressIndeterminate(download.postProcessing)) {
+                setProgress(0, 0, true)
+            } else {
+                setProgress(download.pages!!.size, download.downloadedImages, false)
+            }
+            // KUN <--
             setOngoing(true)
 
             show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)

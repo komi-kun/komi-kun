@@ -25,6 +25,10 @@ data class DownloadOcrActions(
     val queue: Boolean,
     /** Kick [OcrWorker] so a promoted/queued task drains. */
     val startWorker: Boolean,
+    // KUN -->
+    /** Drop the chapter's queue task: the inline run already recognised every page, so re-running it would only hit the cache. */
+    val dropTask: Boolean = false,
+    // KUN <--
 )
 
 /** What a failed queue run reports back to WorkManager (see [OcrRuntimePolicy.workerFailureDisposition]). */
@@ -70,7 +74,16 @@ object OcrRuntimePolicy {
         enabled: Boolean,
         promoted: Boolean,
         autoOnDownload: Boolean,
+        // KUN -->
+        inlineBaked: Boolean = false,
+        // KUN <--
     ): DownloadOcrActions = when {
+        // KUN -->
+        // The inline run already recognised every page during the download, so nothing is left for
+        // the queue — drop the task the metadata just promoted instead of spending the engine on
+        // cache hits.
+        inlineBaked -> DownloadOcrActions(queue = false, startWorker = false, dropTask = enabled)
+        // KUN <--
         // Off: the metadata was already updated, but nothing may run.
         !enabled -> DownloadOcrActions(queue = false, startWorker = false)
         // A task queued earlier is now ready: it is already in the queue, just drain it.
@@ -78,6 +91,29 @@ object OcrRuntimePolicy {
         autoOnDownload -> DownloadOcrActions(queue = true, startWorker = true)
         else -> DownloadOcrActions(queue = false, startWorker = false)
     }
+
+    // KUN -->
+    /**
+     * Whether a chapter's pages may be OCR'd while they download and baked into it as a `.mokuro`.
+     *
+     * Every input is required: [enabled] (off means no engine work at all), [autoOnDownload] (the
+     * only place the user asks for unattended recognition, so no new setting), [persistsResults] and
+     * [usesMokuro] (a `.mokuro`-only policy never runs the engine; a `PADDLE` policy persists results
+     * but never reads a sidecar, so baking would be wasted and its queue task dropped), [modelsReady]
+     * (only the marker proves the selected release is installed), [engineAvailable] (a dead engine
+     * answers an empty list, never baked as "no text"). The last two are suppliers asked only after
+     * the cheap inputs hold, so a download that will not be OCR'd never pays for engine init.
+     */
+    fun shouldOcrInline(
+        enabled: Boolean,
+        autoOnDownload: Boolean,
+        persistsResults: Boolean,
+        usesMokuro: Boolean,
+        modelsReady: () -> Boolean,
+        engineAvailable: () -> Boolean,
+    ): Boolean = enabled && autoOnDownload && persistsResults && usesMokuro &&
+        modelsReady() && engineAvailable()
+    // KUN <--
 
     /**
      * Whether a queue run may be started ([OcrWorker.start] / `OcrWorker.doWork` / the launch-time

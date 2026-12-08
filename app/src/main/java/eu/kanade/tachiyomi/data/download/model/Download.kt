@@ -32,6 +32,18 @@ data class Download(
     val downloadedImages: Int
         get() = pages?.count { it.status == Page.State.Ready } ?: 0
 
+    // KUN -->
+    /**
+     * True while every page is on disk and only post-processing remains (ComicInfo, the archive step,
+     * the OCR bake). Set around the bake and cleared in a `finally`, so it is false on every exit; the
+     * stop path sends such a chapter back to `QUEUE` (never `ERROR`) and the notifier shows it as
+     * indeterminate.
+     */
+    @Transient
+    @Volatile
+    var postProcessing: Boolean = false
+    // KUN <--
+
     @Transient
     private val _statusFlow = MutableStateFlow(State.NOT_DOWNLOADED)
 

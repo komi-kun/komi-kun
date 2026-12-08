@@ -24,7 +24,6 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.notification.Notifications
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import eu.kanade.tachiyomi.util.system.isRunning
 import eu.kanade.tachiyomi.util.system.notificationBuilder
@@ -184,8 +183,9 @@ class OcrChapterResolver(
     private val getManga: GetManga,
     private val sourceManager: SourceManager,
     private val ocrManager: OcrManager,
-    private val dictionaryPreferences: DictionaryPreferences,
     // KUN -->
+    /** The OCR language the reader, queue and inline run share — one resolver, no drift. */
+    private val languageResolver: OcrLanguageResolver,
     /** Opens a downloaded CBZ through the archive stack the reader uses (see [UniFileChapterImageProvider]). */
     private val context: Context,
     // KUN <--
@@ -227,11 +227,10 @@ class OcrChapterResolver(
         // KUN <--
     }
 
-    private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage {
-        val profile = dictionaryPreferences.profileResolver.resolve(mangaId = mangaId, sourceId = sourceId)
-        return OcrLanguage.entries.firstOrNull { it.bcp47.equals(profile.languageCode, ignoreCase = true) }
-            ?: OcrLanguage.JAPANESE
-    }
+    // KUN -->
+    private fun resolveLanguage(mangaId: Long, sourceId: Long): OcrLanguage =
+        languageResolver.resolve(mangaId = mangaId, sourceId = sourceId)
+    // KUN <--
 }
 
 /**

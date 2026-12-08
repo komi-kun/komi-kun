@@ -11,6 +11,8 @@ package mihon.core.ocr.cache
 import mihon.core.ocr.model.OcrTextBlock
 import mihon.core.ocr.mokuro.ImageFileInfo
 import mihon.core.ocr.mokuro.Mokuro
+import mihon.core.ocr.mokuro.MokuroProvenance
+import mihon.core.ocr.mokuro.matchesProvenance
 
 /**
  * Reads `.mokuro` sidecars into viewer blocks. See the module `mihon.core.ocr.mokuro` parser for
@@ -22,43 +24,85 @@ object MokuroChapterLoader {
     const val MOKURO_EXTENSION: String = ".mokuro"
 
     /**
-     * Parses [content], resolves it against the chapter's [imageFiles] and returns the blocks of
-     * [pageIndex], or null when the JSON is malformed, the page cannot be resolved, or it carries
-     * no usable boxes. An empty result means "no `.mokuro` data for this page" so the caller can
-     * fall back to the engine.
+     * Parses [content], resolves it against [imageFiles] and returns the blocks of [pageIndex], or
+     * null when the JSON is malformed or the page cannot be resolved.
+     *
+     * A page the volume holds with `"blocks": []` answers an **empty list, not null** (the sidecar is
+     * authoritative for it; null is reserved for "no data for this page"). [expectedProvenance] is
+     * the current pipeline: a volume declaring a different generation/signature is refused so the
+     * caller falls through for fresh results, while a volume declaring nothing (every foreign
+     * `.mokuro`) is accepted.
      */
     fun blocksForPage(
         content: String,
         imageFiles: List<ImageFileInfo>,
         pageIndex: Int,
+        // KUN -->
+        allowPositionalFallback: Boolean = false,
+        expectedProvenance: MokuroProvenance? = null,
+        // KUN <--
     ): List<OcrTextBlock>? {
         val volume = Mokuro.parseMokuro(content) ?: return null
-        val page = Mokuro.resolveMokuroPage(volume, imageFiles, pageIndex) ?: return null
-        return Mokuro.convertMokuroBlocks(page).takeIf { it.isNotEmpty() }
+        // KUN -->
+        if (expectedProvenance != null && !volume.matchesProvenance(expectedProvenance)) return null
+        val page = Mokuro.resolveMokuroPage(volume, imageFiles, pageIndex, allowPositionalFallback) ?: return null
+        // KUN <--
+        return Mokuro.convertMokuroBlocks(page)
     }
+
+    // KUN -->
 
     /**
-     * Picks the `.mokuro` name to use from the [presentNames] available around a chapter location.
-     *
-     * Priority (fix B1 discovery): the exact chapter name (`<name>.mokuro`), then the stem for an
-     * archive (`<stem>.mokuro`, e.g. `Chapter 1.cbz` → `Chapter 1.mokuro`), then any `.mokuro`
-     * (sorted, so a directory holding a single sidecar resolves deterministically).
+     * Where a chapter's `.mokuro` lives: its name, whether it is inside the artifact, and whether its
+     * name ties it to this chapter ([matchedOwnership]). The false case is the wildcard sibling arm,
+     * which may be another volume in a local folder — a caller must not map it by position.
      */
-    fun selectSidecar(
-        chapterName: String,
-        presentNames: Collection<String>,
-    ): String? {
-        val exact = "$chapterName$MOKURO_EXTENSION"
-        presentNames.firstOrNull { it.equals(exact, ignoreCase = true) }?.let { return it }
+    data class SidecarLocation(
+        val name: String,
+        val insideChapter: Boolean,
+        val matchedOwnership: Boolean,
+    )
 
+    /**
+     * Picks the `.mokuro` a chapter should be read from, preferring one **inside** the artifact:
+     * exact chapter name → archive stem → any `.mokuro` (sorted), each arm resolved inside first,
+     * beside second. Resolving arm by arm keeps an unrelated `foo.mokuro` inside the chapter from
+     * outranking a correctly named sibling. This is the **only** sidecar selector.
+     */
+    fun selectSidecarLocation(
+        chapterName: String,
+        insideNames: Collection<String>,
+        siblingNames: Collection<String>,
+    ): SidecarLocation? {
         val stem = chapterName.substringBeforeLast('.', missingDelimiterValue = chapterName)
-        if (stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true)) {
-            val byStem = "$stem$MOKURO_EXTENSION"
-            presentNames.firstOrNull { it.equals(byStem, ignoreCase = true) }?.let { return it }
+        val wantedNames = listOfNotNull(
+            "$chapterName$MOKURO_EXTENSION",
+            "$stem$MOKURO_EXTENSION".takeIf { stem.isNotEmpty() && !stem.equals(chapterName, ignoreCase = true) },
+        )
+
+        wantedNames.forEach { wanted ->
+            insideNames.named(wanted)?.let {
+                return SidecarLocation(it, insideChapter = true, matchedOwnership = true)
+            }
+            siblingNames.named(wanted)?.let {
+                return SidecarLocation(it, insideChapter = false, matchedOwnership = true)
+            }
         }
 
-        return presentNames
-            .filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
-            .minOrNull()
+        insideNames.mokuroNames().minOrNull()?.let {
+            return SidecarLocation(it, insideChapter = true, matchedOwnership = true)
+        }
+        siblingNames.mokuroNames().minOrNull()?.let {
+            // The one arm without ownership: an arbitrary sibling may be another volume's.
+            return SidecarLocation(it, insideChapter = false, matchedOwnership = false)
+        }
+        return null
     }
+
+    private fun Collection<String>.named(wanted: String): String? =
+        firstOrNull { it.equals(wanted, ignoreCase = true) }
+
+    private fun Collection<String>.mokuroNames(): List<String> =
+        filter { it.endsWith(MOKURO_EXTENSION, ignoreCase = true) }
+    // KUN <--
 }

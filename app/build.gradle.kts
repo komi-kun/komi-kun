@@ -456,6 +456,11 @@ dependencies {
     // KUN -->
     // Real org.json for JVM unit tests (Android's is stubbed and throws "not mocked").
     testImplementation(libs.org.json)
+    // Device tests for the OCR bake's archive round trip: libarchive, the AndroidKeyStore-backed CBZ
+    // password and UniFile are not on the JVM. The runner and its JUnit4 integration (junit:junit).
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
     // KUN <--
 
     // For detecting memory leaks; see https://square.github.io/leakcanary/

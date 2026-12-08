@@ -31,7 +31,10 @@ class MokuroTest {
                   "box": [100, 200, 300, 400],
                   "vertical": true,
                   "lines": ["あ", "い"],
-                  "lines_coords": [[[100, 200], [300, 200], [300, 400], [100, 400]]]
+                  "lines_coords": [
+                    [[100, 200], [200, 200], [200, 400], [100, 400]],
+                    [[200, 200], [300, 200], [300, 400], [200, 400]]
+                  ]
                 }
               ]
             }
@@ -111,8 +114,63 @@ class MokuroTest {
         block.ymax shouldBe 0.2f
         block.vertical shouldBe true
         block.lines shouldBe listOf("あ", "い")
-        block.lineGeometries?.single()?.xmin shouldBe 0.1f
-        block.lineGeometries?.single()?.ymax shouldBe 0.2f
+        // One geometry per line, in line order (the converter drops both together, never one).
+        val geometries = block.lineGeometries.orEmpty()
+        geometries shouldHaveSize 2
+        geometries[0].xmin shouldBe 0.1f
+        geometries[1].xmax shouldBe 0.3f
+    }
+
+    @Test
+    fun `a block whose lines and quads disagree keeps its text and drops the geometry`() {
+        // Malformed (two lines, one quad): no per-line geometry survives rather than pairing arbitrarily.
+        val page = MokuroPage(
+            imgPath = "x.jpg",
+            imgWidth = 1000,
+            imgHeight = 2000,
+            blocks = listOf(
+                MokuroBlock(
+                    box = listOf(100f, 200f, 300f, 400f),
+                    vertical = true,
+                    lines = listOf("あ", "い"),
+                    linesCoords = listOf(listOf(listOf(100f, 200f), listOf(300f, 200f), listOf(300f, 400f), listOf(100f, 400f))),
+                ),
+            ),
+        )
+
+        val block = convertMokuroBlocks(page).single()
+
+        block.lines shouldBe listOf("あ", "い")
+        block.lineGeometries.shouldBeNull()
+    }
+
+    @Test
+    fun `a blank line drops its own quad, not its neighbour's`() {
+        // The real-file shape: a blank line next to a degenerate quad, with the counts coinciding.
+        val page = MokuroPage(
+            imgPath = "x.jpg",
+            imgWidth = 1000,
+            imgHeight = 2000,
+            blocks = listOf(
+                MokuroBlock(
+                    box = listOf(100f, 200f, 300f, 600f),
+                    vertical = false,
+                    lines = listOf("あ", "   ", "い"),
+                    linesCoords = listOf(
+                        listOf(listOf(100f, 200f), listOf(300f, 200f), listOf(300f, 300f), listOf(100f, 300f)),
+                        listOf(listOf(100f, 300f), listOf(300f, 300f), listOf(300f, 400f), listOf(100f, 400f)),
+                        listOf(listOf(100f, 400f), listOf(300f, 400f), listOf(300f, 500f), listOf(100f, 500f)),
+                    ),
+                ),
+            ),
+        )
+
+        val block = convertMokuroBlocks(page).single()
+
+        block.lines shouldBe listOf("あ", "い")
+        block.lineGeometries.orEmpty() shouldHaveSize 2
+        // "い"'s own quad (the third), not the blank line's.
+        block.lineGeometries!![1].ymin shouldBe 0.2f
     }
 
     @Test

@@ -36,6 +36,9 @@ import mihon.core.ocr.OcrPreferences
 import mihon.core.ocr.TILE_TRIGGER_DIMENSION
 import mihon.core.ocr.merge.OcrLineMerger
 import mihon.core.ocr.model.OcrTextBlock
+import mihon.core.ocr.mokuro.MokuroPage
+import mihon.core.ocr.mokuro.MokuroProvenance
+import mihon.core.ocr.mokuro.MokuroWriter
 import mihon.core.ocr.processImageWithChunks
 import mihon.core.ocr.samplingDimensions
 import tachiyomi.core.common.ocr.ReaderOcrSource
@@ -372,6 +375,62 @@ class OcrManager(
         cacheManager.save(key, pageIndex, blocks, language.bcp47, variant)
         return blocks
     }
+
+    // KUN -->
+    /**
+     * The pipeline identity the app is running now, recorded into a baked `.mokuro` and compared
+     * before the reader trusts a sidecar (see [MokuroProvenance]). The three parts are exactly what
+     * [cacheVariant] keys with, so replacing the model files without changing the selection makes a
+     * sidecar stale just like it invalidates the cache.
+     */
+    fun currentProvenance(): MokuroProvenance = MokuroProvenance(
+        cacheGeneration = ENGINE_CACHE_GENERATION,
+        cacheSignature = preferences.cacheSignature(),
+        modelIdentity = engine.modelBytesIdentity(),
+    )
+
+    /**
+     * The inline OCR of one page: the cache entry when present, the engine otherwise, persisted under
+     * [key] exactly like the queue run so both read the same results. Returns the page in `.mokuro`
+     * shape to bake, or null when nothing can be recognised now (off, policy does not persist, engine
+     * down, unreadable page) — never "no text", which is an empty but returned page.
+     */
+    suspend fun recognizeDownloadedPage(
+        key: OcrCacheKey,
+        pageIndex: Int,
+        imgPath: String,
+        bytes: ByteArray,
+        language: OcrLanguage,
+        source: ReaderOcrSource,
+    ): MokuroPage? {
+        if (ocrDisabled()) return null
+        // A MOKURO-only policy keeps no results, so recognising and baking this page would be
+        // dropped on the floor; refuse instead of spending the engine on output nothing reads.
+        if (!source.persistsOcrResults) return null
+        // Pinned before recognition, like `runChapter`: the variant names the model bytes the engine
+        // holds, so reading it after would file the page under a just-created identity.
+        val variant = cacheVariant(source)
+
+        val pageBlocks = cacheManager.load(key, pageIndex, variant) ?: run {
+            // A dead engine answers an empty list; return rather than persist it as "no text".
+            if (!engine.isAvailable()) return null
+            val recognized = retryWithBackoff(times = 2) { recognizePage(bytes, language) }
+            // An opt-out after recognition must not persist a page for a feature that is now off.
+            if (ocrDisabled()) return null
+            // An empty result is not cached, exactly like `recognizeAndCache`: it usually means a
+            // degraded engine, and caching it would hide a later successful run for good. It is still
+            // baked as `"blocks": []` so a genuinely silent page can bake; provenance turns a degraded
+            // one stale on the next engine/model change.
+            if (recognized.isNotEmpty()) {
+                cacheManager.save(key, pageIndex, recognized, language.bcp47, variant)
+            }
+            recognized
+        }
+
+        val (width, height) = imageDimensions(bytes)
+        return MokuroWriter.page(imgPath = imgPath, imgWidth = width, imgHeight = height, blocks = pageBlocks)
+    }
+    // KUN <--
 
     /**
      * Runs OCR for every page of [input], persisting each page (when the policy caches results) and

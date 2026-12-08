@@ -74,6 +74,122 @@ class OcrPolicySourceWiringTest {
         // promotion really runs before the actions. Only the download path at runtime shows that.
     }
 
+    // KUN -->
+    /**
+     * The inline OCR call sites; behaviour is in `InlineChapterOcrTest` and `OcrManagerDownloadedPageTest`.
+     * This pins only that `downloadChapter` calls them in the one safe order: a session opened before
+     * the page fan-out; each page submitted from its own coroutine (never holding a download slot); the
+     * bake after `isDownloadSuccessful` and inside `runCatching`; the outcome driving `dropTask`; the
+     * session cancelled on every exit; and `.mokuro` excluded from the page count. Runtime is untested
+     * (needs a device).
+     */
+    @Test
+    fun `the download hook runs the inline OCR and bakes it after validation`() {
+        val downloader = app("data/download/Downloader.kt")
+        val chapterDownload = functionBody(downloader, "private suspend fun downloadChapter(")
+
+        fun indexOf(needle: String): Int = chapterDownload.indexOf(needle).also {
+            check(it >= 0) { "missing from downloadChapter: $needle" }
+        }
+
+        // A session is opened before the page loop (whose result the per-page submits use).
+        val started = indexOf("inlineChapterOcr.start(")
+        check(started < indexOf("pageList.forEach")) {
+            "the inline OCR session is not opened before the pages are fanned out"
+        }
+
+        // Per page, after the image was written, inside the page's own coroutine — else it stops overlapping downloads.
+        val pageCoroutine = functionBody(chapterDownload, "launch(Dispatchers.IO) {")
+        val pageBody = pageCoroutine.indexOf("getOrDownloadImage(").also {
+            check(it >= 0) { "the page coroutine no longer downloads the page" }
+        }
+        val submitted = pageCoroutine.indexOf("inlineOcr?.submit(")
+        check(submitted > pageBody) {
+            "the finished page is not submitted to inline OCR from its own download coroutine"
+        }
+
+        // After the download validated, and contained.
+        val successCheck = indexOf("isDownloadSuccessful(download, tmpDir)")
+        val bake = indexOf("inlineOcr?.bake(")
+        check(bake > successCheck) { "the bake must run after the isDownloadSuccessful guard" }
+        chapterDownload shouldContainSource """runCatching\s*\{\s*inlineOcr\?\.bake\([^)]*\)\s*==\s*true\s*\}"""
+
+        // The outcome is what the truth table acts on, and the drop branch really clears the task.
+        chapterDownload shouldContainSource """inlineBaked\s*=\s*ocrBaked"""
+        val inlineBaked = indexOf("inlineBaked = ocrBaked")
+        val dropBranch = indexOf("ocrActions.dropTask")
+        val cleared = indexOf("clearPendingChapters(")
+        check(inlineBaked < dropBranch && dropBranch < cleared) {
+            "the baked chapter's queue task is not dropped through the policy's dropTask branch"
+        }
+
+        // Every exit cancels the session, including the catch and the early returns.
+        val finallyAt = chapterDownload.lastIndexOf("finally {")
+        val cancel = indexOf("inlineOcr?.cancel()")
+        check(finallyAt in 0 until cancel) { "the inline OCR session is not cancelled in a finally" }
+
+        // A baked sidecar is chapter metadata, never a page.
+        functionBody(downloader, "private fun isDownloadSuccessful(") shouldContainSource
+            """MOKURO_EXTENSION[^\n]*->\s*false"""
+    }
+
+    /**
+     * A retry whose gate is closed never gets a session, so `bake` never deletes its stale sidecar;
+     * `Downloader` must remove the previous attempt's `.mokuro` itself, only when this run did not
+     * bake one (calls only — runtime needs a device).
+     */
+    @Test
+    fun `a run that does not bake removes a stale sidecar from the temp directory`() {
+        val downloader = app("data/download/Downloader.kt")
+        val chapterDownload = functionBody(downloader, "private suspend fun downloadChapter(")
+
+        val bake = chapterDownload.indexOf("inlineOcr?.bake(").also {
+            check(it >= 0) { "the inline OCR bake is gone" }
+        }
+        val guard = Regex("""if\s*\(!ocrBaked\)\s*\{""").find(chapterDownload)?.range?.first
+            ?: fail("there is no non-baked branch to clean up a stale sidecar")
+        val cleanup = chapterDownload.indexOf("removeStaleMokuro(").also {
+            check(it >= 0) { "a non-baking run no longer removes the previous attempt's .mokuro" }
+        }
+        check(guard > bake) { "the stale-sidecar cleanup must run after the bake decided" }
+        check(cleanup > guard) { "the stale-sidecar cleanup is outside the non-baked branch" }
+        // Inside the branch, and not behind `inlineOcr?`: the case that needs it has no session.
+        chapterDownload.substring(guard, minOf(guard + 400, chapterDownload.length))
+            .contains("removeStaleMokuro(") shouldBe true
+
+        // The post-processing window is opened around the bake and cleared on **every** exit.
+        chapterDownload shouldContainSource """download\.postProcessing\s*=\s*true"""
+        chapterDownload shouldContainSource """finally\s*\{\s*download\.postProcessing\s*=\s*false"""
+    }
+
+    /**
+     * A page's `uri`/state writes must sit inside the page-level `try`: a throwing `uri` accessor then
+     * leaves **one page** in error, not the whole chapter.
+     */
+    @Test
+    fun `a page's state writes are inside the page-level guard`() {
+        val downloader = app("data/download/Downloader.kt")
+        val page = functionBody(downloader, "private suspend fun getOrDownloadImage(")
+
+        val guardedTry = page.indexOf("return try {").also {
+            check(it >= 0) { "the page download is no longer wrapped in a try" }
+        }
+        val uriWrite = page.indexOf("page.uri =").also {
+            check(it >= 0) { "the page no longer records its file" }
+        }
+        val catch = page.indexOf("catch (e: Throwable)").also {
+            check(it >= 0) { "the page-level catch is gone" }
+        }
+        val errorPage = page.indexOf("page.status = Page.State.Error(e)")
+
+        check(guardedTry < uriWrite) { "page.uri is written before the guarded download runs" }
+        check(uriWrite < catch) {
+            "page.uri is written outside the page-level try: a throwing provider fails the chapter"
+        }
+        check(catch < errorPage) { "the page error path is not the catch of that try" }
+    }
+    // KUN <--
+
     /**
      * The mirror of the promotion: a chapter whose download **failed** must not stay
      * `WAITING_DOWNLOAD`, because nothing promotes a task whose download never succeeds and the
