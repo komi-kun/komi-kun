@@ -319,10 +319,35 @@ class SyncYomiSyncService(
     }
     // KUN <--
 
-    private fun baseHeaders(apiKey: String): Headers.Builder = Headers.Builder()
-        .add("X-API-Token", apiKey)
-        .add("X-Device-ID", syncPreferences.uniqueDeviceID())
-        .add("X-Device-Name", Build.MODEL)
+    private fun baseHeaders(apiKey: String): Headers.Builder {
+        val headers = try {
+            Headers.Builder()
+                .add("X-API-Token", apiKey)
+                .add("X-Device-ID", syncPreferences.uniqueDeviceID())
+                .add("X-Device-Name", Build.MODEL)
+        } catch (e: IllegalArgumentException) {
+            throw SyncYomiException(INVALID_SYNC_HEADER_MESSAGE)
+        }
+        // KUN -->
+        // User-defined proxy headers, sent only while the switch is on. A pair that cannot be sent,
+        // or one that names a header the client sets itself, fails the request instead of sending a
+        // duplicate or a mangled value.
+        if (!syncPreferences.clientExtraHeadersEnabled.get()) return headers
+        val pairs = try {
+            extraHeaderPairs(syncPreferences.clientExtraHeaders.get())
+        } catch (e: IllegalArgumentException) {
+            throw SyncYomiException(e.message)
+        }
+        pairs.forEach { (name, value) ->
+            try {
+                headers.add(name, value)
+            } catch (e: IllegalArgumentException) {
+                throw SyncYomiException(INVALID_EXTRA_HEADER_MESSAGE)
+            }
+        }
+        // KUN <--
+        return headers
+    }
     // SY <--
 
     // SY -->
@@ -668,6 +693,49 @@ class SyncYomiSyncService(
 }
 
 // KUN -->
+internal const val INVALID_SYNC_HEADER_MESSAGE =
+    "The sync API key or the device name has a character that cannot be sent. Enter the API key again."
+internal const val INVALID_EXTRA_HEADER_MESSAGE =
+    "An extra sync header is not a valid \"Name: value\" pair. Check the extra headers in the sync settings."
+
+internal fun clientHeaderMessage(name: String): String =
+    "The extra sync header \"$name\" is one the app sends itself. " +
+        "Remove it from the extra headers in the sync settings."
+
+/** Headers the client sets itself; an extra header with one of these names would be sent twice. */
+private val CLIENT_HEADER_NAMES = setOf("X-API-Token", "X-Device-ID", "X-Device-Name", "Content-Encoding")
+private const val CLIENT_HEADER_PREFIX = "X-Sync-"
+
+/**
+ * The name/value pairs of the comma-separated extra-headers setting.
+ *
+ * Each entry is `Name: value` and a value may not contain a comma, since the setting is one line.
+ * Throws [IllegalArgumentException] with the message to show for a pair that cannot be sent, or one
+ * that names a header the client sets itself. Ported from TachiyomiSY (jobobby04/TachiyomiSY#1711).
+ */
+internal fun extraHeaderPairs(raw: String): List<Pair<String, String>> {
+    val pairs = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    return pairs.map { pair ->
+        val separator = pair.indexOf(':')
+        if (separator <= 0) throw IllegalArgumentException(INVALID_EXTRA_HEADER_MESSAGE)
+        val name = pair.substring(0, separator).trim()
+        val value = pair.substring(separator + 1).trim()
+        val isClientHeader = CLIENT_HEADER_NAMES.any { it.equals(name, ignoreCase = true) } ||
+            name.startsWith(CLIENT_HEADER_PREFIX, ignoreCase = true)
+        if (name.isEmpty() || isClientHeader) {
+            throw IllegalArgumentException(if (isClientHeader) clientHeaderMessage(name) else INVALID_EXTRA_HEADER_MESSAGE)
+        }
+        // Let OkHttp's own header validation decide what can be sent, so the parser refuses exactly
+        // what the request builder would refuse, with the message the settings screen can show.
+        try {
+            Headers.Builder().add(name, value)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalArgumentException(INVALID_EXTRA_HEADER_MESSAGE)
+        }
+        name to value
+    }
+}
+
 /**
  * History tombstones per deletions request. The endpoint takes a list and "clear all history" can
  * queue a whole library, so the queue is sent in bounded pages: 500 keys is a few tens of kB of

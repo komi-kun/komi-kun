@@ -366,4 +366,8 @@
     <string name="pref_history_filter_reset">Reset filter</string>
     <!-- History -->
     <string name="history_reset_all_chapters_of_manga">Reset all chapters of this manga</string>
+    <!-- SyncYomi proxy headers -->
+    <string name="pref_sync_use_extra_headers">Use extra headers</string>
+    <string name="pref_sync_extra_headers">Extra headers</string>
+    <string name="pref_sync_extra_headers_summ">Enter proxy headers as \"Name: value\", separated by commas. Values can\'t contain commas</string>
 </resources>

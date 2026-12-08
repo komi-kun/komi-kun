@@ -297,4 +297,8 @@
     <string name="orphaned_downloads_delete_failed">Não foi possível eliminar os ficheiros selecionados. Verifica o acesso ao armazenamento e tenta novamente.</string>
     <string name="pref_remove_filtered_downloads">Eliminar transferências ocultas por filtros</string>
     <string name="pref_remove_filtered_downloads_summary">Apenas manga da biblioteca: um capítulo transferido ocultado por um filtro de capítulos persistente é eliminado após cerca de uma hora. O estado lido/não lido não conta, e os capítulos com marcador são respeitados. Ao ativá-la, também são incluídas as transferências já ocultas, mas só após a mesma espera.</string>
+    <!-- SyncYomi proxy headers -->
+    <string name="pref_sync_use_extra_headers">Usar cabeçalhos adicionais</string>
+    <string name="pref_sync_extra_headers">Cabeçalhos adicionais</string>
+    <string name="pref_sync_extra_headers_summ">Introduza os cabeçalhos do proxy como \"Nome: valor\", separados por vírgulas. Os valores não podem conter vírgulas</string>
 </resources>

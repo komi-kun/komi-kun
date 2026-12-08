@@ -92,6 +92,7 @@ import tachiyomi.domain.storage.service.StorageManager.Companion.directoryAccess
 import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kun.KUNMR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -766,6 +767,9 @@ data object SettingsDataScreen : SearchableSettings {
     @Composable
     private fun getSelfHostPreferences(syncPreferences: SyncPreferences): List<Preference> {
         val scope = rememberCoroutineScope()
+        // KUN -->
+        val extraHeadersEnabled by syncPreferences.clientExtraHeadersEnabled.collectAsState()
+        // KUN <--
 
         val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) {
             if (it.contents != null && it.contents.isNotEmpty()) {
@@ -825,6 +829,20 @@ data object SettingsDataScreen : SearchableSettings {
                     },
                 )
             },
+            // KUN -->
+            // Proxy headers, e.g. a Cloudflare Access service token. The values are app state, so they
+            // are never written to a backup or uploaded by a sync.
+            Preference.PreferenceItem.SwitchPreference(
+                preference = syncPreferences.clientExtraHeadersEnabled,
+                title = stringResource(KUNMR.strings.pref_sync_use_extra_headers),
+            ),
+            Preference.PreferenceItem.EditTextPreference(
+                title = stringResource(KUNMR.strings.pref_sync_extra_headers),
+                subtitle = stringResource(KUNMR.strings.pref_sync_extra_headers_summ),
+                preference = syncPreferences.clientExtraHeaders,
+                visible = extraHeadersEnabled,
+            ),
+            // KUN <--
         )
     }
 

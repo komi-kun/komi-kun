@@ -18,6 +18,24 @@ class SyncPreferences(
 ) {
     val clientHost = preferenceStore.getString("connection_sync_client_host", "https://sync.tachiyomi.org")
     val clientAPIKey = preferenceStore.getString("connection_sync_client_api_key", "")
+
+    // KUN -->
+    /**
+     * Extra headers for a proxy in front of the sync server, such as a Cloudflare Access service
+     * token. App-state keys, so the credentials never land in a backup or a sync.
+     *
+     * Ported from TachiyomiSY (jobobby04/TachiyomiSY#1711).
+     */
+    val clientExtraHeadersEnabled = preferenceStore.getBoolean(
+        Preference.appStateKey("sync_client_extra_headers_enabled"),
+        false,
+    )
+    val clientExtraHeaders = preferenceStore.getString(
+        Preference.appStateKey("sync_client_extra_headers"),
+        "",
+    )
+    // KUN <--
+
     val lastSyncTimestamp = preferenceStore.getLong(Preference.appStateKey("last_sync_timestamp"), 0L)
 
     val lastSyncEtag = preferenceStore.getString(Preference.appStateKey("sync_etag"), "")
