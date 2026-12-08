@@ -33,7 +33,9 @@ import java.util.Locale
 class EhLoginActivity : BaseActivity() {
     private val exhPreferences: ExhPreferences get() = appGraph.exhPreferences
 
-    @Inject private lateinit var network: NetworkHelper
+    // KUN -->
+    private val network: NetworkHelper get() = appGraph.networkHelper
+    // KUN <--
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
