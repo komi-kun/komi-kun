@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import eu.kanade.tachiyomi.data.sync.dropTombstonedHistory
+import eu.kanade.tachiyomi.data.sync.fullSyncDue
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.PUT
@@ -33,10 +34,8 @@ import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.history.repository.PendingHistoryDeletion
 import tachiyomi.i18n.MR
 import kotlin.time.Clock
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 
 // KUN -->
 /**
@@ -125,7 +124,6 @@ class SyncYomiSyncService(
         // library), so they use `syncClient` below.
         val QUICK_TIMEOUT = 30.seconds
         // KUN <--
-        val FULL_SYNC_INTERVAL = 24.hours
         // SY <--
     }
     // KMK <--
@@ -285,13 +283,21 @@ class SyncYomiSyncService(
     }
 
     /**
-     * A full library is needed on the first sync, when the server asks for it, and once a day as a safety net.
+     * A full library is needed on the first sync, when the server asks for it, and once a week as a
+     * safety net.
      */
     override suspend fun needsFullSync(): Boolean {
         if (!supportsV2()) return true
-        if (syncPreferences.syncCursor.get() == 0L || syncPreferences.fullSyncRequested.get()) return true
-        val lastFull = syncPreferences.lastFullSync.get()
-        return lastFull == 0L || Clock.System.now() - Instant.fromEpochMilliseconds(lastFull) > FULL_SYNC_INTERVAL
+        // KUN -->
+        // A weekly net instead of a daily one (ported from TachiyomiSY #1708): a full upload costs a
+        // whole library per request, so repeating it every day costs more than the net is worth.
+        // KUN <--
+        return fullSyncDue(
+            cursor = syncPreferences.syncCursor.get(),
+            fullRequested = syncPreferences.fullSyncRequested.get(),
+            lastFullSyncMillis = syncPreferences.lastFullSync.get(),
+            now = Clock.System.now(),
+        )
     }
 
     /**
