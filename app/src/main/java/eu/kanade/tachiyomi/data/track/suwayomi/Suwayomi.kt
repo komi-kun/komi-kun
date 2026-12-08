@@ -82,7 +82,7 @@ class Suwayomi(id: Long) : BaseTracker(id, "Suwayomi"), EnhancedTracker {
         saveCredentials("user", "pass")
     }
 
-    override fun getAcceptedSources(): List<String> = listOf("eu.kanade.tachiyomi.extension.all.tachidesk.Tachidesk")
+    override fun getAcceptedSources(): List<Long> = listOf(3100117499901280806L)
 
     override suspend fun match(manga: DomainManga): TrackSearch? {
         return try {
