@@ -46,10 +46,12 @@ class OrphanedDownloadCleanerImplTest {
     private val source = mockk<Source>(relaxed = true)
 
     init {
-        // `DownloadProvider.getSourceDirName` is `buildValidFilename(source.toString())`, so this is
-        // what makes the folder names under test deterministic.
+        // `DownloadProvider.getSourceDirName` is `buildValidFilename(source.displayName)`, which for a
+        // source implementing `Source` directly is `<name> (<LANG>)` — never the object's `toString()`,
+        // which changes on every launch. This is what makes the folder names under test deterministic.
         every { source.id } returns SOURCE_ID
-        every { source.toString() } returns SOURCE_NAME
+        every { source.name } returns SOURCE_NAME
+        every { source.lang } returns "en"
     }
 
     private fun cleaner() = OrphanedDownloadCleanerImpl(
@@ -177,10 +179,11 @@ class OrphanedDownloadCleanerImplTest {
         // manga folder; `Other` is a different folder and must not be read.
         val otherSource = mockk<Source>(relaxed = true)
         every { otherSource.id } returns 2L
-        every { otherSource.toString() } returns SOURCE_NAME.lowercase()
+        every { otherSource.name } returns SOURCE_NAME.lowercase()
+        every { otherSource.lang } returns "en"
         // The fixture premise: both sources render one folder ignoring case.
-        provider.getSourceDirName(source) shouldBe SOURCE_NAME
-        provider.getSourceDirName(otherSource) shouldBe SOURCE_NAME.lowercase()
+        provider.getSourceDirName(source) shouldBe "$SOURCE_NAME (EN)"
+        provider.getSourceDirName(otherSource) shouldBe "${SOURCE_NAME.lowercase()} (EN)"
         val removedManga = manga(id = 1, title = "Title")
         val sameFolderManga = manga(id = 3, sourceId = 2, title = "title")
         val otherFolderManga = manga(id = 4, title = "Other")
