@@ -4,8 +4,12 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
+import eu.kanade.tachiyomi.data.sync.ItemId
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SyncManager
+import eu.kanade.tachiyomi.data.sync.SyncedItem
+import eu.kanade.tachiyomi.data.sync.decodeSyncedItems
+import eu.kanade.tachiyomi.data.sync.encodeEntries
 import eu.kanade.tachiyomi.data.sync.parsePendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
 import kotlinx.coroutines.flow.Flow
@@ -295,6 +299,27 @@ class SyncPreferences(
             pendingDeletedMangaKeys.set((kept + deletions).mapTo(mutableSetOf()) { it.encode() })
         }
     }
+
+    // KUN -->
+    /** The records of the client-defined sync items this device last synced, as stored entries. */
+    private val syncedItemEntries = preferenceStore.getStringSet(
+        Preference.appStateKey("sync_synced_items"),
+        emptySet(),
+    )
+
+    internal fun syncedItems(): Map<ItemId, SyncedItem> = decodeSyncedItems(syncedItemEntries.get())
+
+    internal fun setSyncedItems(items: Map<ItemId, SyncedItem>) = syncedItemEntries.set(items.encodeEntries())
+
+    /**
+     * Forgets every synced item and asks for a full sync: the records describe an item store this
+     * device no longer trusts, and only a full answer re-establishes what the server holds.
+     */
+    fun resetSyncedItems() {
+        syncedItemEntries.delete()
+        fullSyncRequested.set(true)
+    }
+    // KUN <--
 
     /**
      * Empties every queued tombstone. Called when the configured sync server changes: a deletion

@@ -28,5 +28,12 @@ data class Backup(
     // numbers". A server that predates the field sends none, and the full-snapshot heuristic
     // remains the fallback for it.
     @ProtoNumber(11000) var deletions: List<BackupDeletedItem> = emptyList(),
+    /**
+     * The client-defined sync items a server that lists the `items` capability stores. Ported from
+     * TachiyomiSY (jobobby04/TachiyomiSY#1723) at fork number `10004` (upstream's own field is in
+     * SyncYomi's `11000-11099` band, which this fork reserves for the v2 envelope): `10003` stays
+     * free for the source-categories item work that follows.
+     */
+    @ProtoNumber(10004) var syncItems: List<BackupSyncItem> = emptyList(),
     // KUN <--
 )

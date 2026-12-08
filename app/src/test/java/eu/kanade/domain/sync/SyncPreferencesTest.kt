@@ -1,6 +1,8 @@
 package eu.kanade.domain.sync
 
+import eu.kanade.tachiyomi.data.sync.ItemId
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.SyncedItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -187,6 +189,24 @@ class SyncPreferencesTest {
         prefs.forgetDeletedManga(sent)
 
         assertEquals(listOf(PendingMangaDeletion("3|/c", 700)), prefs.pendingMangaDeletions())
+    }
+
+    @Test
+    fun `the synced items start empty and are stored and reset`() {
+        val prefs = syncPreferences(syncService = 1)
+        assertEquals(emptyMap<ItemId, SyncedItem>(), prefs.syncedItems())
+
+        val items = mapOf(
+            ItemId("sy.x", "uid:7") to SyncedItem(version = 3, modifiedAt = 1_700_000_000, content = byteArrayOf(9, 3, 5)),
+            ItemId("sy.x", "list") to SyncedItem(version = 2, modifiedAt = 10, content = byteArrayOf()),
+        )
+        prefs.setSyncedItems(items)
+        assertEquals(items, prefs.syncedItems())
+
+        prefs.resetSyncedItems()
+        assertEquals(emptyMap<ItemId, SyncedItem>(), prefs.syncedItems())
+        // the item store is no longer trusted, so only a full answer re-establishes it
+        assertEquals(true, prefs.fullSyncRequested.get())
     }
 
     @Test
