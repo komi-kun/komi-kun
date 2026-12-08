@@ -77,8 +77,8 @@ internal fun WebGpuViewerSettings(viewModel: ReaderSettingsViewModel) {
     }
 
     val resolved by viewModel.readingMode.collectAsState()
-    val dualPageView by viewModel.preferences.dualPageView.collectAsState()    if (resolved == ReadingMode.LEFT_TO_RIGHT || resolved == ReadingMode.RIGHT_TO_LEFT) {
-
+    val dualPageView by viewModel.preferences.dualPageView.collectAsState()
+    if (resolved == ReadingMode.LEFT_TO_RIGHT || resolved == ReadingMode.RIGHT_TO_LEFT) {
         SettingsChipRow(MR.strings.pref_dual_page_view) {
             ReaderPreferences.DualPageView.entries.map {
                 FilterChip(

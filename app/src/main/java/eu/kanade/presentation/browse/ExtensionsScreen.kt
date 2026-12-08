@@ -777,7 +777,6 @@ private fun ExtensionItemContentPreview() {
 }
 // KMK <--
 
-
 @Composable
 fun UnsupportedExtensionDialog(
     onDismissRequest: () -> Unit,

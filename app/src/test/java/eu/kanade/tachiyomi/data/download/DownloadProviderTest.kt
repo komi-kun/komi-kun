@@ -107,7 +107,6 @@ class DownloadProviderTest {
         names shouldContain "$escaped.cbz"
     }
 
-=======
     @ParameterizedTest
     @MethodSource("blankScanlators")
     fun `names chapters with a blank scanlator as ones without`(scanlator: String) {
