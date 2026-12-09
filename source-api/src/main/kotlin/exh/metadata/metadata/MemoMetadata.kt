@@ -41,7 +41,12 @@ data class SyMetadata(val json: JsonObject)
 fun JsonObject.withSyMetadata(metadata: JsonObject): JsonObject =
     JsonObject(this + mapOf(MEMO_METADATA_KEY to metadata))
 
-fun JsonObject.syMetadata(): SyMetadata? = this[MEMO_METADATA_KEY]?.jsonObject?.let(::SyMetadata)
+// KUN -->
+// Safe cast: the memo may come from a peer (sync/backup) that wrote the key as a JSON string
+// (SQLite >= 3.54 stores a subquery-valued json_set argument that way). `.jsonObject` would throw
+// a ClassCastException and abort the whole restore; treat any non-object value as absent instead.
+fun JsonObject.syMetadata(): SyMetadata? = (this[MEMO_METADATA_KEY] as? JsonObject)?.let(::SyMetadata)
+// KUN <--
 
 // KUN -->
 fun JsonObject.syMetadataUploader(): String? =

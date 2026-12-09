@@ -129,6 +129,18 @@ class BackupFlatMetadataTest {
         }
     }
 
+    @Test
+    fun `a stringified SY metadata value is treated as absent instead of crashing`() {
+        // A peer may have folded via SQLite >= 3.54, which writes a subquery-valued json_set
+        // argument as an escaped JSON string; the reader must not throw on it.
+        val memo = JsonObject(mapOf(MEMO_KEY to JsonPrimitive("""{"uploader":"u"}""")))
+
+        memo.syMetadata() shouldBe null
+        memo.raiseMetadata(EHentaiSearchMetadata::class) shouldBe null
+        memo.syMetadataTagsTitles().first shouldBe emptyList()
+        memo.syMetadataTagsTitles().second shouldBe emptyList()
+    }
+
     private companion object {
         // Duplicated on purpose: this literal is the on-wire memo key the rest of the app reads.
         const val MEMO_KEY = "tachiyomi.sy.metadata"
