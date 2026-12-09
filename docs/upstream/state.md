@@ -195,7 +195,7 @@ an `AI checked 2026-12-09` note in `cherrypick_log.md`:
   loader).
 - **Deferred / subsumed (8 `?`).** `d705f8928d` (test churn inside `6bb1b8a360`), `f71d29ad8d`
   (spotless), `cb55335ffa` (imports), `dc7fe8dedb` (the SY-metadata→memo refactor, ~60-file churn),
-  `a354d8e4a0` (marker prose, file absent), `31facfdeaf` (SY's `AGENTS.md`), `776c4e7b00` (subsumed by
+  `a354d8e4a0` (marker prose), `31facfdeaf` (SY's `AGENTS.md`), `776c4e7b00` (subsumed by
   the KUN restore path), `b32a72ab35` (not needed — the fork's `createSourcePagingSource` already returns
   a fresh paging source).
 - **Fork-owned / inapplicable (25 `X`, komikku).** `ef838f3420` (fork's single-repo versioning),
@@ -208,6 +208,13 @@ an `AI checked 2026-12-09` note in `cherrypick_log.md`:
   `b76f0a8bb6`, `593094c5c7` (fork-owned or inapplicable). A few of these — notably `bb9480a9c1` and
   `f688c2278f` — **need a decision** if the fork ever adopts the SY-placement layout or rewrites the
   script, so re-open them then rather than re-litigating now.
+
+A follow-up PR on branch `chore/upstream-deferred-2026-12` has now handled the 14 remaining `?` deferrals
+above — the 15th, `776c4e7b00`, already landed as `O` in PR #120 — and `cherrypick_log.md` records the
+final disposition on each row: one `Partial` port (`e1622b99af`, whose retry-of-a-failed-decode invariant
+was taken into the KUN `HttpPageLoader.retryPage` while its per-page lock and permit stay fork-native),
+`b32a72ab35` confirmed already present and marked `O`, and the remaining 12 SKIP (fork-ahead, fork-owned,
+or test / formatting churn).
 
 ## 6. `library_removal` is redundant — the fork's removal sync came first
 
