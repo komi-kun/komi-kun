@@ -70,7 +70,7 @@ class MigrateMangaUseCase(
         try {
             updateMangaFromRemote(
                 manga = target,
-                fetchChapters = true,
+                updateChapters = true,
                 // SY -->
                 throttleFunc = throttleFunc,
                 // SY <--

@@ -31,7 +31,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.PagedSettings
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView.ZoomStartPosition
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.collectChanges
-import eu.kanade.tachiyomi.ui.reader.viewer.mouseWheelPaging
+import eu.kanade.tachiyomi.ui.reader.viewer.mouseWheelInput
 import eu.kanade.tachiyomi.ui.reader.viewer.position
 import eu.kanade.tachiyomi.util.view.isVisibleOnScreen
 import kotlinx.coroutines.MainScope
@@ -270,7 +270,16 @@ abstract class PagerViewer(
         }
         AndroidView(
             factory = { context -> DisallowInterceptBarrier(context).apply { addView(pager) } },
-            modifier = modifier.mouseWheelPaging(this),
+            modifier = modifier.mouseWheelInput(this),
+        )
+    }
+
+    override fun zoomBy(factor: Float, focus: Offset) {
+        val holder = (tracker.currentPage as? ReaderPage)?.let(::getPageHolder) ?: return
+        holder.zoomBy(
+            factor = factor,
+            x = focus.x + pager.scrollX - holder.left,
+            y = focus.y + pager.scrollY - holder.top,
         )
     }
 

@@ -87,7 +87,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -349,6 +348,10 @@ class ReaderViewModel(
      */
     private var loader: ChapterLoader? = null
 
+    /** The chapter of the page last selected, the only one that loads ahead. */
+    @Volatile
+    private var activeChapter: ReaderChapter? = null
+
     /**
      * The time the chapter was started reading
      */
@@ -505,24 +508,6 @@ class ReaderViewModel(
             }
             .launchIn(viewModelScope)
 
-        // SY -->
-        state.mapLatest { it.ehAutoscrollFreq }
-            .distinctUntilChanged()
-            .drop(1)
-            .onEach { text ->
-                val parsed = text.toDoubleOrNull()
-
-                if (parsed == null || parsed <= 0 || parsed > 9999) {
-                    readerPreferences.autoscrollInterval.set(-1f)
-                    mutableState.update { it.copy(isAutoScrollEnabled = false) }
-                } else {
-                    readerPreferences.autoscrollInterval.set(parsed.toFloat())
-                    mutableState.update { it.copy(isAutoScrollEnabled = true) }
-                }
-            }
-            .launchIn(viewModelScope)
-        // SY <--
-
         if (hasValidArgs) {
             // KUN -->
             initJob = viewModelScope.launch { init() }
@@ -617,7 +602,6 @@ class ReaderViewModel(
                     null
                 }
                 val relativeTime = uiPreferences.relativeTime.get()
-                val autoScrollFreq = readerPreferences.autoscrollInterval.get()
                 // SY <--
                 // KUN -->
                 if (mangaId != requestedMangaId) return@withContext
@@ -630,13 +614,7 @@ class ReaderViewModel(
                         meta = metadata,
                         mergedManga = mergedManga,
                         dateRelativeTime = relativeTime,
-                        ehAutoscrollFreq = if (autoScrollFreq == -1f) {
-                            ""
-                        } else {
-                            autoScrollFreq.toString()
-                        },
-                        isAutoScrollEnabled = autoScrollFreq != -1f,
-                        // SY <--
+                        /* SY <-- */
                     )
                 }
                 // KUN -->
@@ -650,6 +628,7 @@ class ReaderViewModel(
                     chapterCache = chapterCache,
                     appScope = appScope,
                     canLoadAhead = ::canLoadAhead,
+                    isBeingRead = { it === activeChapter },
                     manga = manga,
                     source = source,
                     // SY -->
@@ -883,6 +862,8 @@ class ReaderViewModel(
 
         val selectedChapter = page.chapter
         val pages = selectedChapter.pages ?: return
+        activeChapter = selectedChapter
+        selectedChapter.pageLoader?.onPageSelected(page)
 
         // Save last page read and mark as read if needed
         updateChapterProgress(selectedChapter, page/* SY --> */, hasExtraPage/* SY <-- */)
@@ -909,7 +890,7 @@ class ReaderViewModel(
         val nextChapter = state.value.viewerChapters?.nextChapter?.chapter ?: return
 
         // KMK -->
-        val mangas = state.value.mergedManga ?: mapOf(manga.id to manga)
+        val mangas = state.value.mergedManga?.takeIf { it.isNotEmpty() } ?: mapOf(manga.id to manga)
         val nextChapterManga = mangas[nextChapter.mangaId] ?: return
         // KMK <--
 
@@ -1389,32 +1370,12 @@ class ReaderViewModel(
         mutableState.update { it.copy(doublePages = doublePages) }
     }
 
-    fun openAutoScrollHelpDialog() {
-        mutableState.update { it.copy(dialog = Dialog.AutoScrollHelp) }
-    }
-
-    fun openAutoScrollGesturesHelpDialog() {
-        mutableState.update { it.copy(dialog = Dialog.AutoScrollGesturesHelp) }
-    }
-
-    fun openAutoScrollGestureToastsHelpDialog() {
-        mutableState.update { it.copy(dialog = Dialog.AutoScrollGestureToastsHelp) }
-    }
-
     fun openBoostPageHelp() {
         mutableState.update { it.copy(dialog = Dialog.BoostPageHelp) }
     }
 
     fun openRetryAllHelp() {
         mutableState.update { it.copy(dialog = Dialog.RetryAllHelp) }
-    }
-
-    fun toggleAutoScroll(enabled: Boolean) {
-        mutableState.update { it.copy(autoScroll = enabled) }
-    }
-
-    fun setAutoScrollFrequency(frequency: String) {
-        mutableState.update { it.copy(ehAutoscrollFreq = frequency) }
     }
     // SY <--
 
@@ -1797,9 +1758,6 @@ class ReaderViewModel(
         val indexChapterToShift: Long? = null,
         val doublePages: Boolean = false,
         val dateRelativeTime: Boolean = true,
-        val autoScroll: Boolean = false,
-        val isAutoScrollEnabled: Boolean = false,
-        val ehAutoscrollFreq: String = "",
         // SY <--
     ) {
         val currentChapter: ReaderChapter?
@@ -1826,9 +1784,6 @@ class ReaderViewModel(
         ) : Dialog
 
         // SY -->
-        data object AutoScrollHelp : Dialog
-        data object AutoScrollGesturesHelp : Dialog
-        data object AutoScrollGestureToastsHelp : Dialog
         data object RetryAllHelp : Dialog
         data object BoostPageHelp : Dialog
         // SY <--

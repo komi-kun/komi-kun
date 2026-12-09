@@ -19,6 +19,7 @@ data class BackupOptions(
     // SY -->
     val customInfo: Boolean = true,
     val savedSearchesFeeds: Boolean = true,
+    val sourceCategories: Boolean = true,
     // SY <--
 ) {
 
@@ -36,11 +37,12 @@ data class BackupOptions(
         // SY -->
         customInfo,
         savedSearchesFeeds,
+        sourceCategories,
         // SY <--
     )
 
     fun canCreate() =
-        libraryEntries || categories || appSettings || extensionStores || sourceSettings || savedSearchesFeeds
+        libraryEntries || categories || appSettings || extensionStores || sourceSettings || savedSearchesFeeds || sourceCategories
 
     companion object {
         val libraryOptions = listOf(
@@ -92,6 +94,11 @@ data class BackupOptions(
                 getter = BackupOptions::savedSearchesFeeds,
                 setter = { options, enabled -> options.copy(savedSearchesFeeds = enabled) },
             ),
+            Entry(
+                label = SYMR.strings.source_categories,
+                getter = BackupOptions::sourceCategories,
+                setter = { options, enabled -> options.copy(sourceCategories = enabled) },
+            ),
             // SY <--
         )
 
@@ -133,6 +140,10 @@ data class BackupOptions(
             // SY -->
             customInfo = array[10],
             savedSearchesFeeds = array[11],
+            // KUN -->
+            // A backup job queued before this option existed carries no index 12; default it on.
+            sourceCategories = array.getOrElse(12) { true },
+            // KUN <--
             // SY <--
         )
     }

@@ -1,15 +1,23 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
+import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.requireView
+import androidx.compose.ui.unit.IntSize
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.ocr.OcrViewport
+import kotlin.math.pow
 
 /**
  * Interface for implementing a viewer.
@@ -70,6 +78,21 @@ interface Viewer {
      */
     fun moveDown() = moveForward()
     // KUN <--
+
+    /**
+     * Zooms by [factor] around [focus], in pixels of the viewer's content, at once like a step of a pinch.
+     */
+    fun zoomBy(factor: Float, focus: Offset) {}
+
+    /**
+     * Whether this viewer scrolls through its pages, with [scrollBy], rather than turning them.
+     */
+    val isScrollable: Boolean get() = false
+
+    /**
+     * Scrolls by [distance] pixels, at once, if [isScrollable].
+     */
+    fun scrollBy(distance: Float) {}
 }
 
 /**
@@ -79,29 +102,49 @@ interface Viewer {
 val LocalPageColorFilter = compositionLocalOf<ColorFilter?> { null }
 
 /**
- * Turns pages with the mouse wheel instead of letting the content scroll.
- *
- * For the viewers whose pages do not scroll on their own: the pager and the WebGPU ones. The long strip
- * deliberately does not apply it - its `RecyclerView` scrolls the strip natively, and a wheel notch turning
- * one page there would fight that scroll.
+ * Zooms with Ctrl and the mouse wheel, and otherwise scrolls with it, or turns pages in a viewer that doesn't scroll.
  */
-fun Modifier.mouseWheelPaging(viewer: Viewer): Modifier = pointerInput(viewer) {
-    awaitPointerEventScope {
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            if (event.type != PointerEventType.Scroll) continue
-            val delta = event.changes.first().scrollDelta.y
-            when {
-                // KUN -->
-                // The wheel is a vertical input in the fork, so it pans the current page before it
-                // turns it, exactly as the super-class motion handler it replaces did. For every
-                // viewer that cannot pan the two calls are moveForward()/moveBackward().
-                delta > 0 -> viewer.moveDown()
-                delta < 0 -> viewer.moveUp()
-                // KUN <--
-                else -> continue
-            }
-            event.changes.forEach { it.consume() }
-        }
+fun Modifier.mouseWheelInput(viewer: Viewer): Modifier = this then MouseWheelInputElement(viewer)
+
+private data class MouseWheelInputElement(val viewer: Viewer) : ModifierNodeElement<MouseWheelInputNode>() {
+    override fun create() = MouseWheelInputNode(ViewerEasing(viewer))
+
+    override fun update(node: MouseWheelInputNode) {
+        if (node.easing.viewer != viewer) node.easing = ViewerEasing(viewer)
     }
+}
+
+private class MouseWheelInputNode(var easing: ViewerEasing) : Modifier.Node(), PointerInputModifierNode {
+
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        // The initial pass comes before the content's own handling, so the wheel never scrolls it as well
+        if (pass != PointerEventPass.Initial || pointerEvent.type != PointerEventType.Scroll) return
+        val change = pointerEvent.changes.first()
+        val delta = change.scrollDelta.y
+        if (delta == 0f) return
+
+        val viewer = easing.viewer
+        when {
+            // Zooms in by 1.25x for each notch the wheel turns up, and out by as much for each notch down
+            pointerEvent.keyboardModifiers.isCtrlPressed -> {
+                easing.zoomBy(1.25f.pow(-delta), change.position, coroutineScope)
+            }
+            // As far for a notch as the system scrolls views
+            viewer.isScrollable -> {
+                val scrollFactor = ViewConfiguration.get(requireView().context).scaledVerticalScrollFactor
+                easing.scrollBy(delta * scrollFactor, coroutineScope)
+            }
+            // KUN -->
+            // The wheel is a vertical input in the fork, so it pans the current page before it turns it, exactly
+            // as the super-class motion handler it replaces did. For every viewer that cannot pan the two calls
+            // are moveForward()/moveBackward().
+            delta > 0 -> viewer.moveDown()
+            else -> viewer.moveUp()
+            // KUN <--
+        }
+        // Every wheel event, as once one is consumed Compose stops passing that pointer's events to an embedded view
+        pointerEvent.changes.forEach { it.consume() }
+    }
+
+    override fun onCancelPointerInput() {}
 }

@@ -123,7 +123,7 @@ class ReaderSettingsViewModel(
         // KUN -->
         preferences.ocrOverlayEnabled,
         preferences.pageTransitionsWebtoon,
-        preferences.autoscrollInterval,
+        preferences.autoScrollInterval,
         preferences.smoothAutoScroll,
         preferences.autoscrollGesturesEnabled,
         preferences.autoscrollGestureToastsEnabled,
@@ -146,7 +146,7 @@ class ReaderSettingsViewModel(
             // KUN -->
             ocrOverlayEnabled = ocrOverlayEnabled.get(),
             usePageTransitionsWebtoon = pageTransitionsWebtoon.get(),
-            autoscrollInterval = autoscrollInterval.get(),
+            autoscrollInterval = autoScrollInterval.get().toFloat(),
             smoothAutoScroll = smoothAutoScroll.get(),
             autoscrollGesturesEnabled = autoscrollGesturesEnabled.get(),
             autoscrollGestureToastsEnabled = autoscrollGestureToastsEnabled.get(),

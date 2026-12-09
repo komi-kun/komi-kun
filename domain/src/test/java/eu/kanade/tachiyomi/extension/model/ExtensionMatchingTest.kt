@@ -192,6 +192,9 @@ class ExtensionMatchingTest {
         contact = ExtensionStore.Contact(website = "", discord = null),
         isLegacy = true,
         extensionListUrl = null,
+        // KUN -->
+        iconUrl = null,
+        // KUN <--
     )
 
     private val yuzono = store("yuzono", YUZONO_KEY)

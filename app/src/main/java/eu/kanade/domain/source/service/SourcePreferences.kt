@@ -119,6 +119,12 @@ class SourcePreferences(
 
     val sourcesTabCategoriesFilter = preferenceStore.getBoolean("sources_tab_categories_filter", false)
 
+    // KUN -->
+    // SY's field is typed `Preference<Boolean>`; this file declares the surrounding preferences
+    // without an explicit type.
+    val sourcesTabShowCategoryCounts = preferenceStore.getBoolean("sources_tab_category_counts", false)
+    // KUN <--
+
     val sourcesTabSourcesInCategories = preferenceStore.getStringSet("sources_tab_source_categories", mutableSetOf())
 
     val dataSaver = preferenceStore.getEnum("data_saver", DataSaver.NONE)

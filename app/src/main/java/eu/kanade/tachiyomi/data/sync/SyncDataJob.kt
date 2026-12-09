@@ -3,14 +3,19 @@ package eu.kanade.tachiyomi.data.sync
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dev.zacsweers.metro.Inject
@@ -24,6 +29,7 @@ import eu.kanade.tachiyomi.util.system.isOnline
 import eu.kanade.tachiyomi.util.system.isRunning
 import eu.kanade.tachiyomi.util.system.setForegroundSafely
 import eu.kanade.tachiyomi.util.system.workManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
 import mihon.app.di.AppGraph
@@ -36,6 +42,7 @@ import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.sync.repository.SyncRepository
 import java.util.concurrent.TimeUnit
@@ -83,6 +90,12 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
     @Inject private lateinit var sourceManager: SourceManager
 
     @Inject private lateinit var savedSearchRepository: SavedSearchRepository
+
+    @Inject private lateinit var sourceCategoryRepository: SourceCategoryRepository
+
+    @Inject private lateinit var pendingTombstones: PendingTombstones
+
+    @Inject private lateinit var chapterActions: SyncChapterActions
     // KUN <--
 
     @Inject private lateinit var backupCreatorFactory: BackupCreator.Factory
@@ -93,11 +106,16 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
 
     override suspend fun doWork(): Result {
         graph.inject(this)
-        if (tags.contains(TAG_AUTO)) {
+        // KUN -->
+        // An automatic run may be retried when it fails on the connection; a manual one is the user
+        // waiting for an answer and always reports its outcome as it is.
+        val automatic = tags.contains(TAG_AUTO)
+        // KUN <--
+        if (automatic) {
             if (!context.isOnline()) {
                 return Result.retry()
             }
-            // Find a running manual worker. If exists, try again later
+            // Find a running manual worker. If exists, try again next time
             if (context.workManager.isRunning(TAG_MANUAL)) {
                 return Result.retry()
             }
@@ -110,7 +128,8 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
         setForegroundSafely()
 
         return try {
-            SyncManager(
+            // KUN -->
+            val outcome = SyncManager(
                 context = context,
                 syncRepository = syncRepository,
                 chapterRepository = chapterRepository,
@@ -123,6 +142,9 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                 downloadManager = downloadManager,
                 sourceManager = sourceManager,
                 savedSearchRepository = savedSearchRepository,
+                sourceCategoryRepository = sourceCategoryRepository,
+                pendingTombstones = pendingTombstones,
+                chapterActions = chapterActions,
                 // KUN <--
                 backupCreatorFactory = backupCreatorFactory,
                 notifier = notifier,
@@ -134,13 +156,21 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                 forcePush = inputData.forcePushRequested(),
                 // KUN <--
             )
-            Result.success()
-            // SY -->
+            // KUN -->
+            // A connectivity failure is retried by WorkManager (bounded); anything else is left for
+            // the next scheduled run, as before.
+            resultOf(outcome, automatic)
+            // KUN <--
         } catch (e: OutOfMemoryError) {
             logcat(LogPriority.ERROR, e)
             notifier.showSyncError("Not enough memory to sync this library")
             Result.success()
             // SY <--
+        } catch (e: CancellationException) {
+            // KUN -->
+            // A cancelled run is not a failure: WorkManager must see it as cancelled, not retried.
+            // KUN <--
+            throw e
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
             notifier.showSyncError(e.message)
@@ -151,6 +181,11 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
             // KMK <--
         }
     }
+
+    // KUN -->
+    private fun resultOf(outcome: SyncOutcome, automatic: Boolean): Result =
+        if (shouldRetrySync(outcome, automatic, runAttemptCount)) Result.retry() else Result.success()
+    // KUN <--
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
         return ForegroundInfo(
@@ -168,6 +203,34 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
         private const val TAG_JOB = "SyncDataJob"
         private const val TAG_AUTO = "$TAG_JOB:auto"
         const val TAG_MANUAL = "$TAG_JOB:manual"
+        // KUN -->
+        private const val BACKOFF_DELAY_MINUTES = 1L
+
+        /**
+         * An automatic run only starts with a connection, so it waits for one instead of being
+         * started without and failing at once; its retries then back off exponentially.
+         */
+        private fun <B : WorkRequest.Builder<B, *>> B.retryWhenConnected(): B =
+            setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+
+        internal fun oneTimeRequest(
+            manual: Boolean,
+            forceFull: Boolean = false,
+            forcePush: Boolean = false,
+        ): OneTimeWorkRequest =
+            OneTimeWorkRequestBuilder<SyncDataJob>()
+                .let { if (manual) it else it.retryWhenConnected() }
+                .addTag(TAG_JOB)
+                .addTag(if (manual) TAG_MANUAL else TAG_AUTO)
+                .setInputData(
+                    workDataOf(
+                        FORCE_FULL_SYNC_KEY to forceFull,
+                        FORCE_PUSH_SYNC_KEY to forcePush,
+                    ),
+                )
+                .build()
+        // KUN <--
 
         suspend fun isRunning(context: Context): Boolean {
             return context.workManager.isRunning(TAG_JOB)
@@ -190,6 +253,9 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                     10,
                     TimeUnit.MINUTES,
                 )
+                    // KUN -->
+                    .retryWhenConnected()
+                    // KUN <--
                     .addTag(TAG_JOB)
                     .addTag(TAG_AUTO)
                     .build()
@@ -215,18 +281,9 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                 return
             }
             val tag = if (manual) TAG_MANUAL else TAG_AUTO
-            val request = OneTimeWorkRequestBuilder<SyncDataJob>()
-                .addTag(TAG_JOB)
-                .addTag(tag)
-                // KUN -->
-                .setInputData(
-                    workDataOf(
-                        FORCE_FULL_SYNC_KEY to forceFull,
-                        FORCE_PUSH_SYNC_KEY to forcePush,
-                    ),
-                )
-                // KUN <--
-                .build()
+            // KUN -->
+            val request = oneTimeRequest(manual = manual, forceFull = forceFull, forcePush = forcePush)
+            // KUN <--
             // KUN -->
             // A force request must not be dropped because a normal manual sync is still queued
             // under the same unique name; KEEP would silently keep the older request.

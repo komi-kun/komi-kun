@@ -3,8 +3,6 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 import android.graphics.ColorFilter
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.animation.LinearInterpolator
-import android.widget.Toast
 import androidx.annotation.ColorInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -31,23 +29,15 @@ import eu.kanade.tachiyomi.ui.reader.viewer.LongStripSettings
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.collectChanges
-import eu.kanade.tachiyomi.util.system.toast
+import eu.kanade.tachiyomi.ui.reader.viewer.mouseWheelInput
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import mihon.app.di.appGraph
-import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
-import tachiyomi.i18n.MR
-import tachiyomi.i18n.sy.SYMR
 import java.util.Collections
-import java.util.Locale
 import java.util.WeakHashMap
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToLong
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Implementation of a [Viewer] to display pages with a [RecyclerView].
@@ -136,18 +126,6 @@ class WebtoonViewer(
     val currentPage: Any?
         get() = tracker.currentPage
 
-    // SY -->
-    private var autoScrollEnabled = false
-    private var autoScrollPaused = false
-    private var autoScrollHasRuntimeSpeedOverride = false
-    private var autoScrollIntervalMillis = DEFAULT_AUTO_SCROLL_INTERVAL_MILLIS
-    private var interruptAutoScrollDelay = false
-    private var autoScrollToast: Toast? = null
-    private var autoScrollUiBlocked = false
-    private var autoScrollGesturesEnabled = true
-    private var autoScrollGestureToastsEnabled = true
-    // SY <--
-
     private val threshold: Int =
         // KMK -->
         readerPreferences
@@ -233,13 +211,10 @@ class WebtoonViewer(
             false
         }
         // SY -->
-        recycler.autoScrollTogglePauseListener = ::toggleAutoScrollPause
-        recycler.autoScrollActivateListener = ::startAutoScrollFromGesture
-        recycler.autoScrollStopListener = ::stopAutoScroll
-        recycler.autoScrollSpeedChangeListener = ::adjustAutoScrollSpeed
-        recycler.autoScrollInteractionListener = {
-            interruptAutoScrollDelay = true
-        }
+        recycler.autoScrollTogglePauseListener = activity::toggleAutoScrollPause
+        recycler.autoScrollActivateListener = activity::startAutoScrollFromGesture
+        recycler.autoScrollStopListener = activity::stopAutoScrollFromGesture
+        recycler.autoScrollSpeedChangeListener = activity::changeAutoScrollSpeed
         // SY <--
 
         settingsViewModel.general.collectChanges(scope) { old, new ->
@@ -345,7 +320,25 @@ class WebtoonViewer(
             pageColorFilter = pageFilter
             pageViews.forEach { it.pageColorFilter = pageFilter }
         }
-        AndroidView(factory = { frame }, modifier = modifier)
+        AndroidView(
+            factory = { frame },
+            modifier = modifier.mouseWheelInput(this),
+        )
+    }
+
+    // The pinch's own step, which zooms around the centre rather than the focus
+    override fun zoomBy(factor: Float, focus: Offset) = recycler.onScale(factor)
+
+    override val isScrollable = true
+
+    /** The fraction of a pixel [scrollBy] couldn't scroll yet, as the recycler only scrolls whole ones. */
+    private var scrollRemainder = 0f
+
+    override fun scrollBy(distance: Float) {
+        scrollRemainder += distance
+        val pixels = scrollRemainder.toInt()
+        scrollRemainder -= pixels
+        recycler.scrollBy(0, pixels)
     }
 
     // KUN -->
@@ -376,92 +369,22 @@ class WebtoonViewer(
      */
     override fun destroy() {
         super.destroy()
-        // SY -->
-        autoScrollToast?.cancel()
-        // SY <--
         scope.cancel()
     }
 
     // SY -->
-    fun syncAutoScrollSettings(enabled: Boolean, interval: Duration, forceInterval: Boolean = false) {
-        val intervalMillis =
-            interval.inWholeMilliseconds
-                .coerceIn(MIN_AUTO_SCROLL_INTERVAL_MILLIS, MAX_AUTO_SCROLL_INTERVAL_MILLIS)
 
-        if (!enabled) {
-            autoScrollEnabled = false
-            autoScrollPaused = false
-            autoScrollHasRuntimeSpeedOverride = false
-            interruptAutoScrollDelay = false
-            recycler.stopScroll()
-            updateAutoScrollGestureMode()
-            return
-        }
-
-        if (!autoScrollEnabled || forceInterval) {
-            autoScrollIntervalMillis = intervalMillis
-            autoScrollHasRuntimeSpeedOverride = false
-            autoScrollPaused = false
-        } else if (!autoScrollHasRuntimeSpeedOverride) {
-            autoScrollIntervalMillis = intervalMillis
-        }
-
-        autoScrollEnabled = true
-        updateAutoScrollGestureMode()
+    /**
+     * Turns on the auto scroll gestures that are [active] while auto scrolling, and the one that starts it if
+     * [startable].
+     */
+    fun setAutoScrollGestures(active: Boolean, startable: Boolean) {
+        recycler.autoScrollGestureModeEnabled = active
+        recycler.autoScrollActivationGestureEnabled = startable
     }
 
-    fun setAutoScrollUiBlocked(blocked: Boolean) {
-        autoScrollUiBlocked = blocked
-        if (blocked) {
-            recycler.stopScroll()
-            interruptAutoScrollDelay = true
-        }
-        updateAutoScrollGestureMode()
-    }
-
-    fun setAutoScrollGesturesEnabled(enabled: Boolean) {
-        autoScrollGesturesEnabled = enabled
-        updateAutoScrollGestureMode()
-    }
-
-    fun setAutoScrollGestureToastsEnabled(enabled: Boolean) {
-        autoScrollGestureToastsEnabled = enabled
-        if (!enabled) {
-            autoScrollToast?.cancel()
-            autoScrollToast = null
-        }
-    }
-
-    fun performAutoScrollStep(smooth: Boolean) {
-        if (
-            !autoScrollEnabled ||
-            autoScrollPaused ||
-            recycler.isAutoScrollGestureInProgress() ||
-            autoScrollUiBlocked
-        ) {
-            return
-        }
-
-        if (smooth) {
-            linearScroll(autoScrollIntervalMillis.milliseconds)
-        } else {
-            moveForward()
-        }
-    }
-
-    fun autoScrollDelayMillis(): Long {
-        return if (autoScrollPaused || autoScrollUiBlocked || recycler.isAutoScrollGestureInProgress()) {
-            AUTO_SCROLL_POLL_DELAY_MILLIS
-        } else {
-            autoScrollIntervalMillis
-        }
-    }
-
-    fun consumeAutoScrollDelayInterrupt(): Boolean {
-        val shouldInterrupt = interruptAutoScrollDelay
-        interruptAutoScrollDelay = false
-        return shouldInterrupt
-    }
+    val isAutoScrollGestureInProgress: Boolean
+        get() = recycler.isAutoScrollGestureInProgress()
     // SY <--
 
     /**
@@ -510,18 +433,6 @@ class WebtoonViewer(
     }
 
     /**
-     * Scrolls one screen over a period of time
-     */
-    fun linearScroll(duration: Duration) {
-        recycler.smoothScrollBy(
-            0,
-            activity.resources.displayMetrics.heightPixels,
-            LinearInterpolator(),
-            duration.inWholeMilliseconds.toInt(),
-        )
-    }
-
-    /**
      * Scrolls down by [scrollDistance].
      */
     override fun moveForward() {
@@ -565,108 +476,7 @@ class WebtoonViewer(
             min(position + 3, adapter.itemCount - 1),
         )
     }
-
-    // SY -->
-    private fun toggleAutoScrollPause() {
-        if (!autoScrollEnabled) return
-
-        autoScrollPaused = !autoScrollPaused
-        interruptAutoScrollDelay = true
-        recycler.stopScroll()
-
-        val action = if (autoScrollPaused) {
-            activity.stringResource(MR.strings.action_pause)
-        } else {
-            activity.stringResource(MR.strings.action_resume)
-        }
-        showAutoScrollToast("${activity.stringResource(SYMR.strings.eh_autoscroll)}: $action")
-    }
-
-    private fun stopAutoScroll() {
-        if (!autoScrollEnabled) return
-
-        autoScrollEnabled = false
-        autoScrollPaused = false
-        autoScrollHasRuntimeSpeedOverride = false
-        interruptAutoScrollDelay = true
-        updateAutoScrollGestureMode()
-        recycler.stopScroll()
-        activity.viewModel.toggleAutoScroll(false)
-        showAutoScrollToast(
-            "${activity.stringResource(SYMR.strings.eh_autoscroll)}: " +
-                activity.stringResource(SYMR.strings.action_stop),
-        )
-    }
-
-    private fun adjustAutoScrollSpeed(steps: Int) {
-        if (!autoScrollEnabled || steps == 0) return
-
-        recycler.stopScroll()
-        interruptAutoScrollDelay = true
-        autoScrollHasRuntimeSpeedOverride = true
-
-        var newInterval = autoScrollIntervalMillis.toDouble()
-        repeat(abs(steps)) {
-            newInterval *= if (steps > 0) {
-                AUTO_SCROLL_SPEED_UP_FACTOR
-            } else {
-                AUTO_SCROLL_SPEED_DOWN_FACTOR
-            }
-        }
-
-        autoScrollIntervalMillis =
-            newInterval.roundToLong().coerceIn(
-                MIN_AUTO_SCROLL_INTERVAL_MILLIS,
-                MAX_AUTO_SCROLL_INTERVAL_MILLIS,
-            )
-
-        showAutoScrollToast(
-            "${activity.stringResource(SYMR.strings.eh_autoscroll)}: ${formatAutoScrollInterval()}",
-        )
-    }
-
-    private fun formatAutoScrollInterval(): String {
-        val seconds = autoScrollIntervalMillis / 1000f
-        val pattern = if (seconds < 10f) "%.2fs" else "%.1fs"
-        return String.format(Locale.getDefault(), pattern, seconds)
-    }
-
-    private fun showAutoScrollToast(message: String) {
-        if (!autoScrollGestureToastsEnabled) return
-
-        autoScrollToast?.cancel()
-        autoScrollToast = activity.toast(message)
-    }
-
-    private fun startAutoScrollFromGesture() {
-        if (autoScrollEnabled || readerPreferences.autoscrollInterval.get() <= 0f) return
-
-        activity.viewModel.toggleAutoScroll(true)
-        showAutoScrollToast(
-            "${activity.stringResource(SYMR.strings.eh_autoscroll)}: " +
-                activity.stringResource(MR.strings.action_start),
-        )
-    }
-
-    private fun updateAutoScrollGestureMode() {
-        val gesturesAvailable = autoScrollGesturesEnabled && !autoScrollUiBlocked
-        recycler.autoScrollGestureModeEnabled = gesturesAvailable && autoScrollEnabled
-        recycler.autoScrollActivationGestureEnabled =
-            gesturesAvailable &&
-            !autoScrollEnabled &&
-            readerPreferences.autoscrollInterval.get() > 0f
-    }
-    // SY <--
 }
 
 // Double the cache size to reduce rebinds/recycles incurred by the extra layout space on scroll direction changes
 private const val RECYCLER_VIEW_CACHE_SIZE = 4
-
-// SY -->
-private const val AUTO_SCROLL_POLL_DELAY_MILLIS = 100L
-private const val DEFAULT_AUTO_SCROLL_INTERVAL_MILLIS = 3_000L
-private const val MIN_AUTO_SCROLL_INTERVAL_MILLIS = 250L
-private const val MAX_AUTO_SCROLL_INTERVAL_MILLIS = 9_999_000L
-private const val AUTO_SCROLL_SPEED_UP_FACTOR = 0.9
-private const val AUTO_SCROLL_SPEED_DOWN_FACTOR = 1.1
-// SY <--

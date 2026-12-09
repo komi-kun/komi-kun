@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSyncItem
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreWorker
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
@@ -21,6 +22,7 @@ import eu.kanade.tachiyomi.data.sync.service.SyncResult
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
 import eu.kanade.tachiyomi.data.sync.service.WebDavSyncService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -39,6 +41,7 @@ import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.sync.repository.SyncRepository
 import tachiyomi.i18n.kmk.KMR
@@ -69,10 +72,18 @@ class SyncManager(
     private val sourceManager: SourceManager,
     /** Selected by a `saved_search` tombstone: one local row per name and source. */
     private val savedSearchRepository: SavedSearchRepository,
+    /** SY source categories, restored and pruned alongside the library categories. */
+    private val sourceCategoryRepository: SourceCategoryRepository,
     // KUN <--
     private val backupCreatorFactory: BackupCreator.Factory,
     private val notifier: SyncNotifier,
     restorer: MangaRestorer,
+    // KUN -->
+    /** Owns the queued tombstones as a whole; see [PendingTombstones]. */
+    private val pendingTombstones: PendingTombstones,
+    /** Applies the download rules to the chapters a sync changed; see [SyncChapterActions]. */
+    private val chapterActions: SyncChapterActions,
+    // KUN <--
     private var json: Json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
@@ -111,13 +122,16 @@ class SyncManager(
      * versions live only in the upload until the server accepts it; an interrupted run resumes on a
      * later sync through [SyncPreferences.forcePushPending].
      * KUN <--
+     *
+     * Returns whether the run completed, may be repeated, or failed for good; `SyncDataJob` retries
+     * only a retryable automatic run.
      */
     suspend fun syncData(
         // KUN -->
         forceFull: Boolean = false,
         forcePush: Boolean = false,
         // KUN <--
-    ) {
+    ): SyncOutcome {
         // SY -->
         // Epoch seconds. Everything modified before this instant is in this upload; the next delta starts here.
         val syncStart = Clock.System.now().epochSeconds
@@ -151,6 +165,7 @@ class SyncManager(
             // KMK -->
             savedSearchesFeeds = syncOptions.savedSearchesFeeds,
             // KMK <--
+            sourceCategories = syncOptions.sourceCategories,
             // SY <--
         )
 
@@ -211,11 +226,16 @@ class SyncManager(
             }
             service?.needsFullSync() ?: true
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e) { "Failed to probe sync server" }
             notifier.showSyncError(e.message)
-            return
+            return outcomeOf(e)
         }
         val full = forcePushV2 || shouldUploadFullLibrary(forceFull, serviceNeedsFull)
+        // KUN -->
+        // Whether a source category travels as a client-defined item this run: only a SyncYomi host
+        // that merges for us and lists the items capability stores and echoes one back.
+        val itemsMode = syncPreferences.syncsItems()
         // KUN <--
 
         // KUN -->
@@ -225,11 +245,7 @@ class SyncManager(
         // drop the queue, so this runs after the capability probe above: a host that has not answered
         // yet (a changed host, a fresh install) is UNKNOWN, and clearing there would discard a queue
         // that this run's probe may well turn out to deliver.
-        val tombstoneDeliverability = syncPreferences.historyTombstoneDeliverability()
-        if (dropsStrandedHistoryTombstones(tombstoneDeliverability)) {
-            logcat(LogPriority.DEBUG) { "Dropping history tombstones no configured sync can deliver" }
-            historyRepository.clearAllPendingHistoryDeletions()
-        }
+        pendingTombstones.dropHistoryNoServerCanReceive()
         // KUN <--
 
         // KUN -->
@@ -239,11 +255,11 @@ class SyncManager(
         // pending force push keeps its flag and uploads nothing.
         if (effectiveForcePush && !forcePushV2) {
             notifier.showSyncError(context.stringResource(KMR.strings.pref_sync_force_push_requires_v2))
-            return
+            return SyncOutcome.FAILED
         }
         if (forcePushV2 && !syncOptions.supportsForcePush) {
             notifier.showSyncError(context.stringResource(KMR.strings.pref_sync_force_push_requires_sections))
-            return
+            return SyncOutcome.FAILED
         }
 
         // Shared by the in-memory upload bump and the database bump that server acceptance triggers.
@@ -264,30 +280,62 @@ class SyncManager(
             // SY -->
             .let { if (full) it else changedSince(it, syncPreferences.lastPushedAt.get()) }
         // SY <--
+        // KUN -->
+        // The source categories as the server will receive them (one item each, or the legacy
+        // field when the server does not list items) and what was sent, for the settlement.
+        val sourceCategoriesUpload = sourceCategoryUpload(
+            categories = backupCreator.backupSourceCategories(backupOptions),
+            itemsMode = itemsMode,
+            enabled = syncOptions.sourceCategories,
+            stored = syncPreferences.syncedItems(),
+            now = syncStart,
+            protoBuf = ProtoBuf,
+        )
+        // KUN <--
+
+        // KUN -->
+        // The settings this device holds, and what a merged upload may carry of them. Only a server
+        // that merges for us gets the delta: Drive, WebDAV and SyncYomi v1 always upload everything,
+        // since the merge there keeps the remote value anyway.
+        val settingsAsDelta = syncPreferences.mergesOnServer()
+        val settingsRecord = syncPreferences.syncedSettings()
+        val settingsCoverage = syncOptions.settingsCoverage()
+        val syncPinnedSources = syncOptions.syncPinnedSources
+        val localSettings = settingsItems(
+            backupManga.mapTo(mutableSetOf()) { it.source },
+            backupOptions,
+            syncOptions,
+            forServerMerge = settingsAsDelta,
+        )
+        val settingsUpload = if (settingsAsDelta) {
+            settingsUpload(localSettings, settingsRecord.fingerprintsFor(settingsCoverage), ProtoBuf)
+        } else {
+            SettingsUpload(localSettings, emptyMap())
+        }
+        // KUN <--
+
         val backup = Backup(
             backupManga = backupManga,
             backupCategories = backupCreator.backupCategories(backupOptions),
-            backupSources = backupCreator.backupSources(backupManga.mapTo(mutableSetOf()) { it.source }),
-            // SY -->
             // KUN -->
-            // Exclude derived flags, unmapped category IDs, device-specific hardware/layout settings,
-            // and credentials to prevent cross-device ping-pong and corruption.
-            backupPreferences = filterSyncableAppPreferences(
-                backupCreator.backupAppPreferences(backupOptions),
-                syncOptions.syncPinnedSources,
-            ),
-            // KUN <--
-            // SY <--
-            backupSourcePreferences = backupCreator.backupSourcePreferences(backupOptions),
-            backupExtensionStores = backupCreator.backupExtensionStores(backupOptions),
+            // Only the settings that changed here, when the server merges the upload for us. The
+            // filter also keeps derived flags, unmapped category IDs, device-specific hardware and
+            // layout settings, and credentials out of the upload.
+            backupSources = settingsUpload.items.sources,
+            backupPreferences = settingsUpload.items.preferences,
+            backupSourcePreferences = settingsUpload.items.sourcePreferences,
+            backupExtensionStores = settingsUpload.items.extensionStores,
 
             // SY -->
-            backupSavedSearches = backupCreator.backupSavedSearches(backupOptions),
+            backupSavedSearches = settingsUpload.items.savedSearches,
             // SY <--
 
             // KMK -->
             backupFeeds = backupCreator.backupFeeds(backupOptions),
             // KMK <--
+            backupSourceCategories = sourceCategoriesUpload.legacy,
+            syncItems = sourceCategoriesUpload.items,
+            // KUN <--
         )
         logcat(LogPriority.DEBUG) { "End create backup" }
 
@@ -304,7 +352,7 @@ class SyncManager(
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Failed to fetch snapshot for force push" }
                 notifier.showSyncError(e.message)
-                return
+                return outcomeOf(e)
             }
         }
 
@@ -324,7 +372,7 @@ class SyncManager(
                 notifier.showSyncError(
                     context.stringResource(KMR.strings.pref_sync_force_push_snapshot_unavailable),
                 )
-                return
+                return SyncOutcome.FAILED
             }
         }
 
@@ -354,6 +402,19 @@ class SyncManager(
         // KUN <--
 
         // Create the SyncData object
+        // KUN -->
+        // What every success exit records for the merged settings; see [SettingsSettlement].
+        val settingsSettlement = SettingsSettlement(
+            asDelta = settingsAsDelta,
+            record = settingsRecord,
+            coverage = settingsCoverage,
+            upload = settingsUpload,
+            localBefore = localSettings,
+            syncOptions = syncOptions,
+            backupOptions = backupOptions,
+        )
+        // KUN <--
+
         val syncData = SyncData(
             deviceId = syncPreferences.uniqueDeviceID(),
             backup = backup,
@@ -375,7 +436,7 @@ class SyncManager(
         // KUN <--
 
         // SY -->
-        val result: SyncResult = syncService?.doSync(syncData, full) ?: return
+        val result: SyncResult = syncService?.doSync(syncData, full, itemsMode) ?: return SyncOutcome.FAILED
         val remoteBackup = result.backup
         // SY <--
 
@@ -399,7 +460,9 @@ class SyncManager(
             }
             notifier.showSyncError("Sync failed to get remote data")
             // KUN <--
-            return
+            // A merge the server rejected (a status it answered with) is final; a request that never
+            // reached it is not, and the next run may get through.
+            return outcomeOfFailedSync(result.failure)
         }
 
         // KUN -->
@@ -475,12 +538,18 @@ class SyncManager(
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // This branch runs no restore, so it cannot be a partial restore: deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
+            // The answer echoed the items that were sent, so record what the server now holds.
+            if (itemsMode && syncOptions.sourceCategories) {
+                settleSourceCategoryItems(remoteBackup.syncItems, sourceCategoriesUpload.sent)
+            }
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
 
         // KUN -->
@@ -501,6 +570,7 @@ class SyncManager(
                 categoryRepository = categoryRepository,
                 pruneCategoryReferences = pruneCategoryReferences,
                 savedSearchRepository = savedSearchRepository,
+                sourceCategoryRepository = sourceCategoryRepository,
                 // Downloads and queued chapters go before the row that names them disappears.
                 deleteManga = { deleteMangaRow(it) },
                 // The same user settings the snapshot fallback honours: a section the user disabled
@@ -509,6 +579,7 @@ class SyncManager(
                 historySyncEnabled = syncOptions.history,
                 chaptersEnabled = syncOptions.chapters,
                 categoriesEnabled = syncOptions.categories,
+                sourceCategoriesEnabled = syncOptions.sourceCategories,
                 savedSearchesEnabled = syncOptions.savedSearchesFeeds,
             )
             logcat(LogPriority.DEBUG) {
@@ -516,6 +587,31 @@ class SyncManager(
                     if (skippedKinds.isEmpty()) "" else "; not applying kinds ${skippedKinds.joinToString()}"
             }
         }
+        // KUN <--
+
+        // KUN -->
+        // What the answer changes in the source categories. With a server that lists items this is
+        // the item merge (echoed items are ignored, a pending deletion is skipped unless the answer
+        // is newer, same-name twins collapse, the order item sets the sequence); otherwise it is the
+        // legacy field, whose omissions prune below. `local` is read after the tombstones above, so a
+        // category this run just deleted is not planned back.
+        val sourceCategoryPlan = planSourceCategories(
+            itemsMode = itemsMode,
+            enabled = syncOptions.sourceCategories,
+            local = if (itemsMode) {
+                backupCreator.backupSourceCategories(BackupOptions(sourceCategories = true))
+            } else {
+                emptyList()
+            },
+            uploaded = backup.backupSourceCategories,
+            remote = remoteBackup,
+            pending = syncPreferences.pendingSourceCategoryDeletions(),
+            stored = syncPreferences.syncedItems(),
+            sent = sourceCategoriesUpload.sent,
+            protoBuf = ProtoBuf,
+        )
+        deleteSourceCategoryLosers(sourceCategoryPlan)
+        if (!sourceCategoryPlan.changed) settleSourceCategoryDeletions(sourceCategoryPlan)
         // KUN <--
 
         // KUN -->
@@ -573,7 +669,7 @@ class SyncManager(
             // KUN <--
             // SY -->
             // a v2 delta only carries changed sources
-            backupSources = remoteBackup.backupSources.ifEmpty { backup.backupSources },
+            backupSources = remoteBackup.backupSources.ifEmpty { localSettings.sources },
             // SY <--
             // KUN -->
             // The server may still carry the device-local pinned-source key from when it was
@@ -594,6 +690,12 @@ class SyncManager(
                 remoteBackup.backupSavedSearches,
                 tombstones.savedSearches,
             ),
+            // SY source categories: the plan's list is what the restore applies. A server that
+            // lists items ignores the legacy field, and outside items mode this is that field.
+            backupSourceCategories = sourceCategoryPlan.restore,
+            // The answer's items are settled into the records, never restored, so the cached
+            // payload the restorer reads carries none.
+            syncItems = emptyList(),
             // KUN <--
             // SY <--
 
@@ -636,44 +738,53 @@ class SyncManager(
         }
         // KUN <--
         // a v2 delta leaves out the sections nothing changed in; an absent section is not a change
-        val hasSourceChanges = newSyncData.backupSources != backup.backupSources
+        val hasSourceChanges = newSyncData.backupSources != localSettings.sources
         // KUN -->
         // Compare the same filtered view the upload used, or a server that still carries the
         // device-local pinned key would look changed on every sync and force the restore path.
+        // Compared against the settings this device holds, not the upload: a merged upload carries
+        // only what changed here, while the answer still describes the whole section.
         val hasPreferenceChanges = hasSyncPreferenceChanges(
             remotePreferences = remoteBackup.backupPreferences,
-            uploadedPreferences = backup.backupPreferences,
-            syncPinnedSources = syncOptions.syncPinnedSources,
+            uploadedPreferences = localSettings.preferences,
+            syncPinnedSources = syncPinnedSources,
         )
         // KUN <--
         val hasSourcePreferenceChanges = remoteBackup.backupSourcePreferences.isNotEmpty() &&
-            remoteBackup.backupSourcePreferences != backup.backupSourcePreferences
+            remoteBackup.backupSourcePreferences != localSettings.sourcePreferences
         val hasExtensionRepoChanges = remoteBackup.backupExtensionStores.isNotEmpty() &&
-            extensionStoresDiffer(backup.backupExtensionStores, remoteBackup.backupExtensionStores)
+            extensionStoresDiffer(localSettings.extensionStores, remoteBackup.backupExtensionStores)
         val hasSavedSearchChanges = remoteBackup.backupSavedSearches.isNotEmpty() &&
-            remoteBackup.backupSavedSearches != backup.backupSavedSearches
+            remoteBackup.backupSavedSearches != localSettings.savedSearches
         // KUN -->
         val hasFeedChanges = remoteBackup.backupFeeds.isNotEmpty() &&
             remoteBackup.backupFeeds != backup.backupFeeds
+        val hasSourceCategoryChanges = sourceCategoryPlan.changed
         // KUN <--
 
         if (!hasMangaChanges && !hasCategoryChanges && !hasSourceChanges &&
             !hasPreferenceChanges && !hasSourcePreferenceChanges &&
             !hasExtensionRepoChanges && !hasSavedSearchChanges &&
             // KUN -->
-            !hasFeedChanges
+            !hasFeedChanges && !hasSourceCategoryChanges
             // KUN <--
         ) {
             // update the sync timestamp
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // Nothing is restored here either, so full-snapshot deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
+            // The answer carried no source-category change, so what was sent is what the server holds.
+            if (itemsMode && syncOptions.sourceCategories) {
+                settleSourceCategoryItems(remoteBackup.syncItems, sourceCategoriesUpload.sent)
+            }
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
         // SY <--
 
@@ -704,20 +815,56 @@ class SyncManager(
         // KUN <--
         // SY <--
 
+        // KUN -->
+        // A full v2 snapshot lists every live source category, so the server's copy replaces the
+        // local union: a local category missing from it was deleted on a peer, and the restore must
+        // not re-insert what the prune below removes. An empty list fails closed. A v2 *delta* only
+        // carries the categories that changed, so it can never prune — doing so would delete every
+        // local category it does not mention and queue tombstones that push that loss to the server
+        // and every device. Only the legacy path infers deletions here; an items answer already
+        // carries its own tombstones, and the prune itself gates on `full`/`protocolV2` exactly like
+        // the library-category prune above.
+        if (syncOptions.sourceCategories && sourceCategoryPlan.inferDeletions) {
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = full,
+                protocolV2 = result.protocolV2,
+                enabled = syncOptions.sourceCategories,
+                listed = newSyncData.backupSourceCategories,
+                sourceCategoryRepository = sourceCategoryRepository,
+            )
+            // Only a full v2 answer may queue the deletion for the server; see the prune.
+            if (prune.queueTombstones) {
+                prune.deleted.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid) }
+            }
+        }
+        // KUN <--
+
         // SY -->
         if (newSyncData.hasNothingToRestore()) {
             // the category deletions above were the whole change; an empty backup cannot be decoded
             // KUN -->
             commitRemoteState(result)
             markFullSyncCompleted(full, result)
+            // The server answered; it carried no setting change, so what was sent is the record.
+            settingsSettlement.settle(remoteBackup, restored = false, answerIsFull = false)
             // Nothing is restored here either, so full-snapshot deletions are safe.
             applySnapshotMangaDeletions(mangaIdsToDelete)
             applySnapshotHistoryPrune(historyIdsToPrune)
+            // A source-category change that emptied the payload still settled its deletions above.
+            if (itemsMode && syncOptions.sourceCategories) {
+                settleSourceCategoryItems(remoteBackup.syncItems, sourceCategoriesUpload.sent)
+            }
             // KUN <--
             finishWithSuccess(syncStart, "Sync completed successfully", forcePushCompleted = forcePushV2)
-            return
+            return SyncOutcome.COMPLETED
         }
         // SY <--
+
+        // KUN -->
+        // The restore overwrites the local chapter state, so remember it now to tell afterwards which
+        // chapters the sync read or added, and apply the download rules to those.
+        val chaptersBeforeRestore = chapterActions.snapshot(newSyncData.backupManga)
+        // KUN <--
 
         val backupUri = writeSyncDataToCache(context, newSyncData)
         logcat(LogPriority.DEBUG) { "Got Backup Uri: $backupUri" }
@@ -762,6 +909,40 @@ class SyncManager(
                 // failed restore drops the ids and the next full sync recomputes them.
                 applySnapshotMangaDeletions(mangaIdsToDelete)
                 applySnapshotHistoryPrune(historyIdsToPrune)
+                // The restore is applied, so the answer describes the settings the server holds: a
+                // full one lists all of them, a delta only the ones it changed.
+                settingsSettlement.settle(
+                    remoteBackup,
+                    restored = true,
+                    answerIsFull = full || result.fullSyncRequested,
+                )
+                // The restore is applied, so the chapters it changed are known: delete and download
+                // what the user's rules say, as if the change had happened on this device. A failure
+                // here does not undo the sync.
+                try {
+                    chapterActions.apply(chaptersBeforeRestore)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to apply download rules after sync" }
+                }
+                // The source categories the answer changed are settled only once the restore that
+                // applies them actually landed; otherwise ask for a full sync next run.
+                val sourceCategoriesRestored = !sourceCategoryPlan.changed ||
+                    sourceCategoryRestoreHappened(sourceCategoryPlan)
+                if (sourceCategoryPlan.changed) {
+                    if (sourceCategoriesRestored) {
+                        settleSourceCategoryDeletions(sourceCategoryPlan)
+                    } else {
+                        logcat(LogPriority.ERROR) {
+                            "Source categories do not match the restore; the answer is not settled"
+                        }
+                        syncPreferences.fullSyncRequested.set(true)
+                    }
+                }
+                if (sourceCategoriesRestored && itemsMode && syncOptions.sourceCategories) {
+                    settleSourceCategoryItems(remoteBackup.syncItems, sourceCategoriesUpload.sent)
+                }
                 // KUN <--
             } else {
                 // SY -->
@@ -771,12 +952,18 @@ class SyncManager(
                 logcat(LogPriority.ERROR) { "Sync restore failed; requesting full sync on next run" }
                 // SY <--
             }
+            // KUN -->
+            // The delta was applied, so the run completed; a failed restore is not a connectivity
+            // failure and repeating it would only fail again.
+            return SyncOutcome.COMPLETED
+            // KUN <--
         } else {
             // KUN -->
             syncPreferences.fullSyncRequested.set(true)
             notifier.showSyncError("Failed to write sync data to cache; will retry with a full sync")
             // KUN <--
             logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
+            return SyncOutcome.FAILED
         }
     }
 
@@ -814,6 +1001,9 @@ class SyncManager(
         syncPreferences.pendingDeletedCategoryUids.set(
             syncPreferences.pendingDeletedCategoryUids.get() - result.pendingDeletedCategories,
         )
+        // KUN -->
+        syncPreferences.forgetDeletedSourceCategories(result.pendingDeletedSourceCategories)
+        // KUN <--
     }
 
     /**
@@ -877,6 +1067,37 @@ class SyncManager(
         }
         syncRepository.deleteManga(manga.id)
     }
+
+    /** Records the source-category items the answer settled, dropping the records of categories gone here. */
+    private suspend fun settleSourceCategoryItems(answer: List<BackupSyncItem>, sent: Map<ItemId, SyncedItem>) {
+        val liveUids = backupCreator.backupSourceCategories(BackupOptions(sourceCategories = true))
+            .mapTo(mutableSetOf()) { it.uid }
+        val settled = settledSyncedItems(syncPreferences.syncedItems(), sent, answer) { id ->
+            id == SOURCE_CATEGORY_ORDER_ID || parseSourceCategoryItemKey(id.key) in liveUids
+        }
+        syncPreferences.setSyncedItems(settled)
+    }
+
+    /** Whether the restore the plan asked for is what the device now holds. */
+    private suspend fun sourceCategoryRestoreHappened(plan: SourceCategoryPlan): Boolean =
+        restoreMatches(plan.restore, backupCreator.backupSourceCategories(BackupOptions(sourceCategories = true)))
+
+    /** Removes the local rows that lost a same-name twin in the answer, before the restore runs. */
+    private suspend fun deleteSourceCategoryLosers(plan: SourceCategoryPlan) {
+        if (plan.deleteLocal.isEmpty()) return
+        val uids = plan.deleteLocal.toSet()
+        val ids = sourceCategoryRepository.getCategoriesAsFlow().first().filter { it.uid in uids }.map { it.id }
+        if (ids.isNotEmpty()) sourceCategoryRepository.deleteAll(ids)
+    }
+
+    /**
+     * Queues the source-category tombstones the plan derived and drops the ones the answer refused
+     * (a pending deletion an incoming item outranks).
+     */
+    private suspend fun settleSourceCategoryDeletions(plan: SourceCategoryPlan) {
+        plan.deletions.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid, it.atSeconds) }
+        syncPreferences.forgetDeletedSourceCategories(plan.cancelDeletions.map { it.toString() })
+    }
     // KUN <--
 
     // SY -->
@@ -887,6 +1108,9 @@ class SyncManager(
         backupSourcePreferences.isEmpty() &&
         backupExtensionStores.isEmpty() &&
         backupSavedSearches.isEmpty() &&
+        // KUN -->
+        backupSourceCategories.isEmpty() &&
+        // KUN <--
         // KMK -->
         backupFeeds.isEmpty()
     // KMK <--
@@ -1067,6 +1291,63 @@ class SyncManager(
     }
 
     // KUN -->
+    /**
+     * The settings this device holds: exactly what the fork uploads, filtered for what may be synced
+     * at all, and — when a server merges the upload — for what it may carry (no unnamed source).
+     */
+    private suspend fun settingsItems(
+        sourceIds: Set<Long>,
+        options: BackupOptions,
+        syncOptions: SyncSettings,
+        forServerMerge: Boolean,
+    ): SettingsItems {
+        val settings = SettingsItems(
+            sources = backupCreator.backupSources(sourceIds),
+            preferences = filterSyncableAppPreferences(
+                backupCreator.backupAppPreferences(options),
+                syncOptions.syncPinnedSources,
+            ),
+            sourcePreferences = backupCreator.backupSourcePreferences(options),
+            extensionStores = backupCreator.backupExtensionStores(options),
+            savedSearches = backupCreator.backupSavedSearches(options),
+        )
+        return if (forServerMerge) settings.forServerMerge() else settings
+    }
+
+    /**
+     * Records what was synced for the merged settings, so the next run uploads only what changed
+     * afterwards. Settling is a no-op unless this run used a server that merges the upload, and it is
+     * called only on a success exit: a run that never reached the server settles nothing.
+     */
+    private inner class SettingsSettlement(
+        private val asDelta: Boolean,
+        private val record: SettingsRecord?,
+        private val coverage: Set<String>,
+        private val upload: SettingsUpload,
+        private val localBefore: SettingsItems,
+        private val syncOptions: SyncSettings,
+        private val backupOptions: BackupOptions,
+    ) {
+        suspend fun settle(remoteBackup: Backup, restored: Boolean, answerIsFull: Boolean) {
+            if (!asDelta) return
+            // Only an applied restore made the answer's settings the device's own.
+            val answeredItems = if (restored) remoteBackup.settingsItems().forServerMerge() else SettingsItems()
+            val answered = answeredItems.fingerprints(ProtoBuf)
+            val before = localBefore.fingerprints(ProtoBuf)
+            val after = if (answered.isEmpty()) {
+                before
+            } else {
+                // A setting changed between the restore and this read is recorded as it is now, so
+                // the change is uploaded next run instead of being lost.
+                val sourceIds = (localBefore.sources + answeredItems.sources).mapTo(mutableSetOf()) { it.sourceId }
+                settingsItems(sourceIds, backupOptions, syncOptions, forServerMerge = true).fingerprints(ProtoBuf)
+            }
+            syncPreferences.setSyncedSettings(
+                settledSettings(record, coverage, upload.sent, answered, before, after, answerIsFull),
+            )
+        }
+    }
+
     companion object {
         private val NON_SYNCABLE_PREFERENCE_KEYS = setOf(
             "categorized_display",
@@ -1131,6 +1412,9 @@ class SyncManager(
                 categories = syncOptions.categories,
                 extensionStores = syncOptions.extensionStores,
                 savedSearchesFeeds = syncOptions.savedSearchesFeeds,
+                // KUN -->
+                sourceCategories = syncOptions.sourceCategories,
+                // KUN <--
                 tracking = syncOptions.tracking,
                 history = syncOptions.history,
                 customInfo = syncOptions.customInfo,

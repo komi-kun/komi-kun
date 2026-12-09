@@ -83,6 +83,7 @@ data object SettingsReaderScreen : SearchableSettings {
             getDisplayGroup(readerPreferences = readerPref),
             getEInkGroup(readerPreferences = readerPref),
             getReadingGroup(readerPreferences = readerPref),
+            getAutoScrollGroup(readerPreferences = readerPref),
             getPagedGroup(readerPreferences = readerPref),
             getWebtoonGroup(readerPreferences = readerPref),
             // SY -->
@@ -206,6 +207,37 @@ data object SettingsReaderScreen : SearchableSettings {
                     preference = readerPreferences.alwaysShowChapterTransition,
                     title = stringResource(MR.strings.pref_always_show_chapter_transition),
                 ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getAutoScrollGroup(readerPreferences: ReaderPreferences): Preference.PreferenceGroup {
+        // SY -->
+        val gesturesEnabled by readerPreferences.autoscrollGesturesEnabled.collectAsState()
+        // SY <--
+        return Preference.PreferenceGroup(
+            title = stringResource(MR.strings.pref_auto_scroll),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.autoScroll,
+                    title = stringResource(MR.strings.pref_auto_scroll_controls),
+                    subtitle = stringResource(MR.strings.pref_auto_scroll_controls_summary),
+                ),
+                // SY -->
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.autoscrollGesturesEnabled,
+                    title = stringResource(SYMR.strings.eh_autoscroll_gestures),
+                    subtitle = stringResource(SYMR.strings.eh_autoscroll_gestures_help_message),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.autoscrollGestureToastsEnabled,
+                    title = stringResource(SYMR.strings.eh_autoscroll_gesture_toasts),
+                    subtitle = stringResource(SYMR.strings.eh_autoscroll_gesture_toasts_help_message),
+                    visible = gesturesEnabled,
+                ),
+                // SY <--
+
             ),
         )
     }
@@ -503,6 +535,7 @@ data object SettingsReaderScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = readWithVolumeKeysPref,
                     title = stringResource(MR.strings.pref_read_with_volume_keys),
+                    subtitle = stringResource(MR.strings.pref_read_with_volume_keys_summary),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.readWithVolumeKeysInverted,

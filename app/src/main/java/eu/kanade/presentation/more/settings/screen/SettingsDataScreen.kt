@@ -60,6 +60,8 @@ import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.util.system.DeviceUtil
+import eu.kanade.tachiyomi.util.system.launchOrToast
+import eu.kanade.tachiyomi.util.system.startActivityOrToast
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.CancellationException
@@ -90,6 +92,7 @@ import tachiyomi.domain.storage.service.StorageManager.Companion.directoryAccess
 import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kun.KUNMR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -219,7 +222,7 @@ data object SettingsDataScreen : SearchableSettings {
                     // KMK -->
                     allowAccessStorage(context, storagePref) {
                         // KMK <--
-                        pickStorageLocation.launch(null)
+                        pickStorageLocation.launchOrToast(context, null)
                     }
                 } catch (_: Exception) {
                     context.toast(MR.strings.file_picker_error)
@@ -288,7 +291,7 @@ data object SettingsDataScreen : SearchableSettings {
                                                 if (DeviceUtil.isMiui && DeviceUtil.isMiuiOptimizationDisabled()) {
                                                     context.toast(MR.strings.restore_miui_warning)
                                                 }
-                                                chooseBackup.launch(arrayOf("*/*"))
+                                                chooseBackup.launchOrToast(context, arrayOf("*/*"))
                                             } else {
                                                 context.toast(MR.strings.restore_in_progress)
                                             }
@@ -460,7 +463,7 @@ data object SettingsDataScreen : SearchableSettings {
                 options = exportOptions,
                 onConfirm = { options ->
                     exportOptions = options
-                    saveFileLauncher.launch("komikku_library.csv")
+                    saveFileLauncher.launchOrToast(context, "komikku_library.csv")
                 },
                 onDismissRequest = { showDialog = false },
             )
@@ -689,8 +692,7 @@ data object SettingsDataScreen : SearchableSettings {
             Preference.PreferenceItem.TextPreference(
                 title = stringResource(SYMR.strings.pref_google_drive_sign_in),
                 onClick = {
-                    val intent = googleDriveSync.getSignInIntent()
-                    context.startActivity(intent)
+                    context.startActivityOrToast(googleDriveSync.getSignInIntent())
                 },
             ),
             getGoogleDrivePurge(),
@@ -765,6 +767,9 @@ data object SettingsDataScreen : SearchableSettings {
     @Composable
     private fun getSelfHostPreferences(syncPreferences: SyncPreferences): List<Preference> {
         val scope = rememberCoroutineScope()
+        // KUN -->
+        val extraHeadersEnabled by syncPreferences.clientExtraHeadersEnabled.collectAsState()
+        // KUN <--
 
         val qrScanLauncher = rememberLauncherForActivityResult(ScanContract()) {
             if (it.contents != null && it.contents.isNotEmpty()) {
@@ -824,6 +829,20 @@ data object SettingsDataScreen : SearchableSettings {
                     },
                 )
             },
+            // KUN -->
+            // Proxy headers, e.g. a Cloudflare Access service token. The values are app state, so they
+            // are never written to a backup or uploaded by a sync.
+            Preference.PreferenceItem.SwitchPreference(
+                preference = syncPreferences.clientExtraHeadersEnabled,
+                title = stringResource(KUNMR.strings.pref_sync_use_extra_headers),
+            ),
+            Preference.PreferenceItem.EditTextPreference(
+                title = stringResource(KUNMR.strings.pref_sync_extra_headers),
+                subtitle = stringResource(KUNMR.strings.pref_sync_extra_headers_summ),
+                preference = syncPreferences.clientExtraHeaders,
+                visible = extraHeadersEnabled,
+            ),
+            // KUN <--
         )
     }
 

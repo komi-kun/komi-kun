@@ -54,7 +54,6 @@ class WorkManagerWorkerFactoryTest {
             "FilteredDownloadCleanupWorker",
             // KUN <--
             "LibraryUpdateWorker",
-            "MetadataUpdateWorker",
             "OcrWorker",
             "SyncDataJob",
         )

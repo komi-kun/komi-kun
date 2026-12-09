@@ -330,4 +330,8 @@
     <string name="pref_history_filter_reset">Сбросить фильтр</string>
     <string name="pref_remove_filtered_downloads">Удалять загрузки, скрытые фильтрами</string>
     <string name="pref_remove_filtered_downloads_summary">Только манга из библиотеки: загруженная глава, скрытая постоянным фильтром глав, удаляется примерно через час. Состояние «прочитано/не прочитано» не учитывается, а главы с закладками сохраняются. При включении также учитываются загрузки, которые уже были скрыты, но только после такого же ожидания.</string>
+    <!-- SyncYomi proxy headers -->
+    <string name="pref_sync_use_extra_headers">Использовать дополнительные заголовки</string>
+    <string name="pref_sync_extra_headers">Дополнительные заголовки</string>
+    <string name="pref_sync_extra_headers_summ">Введите заголовки прокси в виде \"Имя: значение\" через запятую. Значения не могут содержать запятые</string>
 </resources>

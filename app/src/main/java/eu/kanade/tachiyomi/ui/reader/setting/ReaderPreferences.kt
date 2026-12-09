@@ -211,6 +211,10 @@ class ReaderPreferences(
     val smallerTapZone = preferenceStore.getBoolean("reader_navigation_smaller_tap_zone", false)
     // KMK <--
 
+    val autoScroll: Preference<Boolean> = preferenceStore.getBoolean("pref_reader_auto_scroll", false)
+
+    val autoScrollInterval: Preference<Int> = preferenceStore.getInt("pref_reader_auto_scroll_interval", 8)
+
     // endregion
 
     // KUN -->
@@ -265,8 +269,6 @@ class ReaderPreferences(
     val aggressivePageLoading = preferenceStore.getBoolean("eh_aggressive_page_loading", false)
 
     val cacheSize = preferenceStore.getString("eh_cache_size", "75")
-
-    val autoscrollInterval = preferenceStore.getFloat("eh_util_autoscroll_interval", 3f)
 
     val smoothAutoScroll = preferenceStore.getBoolean("smooth_auto_scroll", true)
 
@@ -532,6 +534,8 @@ class ReaderPreferences(
         const val WEBTOON_PADDING_MAX = 25
 
         const val MILLI_CONVERSION = 100
+
+        val AUTO_SCROLL_INTERVALS = 1..30
 
         val TapZones = listOf(
             MR.strings.label_default,
