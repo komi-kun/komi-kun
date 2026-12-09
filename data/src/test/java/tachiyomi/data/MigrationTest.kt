@@ -4,11 +4,18 @@ import app.cash.sqldelight.async.coroutines.await
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import exh.metadata.metadata.base.RaisedTag
+import exh.metadata.metadata.base.RaisedTitle
+import exh.metadata.metadata.syMetadata
+import exh.metadata.metadata.syMetadataTagsTitles
 import io.kotest.matchers.shouldBe
 import komikun.download.PendingDownloadDeletion
 import komikun.download.PendingDownloadDeletionRepositoryImpl
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
+import tachiyomi.data.manga.MangaMapper
 import tachiyomi.data.manga.MangaRepositoryImpl
 import java.nio.file.Files
 import java.nio.file.Path
@@ -635,6 +642,139 @@ class MigrationTest {
                 reused.size shouldBe 1
                 reused.single().firstHiddenAt.toEpochMilliseconds() shouldBe 2_000L
                 reused.single().chapterUrl shouldBe "https://c5555"
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /**
+     * `71.sqm` (SY's `50.sqm`) folds the three `search_*` tables into `manga.remote_memo` under
+     * `tachiyomi.sy.metadata` and drops them. The `CAST(... AS BLOB)` matters: `json_set` returns
+     * TEXT, and the `MemoColumnAdapter` only decodes a BLOB, so a missing CAST would leave every
+     * migrated row's memo undecodable (the app would see an empty memo after every upgrade). The
+     * UPDATE also runs while `update_last_modified_at_mangas` is dropped, so a migrated row is not
+     * stamped as a user edit and re-uploaded.
+     */
+    @Test
+    fun `migration to 71 folds search metadata into the memo and drops the search tables`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-search-metadata-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                // Stop at 71: the search tables still exist, and 71.sqm (71 -> 72) is what folds them.
+                Database.Schema.migrate(driver, 49L, 71L).await()
+                driver.tableExists("search_metadata") shouldBe true
+
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized) " +
+                        "VALUES (500,100,'https://memo500','Memo 500',0,0,CAST('{}' AS BLOB),'',0,0,0,0,0)," +
+                        // A row with no search_metadata: its memo must not be rewritten by the migration.
+                        "(501,100,'https://memo501','Memo 501',0,0,CAST('{}' AS BLOB),'',0,0,0,0,0)",
+                    0,
+                ).await()
+                // The `extra` object carries a subclass field that must survive next to the folded keys.
+                driver.execute(
+                    null,
+                    "INSERT INTO search_metadata(manga_id,uploader,extra,indexed_extra,extra_version) " +
+                        "VALUES (500,'u500','{\"gToken\":\"tok\"}','idx500',2)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO search_tags(_id,manga_id,namespace,name,type) " +
+                        "VALUES (9001,500,'ns','tag',1),(9002,500,NULL,'tag2',2)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO search_titles(_id,manga_id,title,type) VALUES (9003,500,'Alt',1)",
+                    0,
+                ).await()
+
+                Database.Schema.migrate(driver, 71L, Database.Schema.version).await()
+
+                // The three tables are gone after the fold
+                driver.tableExists("search_metadata") shouldBe false
+                driver.tableExists("search_tags") shouldBe false
+                driver.tableExists("search_titles") shouldBe false
+                // ... and the trigger the fold temporarily dropped is back (the next user edit must stamp)
+                driver.triggerExists("update_last_modified_at_mangas") shouldBe true
+
+                // The folded memo is a BLOB, not the TEXT `json_set` returns: the adapter only decodes
+                // bytes, so this is the exact regression the CAST guards.
+                driver.scalarString("SELECT typeof(remote_memo) FROM manga WHERE id = 500") shouldBe "blob"
+                // The backfill ran with the trigger out of the way, so it did not look like a user edit.
+                driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 500") shouldBe 0
+
+                // The memo decodes through the real adapter + mapper, and carries the folded metadata.
+                val memo = DatabaseBindings.providesDatabase(driver)
+                    .mangaQueries
+                    .getMangaById(500L, MangaMapper::mapManga)
+                    .executeAsOne()
+                    .memo
+                val meta = memo.syMetadata()!!
+                // the subclass field from `extra` survives the fold
+                meta.json["gToken"]?.jsonPrimitive?.content shouldBe "tok"
+                meta.json["uploader"]?.jsonPrimitive?.content shouldBe "u500"
+                // gId carries `indexed_extra`, version carries `extra_version`
+                meta.json["gId"]?.jsonPrimitive?.content shouldBe "idx500"
+                meta.json["version"]?.jsonPrimitive?.int shouldBe 2
+                val (tags, titles) = memo.syMetadataTagsTitles()
+                tags.sortedBy { it.name } shouldBe listOf(
+                    RaisedTag(namespace = "ns", name = "tag", type = 1),
+                    RaisedTag(namespace = null, name = "tag2", type = 2),
+                )
+                titles shouldBe listOf(RaisedTitle(title = "Alt", type = 1))
+
+                // A manga with no search_metadata row keeps its `{}` memo, still stored as a BLOB.
+                driver.scalarString("SELECT typeof(remote_memo) FROM manga WHERE id = 501") shouldBe "blob"
+                val untouched = DatabaseBindings.providesDatabase(driver)
+                    .mangaQueries
+                    .getMangaById(501L, MangaMapper::mapManga)
+                    .executeAsOne()
+                    .memo
+                untouched.isEmpty() shouldBe true
+                untouched.syMetadata() shouldBe null
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /**
+     * A fresh install never runs `71.sqm`, so its schema is whatever the `.sq` files declare. This
+     * proves the search tables are truly gone from the declared schema too (not just dropped by the
+     * migration), and that a memo written in the folded shape decodes on a clean database.
+     */
+    @Test
+    fun `fresh install has no search tables and a memo with SY metadata decodes`() {
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                Database.Schema.create(driver).await()
+
+                driver.tableExists("search_metadata") shouldBe false
+                driver.tableExists("search_tags") shouldBe false
+                driver.tableExists("search_titles") shouldBe false
+
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized) " +
+                        "VALUES (1,100,'https://fresh','Fresh',0,0," +
+                        "CAST('{\"tachiyomi.sy.metadata\":{\"uploader\":\"u\",\"tags\":[],\"titles\":[]}}' AS BLOB),'',0,0,0,0,0)",
+                    0,
+                ).await()
+
+                val memo = DatabaseBindings.providesDatabase(driver)
+                    .mangaQueries
+                    .getMangaById(1L, MangaMapper::mapManga)
+                    .executeAsOne()
+                    .memo
+                memo.syMetadata()?.json?.get("uploader")?.jsonPrimitive?.content shouldBe "u"
+                memo.syMetadataTagsTitles().first shouldBe emptyList<RaisedTag>()
             } finally {
                 driver.close()
             }

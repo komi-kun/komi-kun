@@ -5,10 +5,14 @@ import app.cash.sqldelight.async.coroutines.await
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import eu.kanade.tachiyomi.data.backup.create.creators.MangaBackupCreator
+import exh.metadata.metadata.EHentaiSearchMetadata
+import exh.metadata.metadata.raiseMetadata
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import mihon.core.common.extensions.toJsonObject
 import org.junit.jupiter.api.Test
 import tachiyomi.data.Database
 import tachiyomi.data.DatabaseBindings
@@ -73,6 +77,31 @@ class MangaBackupCreatorTest {
         }
     }
 
+    @Test
+    fun `a backup carries the memo as-is and no legacy flat metadata section`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            // SY metadata lives in the memo now; the row's other memo keys must survive the backup too
+            fixture.insertManga(
+                id = 7L,
+                sourceId = 1L,
+                url = "/m",
+                memo = """{"other":"kept","tachiyomi.sy.metadata":{"gId":"g1","uploader":"u","tags":[],"titles":[]}}""",
+            )
+
+            val manga = fixture.mangaRepository.getMangaById(7L)
+            val entry = fixture.creator(listOf(manga), BackupOptions()).toList().single()
+
+            // 601 is a legacy read path only: writing it again would ship a second, stale copy
+            entry.flatMetadata shouldBe null
+            val memo = entry.memo.toJsonObject()
+            memo["other"] shouldBe JsonPrimitive("kept")
+            memo.raiseMetadata(EHentaiSearchMetadata::class)!!.gId shouldBe "g1"
+        } finally {
+            fixture.close()
+        }
+    }
+
     private class Fixture {
         private val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         private val database = DatabaseBindings.providesDatabase(driver)
@@ -94,7 +123,7 @@ class MangaBackupCreatorTest {
 
         fun close() = driver.close()
 
-        suspend fun insertManga(id: Long, sourceId: Long, url: String) {
+        suspend fun insertManga(id: Long, sourceId: Long, url: String, memo: String = "{}") {
             driver.execute(
                 null,
                 """
@@ -106,7 +135,7 @@ class MangaBackupCreatorTest {
                     user_favorite_at, favorite_modified_at
                 ) VALUES (
                     $id, $sourceId, '$url', 'Title', 0, 0,
-                    '{}', '', 0, 0,
+                    '$memo', '', 0, 0,
                     0, 1, NULL,
                     123, 10, 1, 0,
                     NULL, NULL

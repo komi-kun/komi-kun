@@ -41,7 +41,13 @@ data class BackupFlatMetadata(
                 searchTags.forEach { tag ->
                     add(
                         buildJsonObject {
-                            tag.namespace?.let { put("namespace", it) }
+                            // KUN -->
+                            // Always written, even when null: `RaisedTag.namespace` has no default, so
+                            // an omitted key makes the memo's readers drop the whole tag (and, for
+                            // `raiseMetadata`, the whole metadata). A legacy backup's plain tags
+                            // (null namespace) are the common case.
+                            put("namespace", tag.namespace)
+                            // KUN <--
                             put("name", tag.name)
                             put("type", tag.type)
                         },
