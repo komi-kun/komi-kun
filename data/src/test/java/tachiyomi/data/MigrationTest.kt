@@ -422,6 +422,14 @@ class MigrationTest {
                 // a named scanlator is not a "no scanlator" row
                 driver.scalarString("SELECT remote_scanlator FROM chapter WHERE id = 302") shouldBe "Grp"
                 driver.scalarLong("SELECT count(*) FROM chapter WHERE remote_scanlator IS NULL") shouldBe 0
+                // KUN -->
+                // The normalisation must not stamp last_modified_at through the chapter update
+                // trigger: that would mark every scanlator-less chapter dirty and make the next
+                // sync delta re-upload the whole set. `67.sqm` drops and recreates the trigger
+                // around the UPDATE for exactly this reason.
+                driver.scalarLong("SELECT last_modified_at FROM chapter WHERE id = 300") shouldBe 0
+                driver.scalarLong("SELECT last_modified_at FROM chapter WHERE id = 301") shouldBe 0
+                // KUN <--
             } finally {
                 driver.close()
             }
