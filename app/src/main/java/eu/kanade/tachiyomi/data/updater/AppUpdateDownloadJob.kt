@@ -294,7 +294,7 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 .putExtra(EXTRA_DOWNLOAD_URL, url)
                 // KUN -->
                 .putExtra(EXTRA_DOWNLOAD_DIGEST, digest)
-                // KUN <--
+            // KUN <--
 
             val pendingIntent = PendingIntent.getBroadcast(
                 context,
