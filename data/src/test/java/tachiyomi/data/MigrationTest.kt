@@ -702,6 +702,16 @@ class MigrationTest {
                 driver.tableExists("search_titles") shouldBe false
                 // ... and the trigger the fold temporarily dropped is back (the next user edit must stamp)
                 driver.triggerExists("update_last_modified_at_mangas") shouldBe true
+                // Existence is not enough: it must be recreated with manga.sq's definition, i.e. the
+                // is_syncing guards and last_modified_at as the only watched column, so a migrated
+                // row's memo backfill is never a whole-row edit trigger.
+                val stampTrigger = driver.scalarString(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'update_last_modified_at_mangas'",
+                )
+                stampTrigger?.contains("old.is_syncing = 0") shouldBe true
+                stampTrigger?.contains("new.is_syncing = 0") shouldBe true
+                stampTrigger?.contains("new.last_modified_at IS old.last_modified_at") shouldBe true
+                stampTrigger?.contains("remote_memo") shouldBe false
 
                 // The folded memo is a BLOB, not the TEXT `json_set` returns: the adapter only decodes
                 // bytes, so this is the exact regression the CAST guards.
@@ -722,6 +732,18 @@ class MigrationTest {
                 // gId carries `indexed_extra`, version carries `extra_version`
                 meta.json["gId"]?.jsonPrimitive?.content shouldBe "idx500"
                 meta.json["version"]?.jsonPrimitive?.int shouldBe 2
+                // The folded object and its arrays are real JSON containers, not escaped JSON
+                // strings: catches a bare scalar subquery, whose JSON subtype is only an undocumented
+                // side effect, so on SQLite >= 3.54 it lands in the memo as a quoted string.
+                driver.scalarString(
+                    "SELECT json_type(remote_memo, '$.\"tachiyomi.sy.metadata\"') FROM manga WHERE id = 500",
+                ) shouldBe "object"
+                driver.scalarString(
+                    "SELECT json_type(remote_memo, '$.\"tachiyomi.sy.metadata\".tags') FROM manga WHERE id = 500",
+                ) shouldBe "array"
+                driver.scalarString(
+                    "SELECT json_type(remote_memo, '$.\"tachiyomi.sy.metadata\".titles') FROM manga WHERE id = 500",
+                ) shouldBe "array"
                 val (tags, titles) = memo.syMetadataTagsTitles()
                 tags.sortedBy { it.name } shouldBe listOf(
                     RaisedTag(namespace = "ns", name = "tag", type = 1),

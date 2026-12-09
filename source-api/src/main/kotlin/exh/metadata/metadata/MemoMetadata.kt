@@ -27,6 +27,10 @@ private const val MEMO_METADATA_KEY = "tachiyomi.sy.metadata"
 fun RaisedSearchMetadata.toMemoMetadata(): JsonObject =
     RaisedSearchMetadata.metadataJson.encodeToJsonElement(this).jsonObject
 
+/**
+ * **Test-only.** This replaces the whole memo, dropping every key from other namespaces — production
+ * must use `withSyMetadata(metadata.toMemoMetadata())` instead.
+ */
 fun RaisedSearchMetadata.toMemo(): JsonObject = buildJsonObject {
     put(MEMO_METADATA_KEY, toMemoMetadata())
 }

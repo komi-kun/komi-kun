@@ -7,6 +7,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import exh.metadata.metadata.syMetadata
+import exh.metadata.metadata.withSyMetadata
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -101,6 +103,15 @@ class RestoreRepositoryImpl(
                 )
                 // KUN <--
             }
+            // KUN -->
+            // Restore wrote the rows with `is_syncing = 1`; SyncManager resets only *before* a
+            // restore, and the stamping triggers skip rows while the flag is set, so without this
+            // every read/bookmark/edit after the sync would never stamp last_modified_at/version.
+            if (isSync) {
+                database.mangaQueries.resetIsSyncing()
+                database.chapterQueries.resetIsSyncing()
+            }
+            // KUN <--
         }
         // KUN -->
         // The rows are gone and the transaction committed, so their files are now orphaned unless a
@@ -238,10 +249,19 @@ class RestoreRepositoryImpl(
         // KUN -->
         val incomingIsNewer = manga.version > dbManga.version ||
             (manga.version == dbManga.version && manga.lastModifiedAt > dbManga.lastModifiedAt)
-        return if (incomingIsNewer) {
-            updateManga(dbManga.copyFrom(manga).copy(id = dbManga.id), isSync, syncingFlag)
+        // A winning incoming row that carries no `tachiyomi.sy.metadata` must not wipe the local
+        // metadata: the pre-port `restoreFlatMetadata` never overwrote existing metadata, and this
+        // copies `memo` wholesale. Only the inner object is carried over — every other memo key
+        // still comes from the winner.
+        val incoming = if (manga.memo.syMetadata() == null) {
+            dbManga.memo.syMetadata()?.let { manga.copy(memo = manga.memo.withSyMetadata(it.json)) } ?: manga
         } else {
-            updateManga(manga.copyFrom(dbManga).copy(id = dbManga.id), isSync, syncingFlag)
+            manga
+        }
+        return if (incomingIsNewer) {
+            updateManga(dbManga.copyFrom(incoming).copy(id = dbManga.id), isSync, syncingFlag)
+        } else {
+            updateManga(incoming.copyFrom(dbManga).copy(id = dbManga.id), isSync, syncingFlag)
         }
         // KUN <--
     }

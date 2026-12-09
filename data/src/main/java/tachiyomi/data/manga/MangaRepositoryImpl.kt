@@ -423,11 +423,15 @@ class MangaRepositoryImpl(
     }
 
     override suspend fun getExhFavoriteMangaWithMetadata(): List<Manga> {
+        // KUN -->
+        // SY joins `search_metadata` in SQL; the port folds it into the memo, so this filters the
+        // same two favorite queries on `memo.syMetadata()` instead.
         return (
             database.mangaQueries.getFavoriteBySourceId(EH_SOURCE_ID, MangaMapper::mapManga).awaitAsList() +
                 database.mangaQueries.getFavoriteBySourceId(EXH_SOURCE_ID, MangaMapper::mapManga).awaitAsList()
             )
             .filter { it.memo.syMetadata() != null }
+        // KUN <--
     }
     // SY <--
 }
