@@ -24,12 +24,16 @@ Upstream (Apache-2.0)
 GPL components
 --------------
 
-- **Chimahon** — <https://github.com/Chimahon/Chimahon> (reference revision `f85c063`,
-  "chore: release v2.4.6") — **GPL-3.0-or-later**. Source of the `:core:ocr` pipeline
+- **Chimahon** — <https://github.com/Chimahon/Chimahon> (reference revision `4a864bb5f1`,
+  "chore: release v2.5.6", 2026-12-05) — **GPL-3.0-or-later**. Source of the `:core:ocr` pipeline
   (`OwOCRMerger`, hit-testing, `.mokuro` support, overlay math) and of the dictionary renderer
-  assets shipped in `:core:dictionary`.
+  assets shipped in `:core:dictionary`. Anki fixes ported from this revision: `bc7b6ef3a7`
+  (sentence furigana for conjugated verbs, kana words and Anki spacing), `19e33666a7` (Lapis
+  `Sentence` field → `{sentence-bold}`), `12059c61c0` (all senses of the first dictionary) and
+  `3f1e6700b5` (single-line, comment-free dictionary CSS).
 - **hoshidicts** — <https://github.com/Manhhao/hoshidicts> (komi-kun fork:
-  <https://github.com/komi-kun/hoshidicts>, pinned `62fc9fa16c3c4aac4b7ad06302af86cca09ada9a`) —
+  <https://github.com/komi-kun/hoshidicts>, pinned `067ca9d40aa0f5edd84f843351205efbad254985`,
+  upstream base `34074bd`) —
   **GPL-3.0-or-later**. Vendored as a git submodule at
   `core/dictionary/src/main/cpp/hoshidicts` and linked into `libhoshidicts_jni`. The GPL-3.0
   branch is used; the fork's `main-mit` branch is **not** used, so no Apache-clean claim is made.
@@ -42,8 +46,10 @@ Other bundled / linked components
 ---------------------------------
 
 - **komi-kun/webgpuviewer fork** — <https://github.com/komi-kun/webgpuviewer> (fork of
-  <https://github.com/mpreg-ca/webgpuviewer>) — **MIT**. Vendored verbatim as an in-repo Maven
-  artifact under `maven/` (tag `ocr-accessors-2`, `5c2392913170b10a98fd7ac6bb8308fd25cb026d`).
+  <https://github.com/mpreg-ca/webgpuviewer>, base upstream 60) — **MIT**. Vendored verbatim as an
+  in-repo Maven artifact under `maven/` (tag `ocr-accessors-3`,
+  `f7a063d2068e5675ebe764a8e927286f9db78ce6`). The AAR no longer bundles `androidx.webgpu`; it depends
+  on `androidx.webgpu:webgpu:1.0.0-alpha06` (AndroidX, Apache-2.0) from Google Maven.
 - **ca.mpreg:imagedecoder** — <https://github.com/mpreg-ca/imagedecoder> — **MIT**.
 - **PaddleOCR** — <https://github.com/PaddlePaddle/PaddleOCR> — **Apache-2.0**. The PP-OCRv6 `small`
   detection model and recogniser ONNX graphs are used; they download at runtime, opt-in and

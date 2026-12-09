@@ -139,7 +139,7 @@ keeps ABI/16 KB correctness under AGP's control.
 - **NDK:** pin `ndkVersion` explicitly; use **r29** (`29.0.14206865`, installed locally) or **r28.2**.
   C++23 (`glaze`) needs a recent clang; r28.2/r29 both work. Add `NDK_VERSION`/`CMAKE_VERSION` to
   `AndroidConfig.kt` so the module and CI agree (see §5).
-- **CMake:** pin `version = "3.22.1"` in `externalNativeBuild.cmake`.
+- **CMake:** pin `version = "3.31.0"` in `externalNativeBuild.cmake` (the vendored `hoshidicts` `external/glaze` requires CMake ≥ 3.31).
 - **ABIs:** `abiFilters += listOf("arm64-v8a", "x86_64")` (Chimahon parity). See §5.5 for the 32-bit
   split consequence.
 - **STL:** `-DANDROID_STL=c++_shared` (one shared `.so` here, but keeps the option open and avoids
@@ -192,7 +192,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = AndroidConfig.CMAKE_VERSION   // "3.22.1"
+            version = AndroidConfig.CMAKE_VERSION   // "3.31.0"
         }
     }
 
@@ -489,7 +489,7 @@ anki-api = { module = "com.ichi2.anki:api", version.ref = "anki-api" }
 ```kotlin
 // KUN -->
 const val NDK_VERSION = "29.0.14206865"   // or 28.2.13676358
-const val CMAKE_VERSION = "3.22.1"
+const val CMAKE_VERSION = "3.31.0"
 // KUN <--
 ```
 Pin one NDK for both the module and CI.

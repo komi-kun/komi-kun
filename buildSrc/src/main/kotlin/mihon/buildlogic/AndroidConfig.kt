@@ -15,8 +15,10 @@ object AndroidConfig {
 
     // KUN -->
     // Native toolchain for the vendored dictionary engine (:core:dictionary). Pinned so the
-    // module and CI build against the same NDK/CMake (contract §1.4).
+    // module and CI build against the same NDK/CMake (contract §1.4). CMake must be >= 3.31:
+    // the vendored hoshidicts bump to 067ca9d raises its `external/glaze` to a commit that
+    // requires CMake >= 3.31 (the older pin's glaze needed only 3.21).
     const val NDK_VERSION = "29.0.14206865"
-    const val CMAKE_VERSION = "3.22.1"
+    const val CMAKE_VERSION = "3.31.0"
     // KUN <--
 }

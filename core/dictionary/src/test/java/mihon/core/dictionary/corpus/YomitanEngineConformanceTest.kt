@@ -115,8 +115,8 @@ class YomitanEngineConformanceTest {
 
         val positives = rows.filter { it.valid }
         positives.size shouldBe 1396
-        positives.count { verdicts.getValue(it.index).conforms } shouldBe 1262
-        positives.count { !verdicts.getValue(it.index).conforms } shouldBe 134
+        positives.count { verdicts.getValue(it.index).conforms } shouldBe 1392
+        positives.count { !verdicts.getValue(it.index).conforms } shouldBe 4
 
         // Negative categories ("incorrect chains", …) assert that *no* candidate matches at all.
         val negatives = rows.filterNot { it.valid }
@@ -260,6 +260,41 @@ class YomitanEngineConformanceTest {
         } finally {
             session.close()
         }
+    }
+
+    // --- Import summary -> Kotlin counters --------------------------------------------------
+
+    /**
+     * `hoshidicts_jni.cpp` maps the engine's `summary.counts` onto the Kotlin `ImportResult`
+     * counters: `terms.total` -> `termCount`, `termMeta["total"]` -> `metaCount`,
+     * `termMeta["freq"]` -> `freqCount`, `termMeta["pitch"] + termMeta["ipa"]` -> `pitchCount`,
+     * `kanji.total` -> `kanjiCount`. A wrong or absent mode key on the C++ side silently yields `0`,
+     * and `DictionaryImportCoordinator` then skips rebuilding the frequency/pitch trees, so each
+     * mode bucket is pinned to its exact expected (non-zero) count here rather than asserted `> 0`.
+     *
+     * The fixture's meta bank holds two `freq`, two `pitch` and one `ipa` row: `freqCount == 2` and
+     * `pitchCount == 3` catch a dropped `"freq"` key and a dropped `"ipa"` half of the pitch sum
+     * respectively, `metaCount == 5` is the `"total"` bucket, and the distinct term/kanji counts
+     * (`6`/`4`) rule out a mapping that swaps counters.
+     */
+    @Test
+    fun `import maps term meta mode buckets to the frequency and pitch counters`(@TempDir tempDir: File) {
+        val engine = HoshiDictionaryEngine()
+        engine.isAvailable shouldBe true
+
+        val zip = buildCountsFixtureZip(File(tempDir, "komikun-counts-ja.zip"))
+        val importResult = runBlocking { engine.importDictionary(zip, File(tempDir, "dictionaries")) }
+
+        importResult.success shouldBe true
+        importResult.title shouldBe COUNTS_DICT
+        importResult.errors shouldBe emptyList()
+
+        importResult.termCount shouldBe COUNT_TERMS
+        importResult.metaCount shouldBe COUNT_META_TOTAL
+        importResult.freqCount shouldBe COUNT_FREQ
+        importResult.pitchCount shouldBe COUNT_PITCH + COUNT_IPA
+        importResult.kanjiCount shouldBe COUNT_KANJI
+        importResult.mediaCount shouldBe 0L
     }
 
     // --- Host engine identity ---------------------------------------------------------------
@@ -434,6 +469,112 @@ class YomitanEngineConformanceTest {
         out.closeEntry()
     }
 
+    /**
+     * A minimal Yomitan (format 3) dictionary whose every bank contributes a distinct, known count:
+     * `COUNT_TERMS` terms, a meta bank with [COUNT_FREQ] `freq` rows, [COUNT_PITCH] `pitch` rows and
+     * [COUNT_IPA] `ipa` row, and `COUNT_KANJI` kanji entries. See the import-mapping test above for
+     * what each counter must be.
+     */
+    private fun buildCountsFixtureZip(zip: File): File {
+        val index = JsonObject(
+            mapOf(
+                "title" to JsonPrimitive(COUNTS_DICT),
+                "format" to JsonPrimitive(3),
+                "revision" to JsonPrimitive("counts"),
+                "isUpdatable" to JsonPrimitive(false),
+                "indexUrl" to JsonPrimitive(""),
+                "downloadUrl" to JsonPrimitive(""),
+            ),
+        )
+        // Term bank tuple: [expression, reading, definitionTags, rules, score, glossary, sequence,
+        // termTags].
+        val termBank = JsonArray(
+            (0 until COUNT_TERMS.toInt()).map { sequence ->
+                JsonArray(
+                    listOf(
+                        JsonPrimitive("語$sequence"),
+                        JsonPrimitive("ご$sequence"),
+                        JsonPrimitive(""),
+                        JsonPrimitive(""),
+                        JsonPrimitive(0),
+                        JsonArray(listOf(JsonPrimitive("counts fixture $sequence"))),
+                        JsonPrimitive(sequence),
+                        JsonPrimitive(""),
+                    ),
+                )
+            },
+        )
+        // Term meta bank tuple: [expression, mode, data]. `freq`/`pitch` data are the engine's
+        // flat forms; `ipa` carries `transcriptions`.
+        val metaRow = { expression: String, mode: String, data: JsonObject ->
+            JsonArray(listOf(JsonPrimitive(expression), JsonPrimitive(mode), data))
+        }
+        fun freq(expression: String, reading: String, value: Int) = metaRow(
+            expression,
+            "freq",
+            JsonObject(
+                mapOf(
+                    "reading" to JsonPrimitive(reading),
+                    "value" to JsonPrimitive(value),
+                    "displayValue" to JsonPrimitive(value.toString()),
+                ),
+            ),
+        )
+        fun pitch(expression: String, reading: String, position: Int) = metaRow(
+            expression,
+            "pitch",
+            JsonObject(
+                mapOf(
+                    "reading" to JsonPrimitive(reading),
+                    "pitches" to JsonArray(listOf(JsonObject(mapOf("position" to JsonPrimitive(position))))),
+                ),
+            ),
+        )
+        fun ipa(expression: String, reading: String, transcription: String) = metaRow(
+            expression,
+            "ipa",
+            JsonObject(
+                mapOf(
+                    "reading" to JsonPrimitive(reading),
+                    "transcriptions" to JsonArray(listOf(JsonObject(mapOf("ipa" to JsonPrimitive(transcription))))),
+                ),
+            ),
+        )
+        val metaBank = JsonArray(
+            buildList {
+                repeat(COUNT_FREQ.toInt()) { i -> add(freq("語$i", "ご$i", 500 + i)) }
+                repeat(COUNT_PITCH.toInt()) { i -> add(pitch("語$i", "ご$i", 1 + i)) }
+                repeat(COUNT_IPA.toInt()) {
+                    add(ipa("語$it", "ご$it", "ɡo$it"))
+                }
+            },
+        )
+        // Kanji bank tuple: [character, onyomi, kunyomi, tags, definitions[], stats{}].
+        val kanjiBank = JsonArray(
+            (0 until COUNT_KANJI.toInt()).map { i ->
+                JsonArray(
+                    listOf(
+                        JsonPrimitive(KANJI_CHARS[i].toString()),
+                        JsonPrimitive("オン$i"),
+                        JsonPrimitive("くん$i"),
+                        JsonPrimitive(""),
+                        JsonArray(listOf(JsonPrimitive("kanji $i"))),
+                        JsonObject(mapOf("strokes" to JsonPrimitive(i.toString()))),
+                    ),
+                )
+            },
+        )
+
+        ZipOutputStream(zip.outputStream().buffered()).use { out ->
+            writeZipEntry(out, "index.json", index.toString())
+            writeZipEntry(out, "term_bank_1.json", termBank.toString())
+            writeZipEntry(out, "term_meta_bank_1.json", metaBank.toString())
+            writeZipEntry(out, "kanji_bank_1.json", kanjiBank.toString())
+            writeZipEntry(out, "styles.css", "/* counts fixture */\n")
+        }
+        return zip
+    }
+
     // --- Helpers ---------------------------------------------------------------------------
 
     private fun nfkc(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
@@ -509,16 +650,27 @@ class YomitanEngineConformanceTest {
 
     private companion object {
         private const val SYNTHETIC_DICT = "komikun-synthetic-ja"
+        private const val COUNTS_DICT = "komikun-counts-ja"
+
+        /**
+         * The counts [buildCountsFixtureZip] commits to, and therefore what the import must report:
+         * a distinct number per bank so a swapped mapping cannot pass. `COUNT_META_TOTAL` is the
+         * `termMeta["total"]` bucket (every meta row) and `pitchCount` is `pitch + ipa`.
+         */
+        private const val COUNT_TERMS = 6L
+        private const val COUNT_FREQ = 2L
+        private const val COUNT_PITCH = 2L
+        private const val COUNT_IPA = 1L
+        private const val COUNT_META_TOTAL = COUNT_FREQ + COUNT_PITCH + COUNT_IPA
+        private const val COUNT_KANJI = 4L
+        private const val KANJI_CHARS = "亜人山水"
         private const val DIVERGENCE_LEDGER = "engine-divergences-ja.json"
         private const val GAP_KATAKANA_KEEP_PROLONGED =
             "katakana-to-hiragana-keep-prolonged-sound-marks-unsupported"
 
         /** Per-gap ledger counts; see `yomitan/engine-divergences-ja.json` and the module README. */
         private val TRANSFORM_DIVERGENCE_GAPS = mapOf(
-            "historical-kana-forms-unsupported" to 93,
-            "missing-transform-group:-やしない" to 35,
             "single-character-input-identity-only" to 4,
-            "missing-transform-group:-ふ" to 2,
         )
     }
 }

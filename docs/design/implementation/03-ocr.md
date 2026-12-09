@@ -13,11 +13,17 @@ cloud Google Lens and on-device Google Lens; OCR runs off the **page byte stream
 the view bitmap; overlay drawn in komi-kun's existing Compose overlay layer (`compose_overlay`), not by
 subclassing SSIV; combined work is GPL-3.0 with `// KUN` markers and `i18n-kmk` strings.
 
-**Reference revision.** `Chimahon/chimahon` @ `f85c063` ("chore: release v2.4.6",
-2026-09-28), local clone at `/tmp/opencode/chimahon`. All `path:line` refs below are that revision.
-Note: the installed Chimahon is **more integrated** than the design doc assumed — it already has
-persistent OCR cache, `ReaderOcrSource`, a DB `ocr_ready` column, `.mokuro` download, and a parallel
-OCR queue. Pin this revision in the port PR and re-diff if it moves.
+**Reference revision.** `Chimahon/chimahon` @ `4a864bb5f1` ("chore: release v2.5.6",
+2026-12-05), local clone at `/tmp/opencode/chimahon`. The `:core:ocr` files below were vendored
+from the earlier baseline `f85c063` ("chore: release v2.4.6") and have not been re-synced, so
+their `path:line` refs are that revision's line numbers. Manga fixes ported from the current
+baseline — `bc7b6ef3a7` (sentence furigana for conjugated verbs, kana words and spacing),
+`19e33666a7` (Lapis `Sentence` → `{sentence-bold}`), `12059c61c0` (all senses of the first
+dictionary), `3f1e6700b5` (single-line comment-free dictionary CSS) — live in
+`:core:dictionary`'s `mihon.core.dictionary.anki`. Note: the installed Chimahon is **more
+integrated** than the design doc assumed — it already has persistent OCR cache,
+`ReaderOcrSource`, a DB `ocr_ready` column, `.mokuro` download, and a parallel OCR queue. Pin
+this revision in the port PR and re-diff if it moves.
 
 ---
 

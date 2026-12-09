@@ -9,7 +9,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.github.komi-kun.webgpuviewer</groupId>
   <artifactId>library</artifactId>
-  <version>ocr-accessors-2</version>
+  <version>ocr-accessors-3</version>
   <packaging>aar</packaging>
   <name>webgpuviewer</name>
   <description>webgpuviewer</description>
@@ -46,6 +46,12 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
+    <dependency>
+      <groupId>androidx.webgpu</groupId>
+      <artifactId>webgpu</artifactId>
+      <version>1.0.0-alpha06</version>
+      <scope>compile</scope>
+    </dependency>
     <dependency>
       <groupId>org.jetbrains.kotlin</groupId>
       <artifactId>kotlin-stdlib</artifactId>
@@ -86,18 +92,6 @@
       <groupId>androidx.savedstate</groupId>
       <artifactId>savedstate</artifactId>
       <version>1.4.0</version>
-      <scope>runtime</scope>
-    </dependency>
-    <dependency>
-      <groupId>androidx.annotation</groupId>
-      <artifactId>annotation-experimental</artifactId>
-      <version>1.6.0</version>
-      <scope>runtime</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.jetbrains.kotlinx</groupId>
-      <artifactId>kotlinx-coroutines-core</artifactId>
-      <version>1.11.0</version>
       <scope>runtime</scope>
     </dependency>
   </dependencies>

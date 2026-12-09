@@ -19,8 +19,8 @@ Fixes for the fresh-eyes review (`reviews/00-contract-review.md`):
   `:core:common` (§1.3); `OcrTextBlock` still never crosses the seam (§2.3); `OcrOverlay.kt` is **GPL**.
 - **B3** — `AppBindings.kt` is **W1-only, frozen after W1**; each workstream owns a `@BindingContainer`/
   uses `@ContributesBinding` (§3.1, §3.6).
-- **B4** — `webgpuviewer` fork pin resolved: tag `ocr-accessors-1` (`792aef3b6886343ee38a9140eefdc98114869dfd`), §1.6/§2.6.
-- **Should-fixes** — `hoshidicts` pin → `62fc9fa1…` with `HOSHIDICTS_BUILD_CLI`/`_BENCHMARKS`;
+- **B4** — `webgpuviewer` fork pin resolved: tag `ocr-accessors-1` (`792aef3b6886343ee38a9140eefdc98114869dfd`; since re-pinned to `ocr-accessors-3`, base upstream 60, §1.6), §1.6/§2.6.
+- **Should-fixes** — `hoshidicts` pin → `62fc9fa1…` (since `067ca9d4…`, §1.6) with `HOSHIDICTS_BUILD_CLI`/`_BENCHMARKS`;
   `probeEntryTypes` already returns 4 longs (no work); chapter files are in `:domain`; added
   `ca.mpreg:imagedecoder`, `libonnxruntime.so`/`libomp.so`/`libc++_shared.so`, Paddle x86_64 gate, `WorkerFactory`/`App.kt`,
   `Notifications.kt`; `Mokuro*` → `:core:ocr`; Anki manifest → W5.
@@ -102,7 +102,7 @@ the "upstream-contributable" claim is therefore **Komikku**, not Mihon. Boundary
 | Item | Pin |
 |---|---|
 | NDK | `29.0.14206865` (r29) — add `NDK_VERSION` to `AndroidConfig.kt` |
-| CMake | `3.22.1` — add `CMAKE_VERSION` to `AndroidConfig.kt` |
+| CMake | `3.31.0` — add `CMAKE_VERSION` to `AndroidConfig.kt` (`hoshidicts` `067ca9d`'s `external/glaze` requires CMake ≥ 3.31) |
 | C++ | C++23, `-DANDROID_STL=c++_shared`, `-Oz`, LTO off first bring-up |
 | 16 KB pages | `-Wl,-z,max-page-size=16384`, `useLegacyPackaging=false` |
 | JDK | 21 (`.github/.java-version`), bytecode 17 |
@@ -113,8 +113,9 @@ the "upstream-contributable" claim is therefore **Komikku**, not Mihon. Boundary
 
 - Both native artifacts (`hoshidicts` engine + Paddle) build for all three. `hoshidicts` must be built for
   armv7 too (W1); Paddle for x86_64 too (W3, per 03 §2.5 recommendation (a)).
-- `webgpuviewer`'s AAR bundles native libs (`jni/<abi>/{libwebgpu_c_bundled.so,libresize.so}` for
-  `arm64-v8a, armeabi-v7a, x86, x86_64`). Vendored in-repo at `maven/` (§1.6); `x86` is unused by our
+- `webgpuviewer`'s AAR bundles `jni/<abi>/libresize.so` for `arm64-v8a, armeabi-v7a, x86, x86_64`;
+  the webgpu native library and classes now come from its `androidx.webgpu:webgpu:1.0.0-alpha06`
+  dependency (§1.6), not from the AAR. Vendored in-repo at `maven/` (§1.6); `x86` is unused by our
   `splits.abi` but still packed into the universal APK (pre-existing artifact behaviour).
 - `app/build.gradle.kts` `splits.abi`: `include("armeabi-v7a", "arm64-v8a", "x86_64")`; keep
   `isUniversalApk = true` (universal APK carries all three).
@@ -127,9 +128,9 @@ the "upstream-contributable" claim is therefore **Komikku**, not Mihon. Boundary
 
 | Repo | Pin | Notes |
 |---|---|---|
-| `komi-kun/hoshidicts` → `core/dictionary/src/main/cpp/hoshidicts` | **`62fc9fa16c3c4aac4b7ad06302af86cca09ada9a`** (branch `komi-kun/ndk29-build-guards`) | **CONFIRMED, host build green (GCC + Clang).** Already contains the UTF8proc SSH→HTTPS fix, the CLI/benchmark CMake guards, and host-portability includes — **no W0 fork commit is needed**; the submodule add is done (see `.gitmodules`). Guarded options are `HOSHIDICTS_BUILD_CLI` / `HOSHIDICTS_BUILD_BENCHMARKS` (**not** `HOSHIDICTS_BUILD_TESTS`). Record the pin in `.gitmodules` + `core/dictionary/README.md`. Never track a branch. |
+| `komi-kun/hoshidicts` → `core/dictionary/src/main/cpp/hoshidicts` | **`067ca9d40aa0f5edd84f843351205efbad254985`** (branch `komi-kun/ndk29-build-guards-2026-12`, upstream base `34074bd`) | **CONFIRMED, host build green (GCC + Clang).** Contains the UTF8proc SSH→HTTPS fix, the CLI/benchmark CMake guards, host-portability includes and the NDK 29 build guards; the submodule add is done (see `.gitmodules`). The `067ca9d` bump raises `external/glaze` to a commit whose `CMakeLists.txt` requires **CMake ≥ 3.31**, so `CMAKE_VERSION` is `3.31.0` (§1.4). Guarded options are `HOSHIDICTS_BUILD_CLI` / `HOSHIDICTS_BUILD_BENCHMARKS` (**not** `HOSHIDICTS_BUILD_TESTS`). Record the pin in `.gitmodules` + `core/dictionary/README.md`. Never track a branch. |
 | nested externals (8) | `git submodule update --init --recursive` | `submodules: recursive` in CI checkout of all build workflows (incl. `build_benchmark.yml`) |
-| `komi-kun/webgpuviewer` | **tag `ocr-accessors-1`** = `792aef3b6886343ee38a9140eefdc98114869dfd` (branch `feat/ocr-transform-accessors`, base `7b877c9`) | Coordinate `com.github.komi-kun.webgpuviewer:library:ocr-accessors-1`, consumed from an **in-repo Maven repository**: `maven/` in the repo root, declared as `maven { url = uri("$rootDir/maven") }` in `settings.gradle.kts`. **JitPack cannot build the fork** — the `com.android.application`/`com.android.library` plugin markers (AGP `9.4.1`) fail to resolve on JitPack even though they exist on Google Maven (see `ocr-accessors-1/build.log`), so JitPack is not a viable fetch path for this AGP 9.x project. The release AAR published by the fork (`:library:assembleRelease` + `publishToMavenLocal` verified green) is vendored verbatim as `maven/.../library-ocr-accessors-1.{aar,pom,module,sources.jar,javadoc.jar}` (AAR ≈ 15.6 MB, self-contained: bundles `androidx.webgpu` classes + `jni/<abi>/libwebgpu_c_bundled.so`). Swap back to JitPack by deleting `maven/` and the repository line once the accessors land upstream. |
+| `komi-kun/webgpuviewer` | **tag `ocr-accessors-3`** = `f7a063d2068e5675ebe764a8e927286f9db78ce6` (branch `feat/ocr-transform-accessors-60`, base upstream 60) | Coordinate `com.github.komi-kun.webgpuviewer:library:ocr-accessors-3`, consumed from an **in-repo Maven repository**: `maven/` in the repo root, declared as `maven { url = uri("$rootDir/maven") }` in `settings.gradle.kts`. **JitPack cannot build the fork** — the `com.android.application`/`com.android.library` plugin markers (AGP `9.4.1`) fail to resolve on JitPack even though they exist on Google Maven (see `ocr-accessors-1/build.log`), so JitPack is not a viable fetch path for this AGP 9.x project. The release AAR published by the fork (`:library:assembleRelease` + `publishToMavenLocal` verified green) is vendored verbatim as `maven/.../library-ocr-accessors-3.{aar,pom,module,sources.jar,javadoc.jar}` (AAR ≈ 1.5 MB). It is **no longer self-contained**: the `androidx.webgpu` classes it used to bundle are gone and become a transitive `api` dependency on **`androidx.webgpu:webgpu:1.0.0-alpha06`** from Google Maven (AndroidX, Apache-2.0), which also supplies the webgpu native library; the AAR itself now ships only `jni/<abi>/libresize.so` (see §1.5). Swap back to JitPack by deleting `maven/` and the repository line once the accessors land upstream. |
 
 Root `.gitmodules` now exists with the single `core/dictionary/src/main/cpp/hoshidicts` entry, using the
 HTTPS URL `https://github.com/komi-kun/hoshidicts.git` (the fork builds over HTTPS, not SSH); the pin
@@ -369,7 +370,7 @@ Implemented in `PagerViewer`, `WebtoonViewer`, `WebGpuViewer` (continuous shares
 `ImageViewerContinuousState` scroll-offset getter. No `GPUTexture` required, no draw-path change
 (04 §3.2). Consume via one catalog line, reusing the existing ref (no new ref name): `webgpuviewer = { module =
 "com.github.komi-kun.webgpuviewer:library", version.ref = "webgpuviewer" }` with `[versions] webgpuviewer =
-"ocr-accessors-1"` (tag = `792aef3b6886343ee38a9140eefdc98114869dfd`). The catalog line is unchanged, but the
+"ocr-accessors-3"` (tag = `f7a063d2068e5675ebe764a8e927286f9db78ce6`). The catalog line is unchanged, but the
 artifact is served by the **in-repo Maven repository `maven/`** declared in `settings.gradle.kts` (§1.6) rather
 than JitPack, which cannot build the fork's AGP 9.4.1 project. Swapping back to upstream/JitPack is one
 repository-line + `maven/`-directory removal.
@@ -482,7 +483,7 @@ the owning workstream's container, never `AppBindings.kt`. Removes the W2/W3 sam
 
 | Wave | Runs in parallel | Must be serialized | Exit artifact |
 |---|---|---|---|
-| **W0 Forks/prep** | `hoshidicts` submodule add (pin `62fc9fa1…` already exists); **`W0b` webgpuviewer commit+tag+push** | fork prep is separate from W1; hoshidicts branch exists | hoshidicts pin recorded; **`webgpuviewer` tag/SHA (W0b, blocking W1 catalog edit + W4 adapter)** |
+| **W0 Forks/prep** | `hoshidicts` submodule add (pin `067ca9d…` already exists); **`W0b` webgpuviewer commit+tag+push** | fork prep is separate from W1; hoshidicts branch exists | hoshidicts pin recorded; **`webgpuviewer` tag/SHA (W0b, blocking W1 catalog edit + W4 adapter)** |
 | **W1 Build scaffold** | — | sole owner W1 touches all shared files (§3.1), creates all four binding containers and registers them (§3.6). hoshidicts pin already verified | both modules compile with stubs; `verifyGplFree` runs |
 | **W2 Libraries** | W1 `:core:dictionary` engine; W2 repo/assets; W3 `:core:ocr` + `SettingsOcrScreen` stub; W4 seam files; W5 test scaffolding | within `:core:dictionary`, engine (W1) and repo/ui (W2) are disjoint files → parallel; `strings.xml` not touched this wave | Phase-1 headless lookup test passes (01 §7) |
 | **W3 App integration** | W2 dictionary UI/settings/strings + container fills; W3 OCR services + `ReaderOcrHostImpl` + `App.kt` worker factory + Downloader + `54.sqm`; W4 reader adapters/overlay/activity; W5 Anki files | `SettingsMainScreen`/`SettingsSearchScreen`/`strings.xml`/`Notifications.kt` = **W2 only**; `data/`+`:domain` chapter = W3 only; reader files = W4 only; `AppBindings.kt` = W1 only (frozen) | app compiles; settings/dictionary/OCR wire up |
@@ -584,8 +585,8 @@ Where an implementer reads a plan that contradicts this file, follow the contrac
 4. **Anki scope** — Phase 6 remains last; confirm the Yomitan-canonical marker catalog + `// KUN` extras
    decision (05 §B2).
 5. **AnkiDroid `:core:dictionary` dependency** — `com.ichi2.anki:api` is GPL-3.0; keep it optional/Phase 6.
-6. **`webgpuviewer` pin — resolved**: tag `ocr-accessors-1` (`792aef3…`); coordinate
-   `com.github.komi-kun.webgpuviewer:library:ocr-accessors-1`. JitPack was verified **unable** to build the
+6. **`webgpuviewer` pin — resolved**: tag `ocr-accessors-3` (`f7a063d…`, base upstream 60); coordinate
+   `com.github.komi-kun.webgpuviewer:library:ocr-accessors-3`. JitPack was verified **unable** to build the
    fork (AGP `9.4.1` plugin markers don't resolve there), so the artifact is vendored in an in-repo Maven
    repository (`maven/`, §1.6) — resolution, `:app:compileDebugKotlin`, and `spotlessCheck` all green.
 7. **`armeabi-v7a` Paddle/engine build cost** — the fork is host-verified on GCC/Clang; confirm the Android

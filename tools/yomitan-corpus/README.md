@@ -115,6 +115,6 @@ Expectations the engine does not meet are recorded per corpus row in
 [`engine-divergences-ja.json`](../../core/dictionary/src/test/resources/yomitan/engine-divergences-ja.json)
 together with the engine gap that explains them. The runner fails **both** on an unlisted failure
 and on a listed row that starts passing, so neither a regression nor a stale exemption can hide.
-Current status — the engine conforms **modulo the 135 recorded rows**: 1262/1396 positive transform
-tuples (134 recorded divergences, and none of the 50 negative "must not match" tuples match),
-404/405 normalization tuples, 12/12 lookup fixtures.
+Current status — the engine conforms **modulo the 5 recorded rows** (4 transform, 1 normalization):
+1392/1396 positive transform tuples (4 recorded divergences, and none of the 50 negative "must not
+match" tuples match), 404/405 normalization tuples, 12/12 lookup fixtures.

@@ -2,7 +2,8 @@
 // KUN -->
 // Ported/adapted from Chimahon's `chimahon/anki/LapisPreset.kt` (GPL-3.0). The bundled note model
 // is optional; when the user has a Lapis-like model the default field map is applied. Hard-coded
-// "chimahon" names become "komikun" (plan 05 §B3).
+// "chimahon" names become "komikun" (plan 05 §B3). `Sentence` maps to `{sentence-bold}` per
+// Chimahon `19e33666a7` (baseline `4a864bb5f1`).
 package mihon.core.dictionary.anki
 
 import kotlinx.serialization.json.JsonObject
@@ -39,6 +40,15 @@ object LapisPreset {
         "MiscInfo",
     )
 
+    /**
+     * Bundled `field → template` map used as the **default for newly created profiles** (the
+     * `Sentence` field maps to `{sentence-bold}`, not plain `{sentence}`).
+     *
+     * It is deliberately only a default: [applyDefaults] layers a profile's stored map on top
+     * (`defaultFieldMapFor(...) + current`, stored value wins), so an existing profile keeps its
+     * stored map — and therefore its old unbolded `{sentence}` — until the user re-applies the Lapis
+     * preset in the Anki settings. Existing profiles are never rewritten.
+     */
     val defaultFieldMap: Map<String, String> = linkedMapOf(
         "Expression" to "{${Marker.EXPRESSION}}",
         "ExpressionFurigana" to "{${Marker.FURIGANA_PLAIN}}",
@@ -46,7 +56,7 @@ object LapisPreset {
         "ExpressionAudio" to "{${Marker.AUDIO}}",
         "SelectionText" to "{${Marker.POPUP_SELECTION_TEXT}}",
         "MainDefinition" to "{${Marker.SELECTED_GLOSSARY}}",
-        "Sentence" to "{${Marker.SENTENCE}}",
+        "Sentence" to "{${Marker.SENTENCE_BOLD}}",
         "SentenceFurigana" to "{${Marker.SENTENCE_FURIGANA}}",
         "SentenceAudio" to "{${Marker.SENTENCE_AUDIO}}",
         "Picture" to "{${Marker.SCREENSHOT}}",

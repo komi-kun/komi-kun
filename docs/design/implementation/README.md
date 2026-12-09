@@ -22,7 +22,7 @@ Waves run as defined in the contract §4; a wave never runs two editors against 
 
 | Wave | Name | Exit artifact |
 |---|---|---|
-| W0 | Forks / prep | `hoshidicts` pin recorded; `webgpuviewer` tag `ocr-accessors-1` |
+| W0 | Forks / prep | `hoshidicts` pin recorded; `webgpuviewer` tag `ocr-accessors-3` |
 | W1 | Build scaffold | both GPL modules compile with stubs; `verifyGplFree` runs |
 | W2 | Libraries | phase-1 headless dictionary lookup test passes |
 | W3 | App integration | app compiles; settings/dictionary/OCR wire up |
