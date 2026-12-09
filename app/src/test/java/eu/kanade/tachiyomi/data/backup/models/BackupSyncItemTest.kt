@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test
 class BackupSyncItemTest {
 
     @Test
-    fun `an item is written at upstream SY's field 603`() {
+    fun `an item is written at upstream SY's field 11001`() {
         val backup = Backup(syncItems = listOf(BackupSyncItem(kind = "sy.x", key = "uid:1")))
 
         val bytes = ProtoBuf.encodeToByteArray(Backup.serializer(), backup)
@@ -50,7 +50,7 @@ class BackupSyncItemTest {
         indices.any { start -> sequence.indices.all { offset -> getOrNull(start + offset) == sequence[offset] } }
 
     private companion object {
-        // (603 shl 3) or 2, the length-delimited field header of `repeated BackupSyncItem = 603`
-        val ITEMS_FIELD_KEY = byteArrayOf(0xDA.toByte(), 0x25)
+        // (11001 shl 3) or 2 = 88010, the length-delimited field header of `repeated BackupSyncItem = 11001`
+        val ITEMS_FIELD_KEY = byteArrayOf(0xCA.toByte(), 0xAF.toByte(), 0x05)
     }
 }

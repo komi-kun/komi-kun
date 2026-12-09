@@ -106,9 +106,11 @@ identity filter keeps out of `cherrypick_log.md`, so they have no row.)
   (`extension_store.icon_url`), `69.sqm` (saved searches identified by `(source, name)` plus a
   `search_order`), `70.sqm` (SY's `source_category` / `source_category_assignment` tables and triggers).
   App migrations: `88f` (`MoveAutoScrollSettingsMigration`) and `89f` (`SourceCategoriesToDatabaseMigration`).
-- Backup protobuf: `Backup.backupSourceCategories` = `@ProtoNumber(602)` and `Backup.syncItems` =
-  `603` — upstream TachiyomiSY's own numbers, kept so a SyncYomi server that implements SY's schema
-  sees both (see `AGENTS.md` → "Backup protobuf field numbers").
+- Backup protobuf: `Backup.backupSourceCategories` = `@ProtoNumber(602)` (upstream SY's source
+  categories), `Backup.deletions` = `@ProtoNumber(11000)` and `Backup.syncItems` =
+  `@ProtoNumber(11001)` (upstream SY's `items`) — upstream TachiyomiSY's own numbers, kept so a
+  SyncYomi server that implements SY's schema sees all three (see `AGENTS.md` → "Backup protobuf
+  field numbers").
 
 ## 3. PR #80 — `chore/upstream-port-2026-10` (landed)
 
