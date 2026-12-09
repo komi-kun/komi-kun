@@ -8,8 +8,6 @@ import eu.kanade.tachiyomi.data.backup.models.BackupMergedEntry
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchMetadata
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTag
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTitle
-import exh.metadata.metadata.EHentaiSearchMetadata
-import exh.metadata.metadata.raiseMetadata
 import exh.metadata.metadata.syMetadata
 import exh.metadata.metadata.withSyMetadata
 import exh.source.MERGED_SOURCE_ID
@@ -508,11 +506,13 @@ class MangaRestorerTest {
     }
 
     /**
-     * A backup written before metadata moved into the memo carries it in field 601; the restorer has
-     * to fold that section into `manga.memo` or an old backup restores without any SY metadata.
+     * A backup written before metadata moved into the memo carries it in field 601; the restorer no
+     * longer folds that section into `manga.memo` — it carries the inner object on the entry, so the
+     * repository folds it at the point where it knows the local row and can keep local metadata
+     * winning over it.
      */
     @Test
-    fun `restore folds a legacy flat metadata section into an empty memo`() = runTest {
+    fun `restore carries a legacy flat metadata section for the repository to fold`() = runTest {
         val restorer = createRestorer(isSync = true)
         coEvery { getCategories.await() } returns emptyList()
 
@@ -532,17 +532,19 @@ class MangaRestorerTest {
             backupCategories = emptyList(),
         )
 
-        val memo = entriesSlot.captured.single().manga.memo
-        assertEquals(flat.toMemoMetadata(), memo.syMetadata()?.json)
-        assertEquals("from-flat", memo.raiseMetadata(EHentaiSearchMetadata::class)?.gId)
+        val entry = entriesSlot.captured.single()
+        assertEquals(flat.toMemoMetadata(), entry.legacyFlatMetadata)
+        // The empty memo is left for the repository: the restorer does not fold the 601 section in.
+        assertEquals(null, entry.manga.memo.syMetadata())
     }
 
     /**
      * The memo is the metadata's new home: a payload that already carries it there (a current backup
      * that also kept the legacy section for older peers) must not have it replaced by the stale copy.
+     * The restorer carries both untouched; the repository keeps the memo over the 601 section.
      */
     @Test
-    fun `restore keeps memo metadata a legacy flat section would overwrite`() = runTest {
+    fun `restore does not fold a legacy flat section over the memo metadata`() = runTest {
         val restorer = createRestorer(isSync = true)
         coEvery { getCategories.await() } returns emptyList()
 
@@ -570,7 +572,9 @@ class MangaRestorerTest {
             backupCategories = emptyList(),
         )
 
-        val restoredMemo = entriesSlot.captured.single().manga.memo
+        val entry = entriesSlot.captured.single()
+        assertEquals(legacyFlatMetadata().toMemoMetadata(), entry.legacyFlatMetadata)
+        val restoredMemo = entry.manga.memo
         assertEquals(JsonPrimitive("from-memo"), restoredMemo.syMetadata()?.json?.get("gId"))
         assertEquals(JsonPrimitive("kept"), restoredMemo["other"])
     }

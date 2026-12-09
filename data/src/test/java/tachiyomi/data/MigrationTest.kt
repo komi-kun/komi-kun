@@ -767,6 +767,108 @@ class MigrationTest {
     }
 
     /**
+     * A row with malformed or non-object JSON in `remote_memo` or in the legacy `extra` column must
+     * not abort the whole upgrade: the bad document degrades to `{}` and the SY metadata is still
+     * folded in. `json_valid` / `json_type` guard each document so a malformed value never reaches
+     * `json_set` as an argument (which would make it throw and roll the migration back).
+     */
+    @Test
+    fun `migration to 71 degrades malformed extra or memo instead of aborting`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-malformed-memo-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                Database.Schema.migrate(driver, 49L, 71L).await()
+
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized) " +
+                        // A: malformed memo…
+                        "VALUES (600,100,'https://memo600','Memo 600',0,0,CAST('{not json' AS BLOB),'',0,0,0,0,0)," +
+                        // B: valid memo, non-object extra
+                        "(601,100,'https://memo601','Memo 601',0,0,CAST('{}' AS BLOB),'',0,0,0,0,0)," +
+                        // C: valid JSON `null` memo, object extra
+                        "(602,100,'https://memo602','Memo 602',0,0,CAST('null' AS BLOB),'',0,0,0,0,0)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO search_metadata(manga_id,uploader,extra,indexed_extra,extra_version) " +
+                        // A: …and malformed extra
+                        "VALUES (600,'uA','{not json','idxA',1)," +
+                        // B: non-object extra
+                        "(601,'uB','[1,2]','idxB',2)," +
+                        // C: object extra carrying a subclass field
+                        "(602,'uC','{\"gToken\":\"tok\"}','idxC',3)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO search_tags(_id,manga_id,namespace,name,type) " +
+                        "VALUES (6001,600,'ns','tagA',1),(6002,601,'ns','tagB',1),(6003,602,'ns','tagC',1)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO search_titles(_id,manga_id,title,type) " +
+                        "VALUES (6004,600,'AltA',1),(6005,601,'AltB',1),(6006,602,'AltC',1)",
+                    0,
+                ).await()
+
+                // The migration must complete rather than throw on any of the three bad documents.
+                Database.Schema.migrate(driver, 71L, Database.Schema.version).await()
+
+                driver.tableExists("search_metadata") shouldBe false
+                driver.tableExists("search_tags") shouldBe false
+                driver.tableExists("search_titles") shouldBe false
+
+                // Every memo is still a BLOB object carrying the folded SY metadata.
+                listOf(600L, 601L, 602L).forEach { id ->
+                    driver.scalarString("SELECT typeof(remote_memo) FROM manga WHERE id = $id") shouldBe "blob"
+                    driver.scalarString(
+                        "SELECT json_type(remote_memo, '$.\"tachiyomi.sy.metadata\"') FROM manga WHERE id = $id",
+                    ) shouldBe "object"
+                    driver.scalarLong(
+                        "SELECT json_array_length(remote_memo, '$.\"tachiyomi.sy.metadata\".tags') FROM manga WHERE id = $id",
+                    ) shouldBe 1
+                    driver.scalarLong(
+                        "SELECT json_array_length(remote_memo, '$.\"tachiyomi.sy.metadata\".titles') FROM manga WHERE id = $id",
+                    ) shouldBe 1
+                }
+                // A (malformed memo and extra) still carries its uploader and tag.
+                driver.scalarString(
+                    "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".uploader') FROM manga WHERE id = 600",
+                ) shouldBe "uA"
+                driver.scalarString(
+                    "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".tags[0].name') FROM manga WHERE id = 600",
+                ) shouldBe "tagA"
+                // B (non-object extra) likewise.
+                driver.scalarString(
+                    "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".uploader') FROM manga WHERE id = 601",
+                ) shouldBe "uB"
+                // C keeps its subclass field from the object extra.
+                driver.scalarString(
+                    "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".gToken') FROM manga WHERE id = 602",
+                ) shouldBe "tok"
+                // A and B's degraded extra carries no subclass field.
+                (
+                    driver.scalarString(
+                        "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".gToken') FROM manga WHERE id = 600",
+                    )
+                    ) shouldBe null
+                (
+                    driver.scalarString(
+                        "SELECT json_extract(remote_memo, '$.\"tachiyomi.sy.metadata\".gToken') FROM manga WHERE id = 601",
+                    )
+                    ) shouldBe null
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /**
      * A fresh install never runs `71.sqm`, so its schema is whatever the `.sq` files declare. This
      * proves the search tables are truly gone from the declared schema too (not just dropped by the
      * migration), and that a memo written in the folded shape decodes on a clean database.

@@ -72,6 +72,52 @@ class RestoreRepositoryMemoMetadataTest {
     }
 
     @Test
+    fun `a legacy 601 section is folded when the entry is new`() {
+        runBlocking {
+            // No local row: nothing exists to protect, so the 601 section fills the empty memo.
+            val restored = restoreAndLoad(
+                localMemo = "{}",
+                incomingMemo = "{}",
+                legacyFlatMetadata = json(LEGACY_METADATA),
+                insertLocal = false,
+            )
+
+            restored.memo.syMetadata()!!.json shouldBe json(LEGACY_METADATA)
+        }
+    }
+
+    @Test
+    fun `a legacy 601 section does not overwrite the local memo metadata`() {
+        runBlocking {
+            // The winner carries no metadata, the local row does, and a stale 601 section is also
+            // present: the local metadata wins over the 601 section (precedence), and the winner's
+            // own keys still come through.
+            val restored = restoreAndLoad(
+                localMemo = LOCAL_MEMO,
+                incomingMemo = WINNER_MEMO,
+                legacyFlatMetadata = json(LEGACY_METADATA),
+            )
+
+            restored.memo shouldBe json(WINNER_MEMO_WITH_LOCAL_SY_METADATA)
+            restored.memo.syMetadata()!!.json shouldBe json(LOCAL_MEMO).syMetadata()!!.json
+        }
+    }
+
+    @Test
+    fun `a legacy 601 section is folded when a local entry has no metadata`() {
+        runBlocking {
+            // Neither side has memo metadata, so the 601 section is the only source and fills it.
+            val restored = restoreAndLoad(
+                localMemo = "{}",
+                incomingMemo = "{}",
+                legacyFlatMetadata = json(LEGACY_METADATA),
+            )
+
+            restored.memo.syMetadata()!!.json shouldBe json(LEGACY_METADATA)
+        }
+    }
+
+    @Test
     fun `a sync restore clears is_syncing on restored manga and chapters`() {
         runBlocking {
             val driver = newDriver()
@@ -164,6 +210,8 @@ class RestoreRepositoryMemoMetadataTest {
         incomingMemo: String,
         incomingVersion: Long = 2L,
         incomingLastModifiedAt: Long = 20L,
+        legacyFlatMetadata: JsonObject? = null,
+        insertLocal: Boolean = true,
     ): Manga {
         val driver = newDriver()
         return try {
@@ -177,7 +225,7 @@ class RestoreRepositoryMemoMetadataTest {
                 orphanedDownloadCleaner = mockk(relaxed = true),
             )
 
-            driver.insertManga(localMemo)
+            if (insertLocal) driver.insertManga(localMemo)
             repository.restoreManga(
                 entries = listOf(
                     RestoredManga(
@@ -191,6 +239,7 @@ class RestoreRepositoryMemoMetadataTest {
                         history = emptyList(),
                         tracks = emptyList(),
                         excludedScanlators = emptyList(),
+                        legacyFlatMetadata = legacyFlatMetadata,
                     ),
                 ),
                 isSync = true,
@@ -291,6 +340,7 @@ class RestoreRepositoryMemoMetadataTest {
             """{"winner":"w","tachiyomi.sy.metadata":{"uploader":"u","tags":[{"namespace":"ns","name":"tag","type":1}],"titles":[{"title":"Alt","type":1}]}}"""
         const val INCOMING_SY_MEMO =
             """{"tachiyomi.sy.metadata":{"uploader":"incoming","tags":[],"titles":[]}}"""
+        const val LEGACY_METADATA = """{"uploader":"legacy","gId":"from-601","version":1,"tags":[],"titles":[]}"""
     }
 }
 // KUN <--

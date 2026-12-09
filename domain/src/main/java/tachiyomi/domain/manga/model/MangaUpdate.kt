@@ -18,7 +18,10 @@ class MangaUpdate(val id: Long, block: MangaUpdate.() -> Unit) : PartialUpdate()
     var version: Long? by field(null)
     var notes: String? by field(null)
     // SY -->
+    // KUN -->
+    // Replaces SY's unused `filteredScanlators`: the SY metadata now lives in `memo`.
     var memo: JsonObject? by field(null)
+    // KUN <--
     // SY <--
 
     init {

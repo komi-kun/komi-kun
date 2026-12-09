@@ -145,9 +145,16 @@ class RestoreRepositoryImpl(
     ): Manga {
         val dbManga = mangaRepository.getMangaByUrlAndSourceId(entry.manga.url, entry.manga.source)
         val manga = if (dbManga == null) {
-            entry.manga.copy(id = insertManga(entry.manga, isSync, syncingFlag))
+            // KUN -->
+            // A legacy 601 payload is folded only on insert: no local entry exists to protect.
+            val inserted = entry.manga.let { m ->
+                entry.legacyFlatMetadata?.takeIf { m.memo.syMetadata() == null }
+                    ?.let { m.copy(memo = m.memo.withSyMetadata(it)) } ?: m
+            }
+            inserted.copy(id = insertManga(inserted, isSync, syncingFlag))
+            // KUN <--
         } else {
-            restoreExistingManga(entry.manga, dbManga, isSync, syncingFlag)
+            restoreExistingManga(entry, dbManga, isSync, syncingFlag)
         }
 
         // SY -->
@@ -240,23 +247,30 @@ class RestoreRepositoryImpl(
     }
 
     private suspend fun restoreExistingManga(
-        manga: Manga,
+        entry: RestoredManga,
         dbManga: Manga,
         /* SY --> */
         isSync: Boolean,
         syncingFlag: Long /* SY <-- */,
     ): Manga {
         // KUN -->
+        val manga = entry.manga
         val incomingIsNewer = manga.version > dbManga.version ||
             (manga.version == dbManga.version && manga.lastModifiedAt > dbManga.lastModifiedAt)
         // A winning incoming row that carries no `tachiyomi.sy.metadata` must not wipe the local
         // metadata: the pre-port `restoreFlatMetadata` never overwrote existing metadata, and this
         // copies `memo` wholesale. Only the inner object is carried over — every other memo key
         // still comes from the winner.
-        val incoming = if (manga.memo.syMetadata() == null) {
-            dbManga.memo.syMetadata()?.let { manga.copy(memo = manga.memo.withSyMetadata(it.json)) } ?: manga
-        } else {
-            manga
+        //
+        // Precedence: incoming memo metadata, then the local memo metadata, then the legacy 601
+        // section, then none. A legacy 601 payload only fills the gap when neither side has metadata
+        // in the memo, so it can never override what a current payload or the local row already holds.
+        val legacyFlatMetadata = entry.legacyFlatMetadata
+        val incoming = when {
+            manga.memo.syMetadata() != null -> manga
+            dbManga.memo.syMetadata() != null -> manga.copy(memo = manga.memo.withSyMetadata(dbManga.memo.syMetadata()!!.json))
+            legacyFlatMetadata != null -> manga.copy(memo = manga.memo.withSyMetadata(legacyFlatMetadata))
+            else -> manga
         }
         return if (incomingIsNewer) {
             updateManga(dbManga.copyFrom(incoming).copy(id = dbManga.id), isSync, syncingFlag)

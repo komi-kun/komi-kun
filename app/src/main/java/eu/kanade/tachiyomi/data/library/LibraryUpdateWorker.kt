@@ -40,7 +40,7 @@ import eu.kanade.tachiyomi.util.system.workManager
 import exh.log.xLogE
 import exh.md.utils.FollowStatus
 import exh.md.utils.MdUtil
-import exh.metadata.metadata.toMemoMetadata
+import exh.metadata.metadata.syMetadata
 import exh.metadata.metadata.withSyMetadata
 import exh.source.LIBRARY_UPDATE_EXCLUDED_SOURCES
 import exh.source.MERGED_SOURCE_ID
@@ -61,6 +61,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.app.di.appGraph
@@ -720,14 +722,20 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
                     }
                 // KMK <--
 
-                mangaRepository.update(
-                    MangaUpdate(dbManga.id) {
-                        // KUN -->
-                        // Merge to keep other namespaces in the memo instead of replacing it.
-                        memo = dbManga.memo.withSyMetadata(metadata.toMemoMetadata())
-                        // KUN <--
-                    },
-                )
+                // KUN -->
+                // Only the follow status is folded in: the details update above already stored the parsed
+                // tags, titles and ids. Writing an unchanged memo would stamp last_modified_at and make
+                // SyncYomi re-upload every followed entry on every follows sync.
+                val storedMemo = getManga.await(dbManga.id)?.memo ?: dbManga.memo
+                val memoWithFollowStatus = storedMemo.withFollowStatus(metadata.followStatus)
+                if (memoWithFollowStatus != storedMemo) {
+                    mangaRepository.update(
+                        MangaUpdate(dbManga.id) {
+                            memo = memoWithFollowStatus
+                        },
+                    )
+                }
+                // KUN <--
             }
 
         notifier.cancelProgressNotification()
@@ -1030,3 +1038,18 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
         // KMK <--
     }
 }
+
+// KUN -->
+/**
+ * Folds only MangaDex's `followStatus` into the stored SY metadata. The follows list builds a bare
+ * [exh.metadata.metadata.MangaDexSearchMetadata] whose serialization also carries empty tags/titles
+ * and version 0, so folding that whole object would drop the metadata the details parse just stored.
+ */
+internal fun JsonObject.withFollowStatus(followStatus: Int?): JsonObject {
+    if (followStatus == null) return this
+    val current = syMetadata()?.json
+    if (current?.get("followStatus") == JsonPrimitive(followStatus)) return this
+    val merged = JsonObject((current ?: JsonObject(emptyMap())) + ("followStatus" to JsonPrimitive(followStatus)))
+    return withSyMetadata(merged)
+}
+// KUN <--

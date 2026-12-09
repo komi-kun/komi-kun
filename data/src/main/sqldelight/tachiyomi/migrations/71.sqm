@@ -16,11 +16,11 @@ DROP TRIGGER IF EXISTS update_last_modified_at_mangas;
 
 UPDATE manga
 SET remote_memo = CAST(json_set(
-    CAST(remote_memo AS TEXT),
+    CASE WHEN json_valid(CAST(remote_memo AS TEXT)) THEN (CASE WHEN json_type(CAST(remote_memo AS TEXT)) = 'object' THEN CAST(remote_memo AS TEXT) ELSE '{}' END) ELSE '{}' END,
     '$."tachiyomi.sy.metadata"',
     json((
         SELECT json_set(
-            COALESCE(NULLIF(SM.extra, ''), '{}'),
+            CASE WHEN json_valid(SM.extra) THEN (CASE WHEN json_type(SM.extra) = 'object' THEN SM.extra ELSE '{}' END) ELSE '{}' END,
             '$.version',  SM.extra_version,
             '$.uploader', SM.uploader,
             '$.gId',      SM.indexed_extra,
