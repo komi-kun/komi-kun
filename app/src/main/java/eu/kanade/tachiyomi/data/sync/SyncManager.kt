@@ -818,16 +818,23 @@ class SyncManager(
         // KUN -->
         // A full v2 snapshot lists every live source category, so the server's copy replaces the
         // local union: a local category missing from it was deleted on a peer, and the restore must
-        // not re-insert what the prune below removes. An empty list fails closed. Only the legacy
-        // path infers deletions here; an items answer already carries its own tombstones.
+        // not re-insert what the prune below removes. An empty list fails closed. A v2 *delta* only
+        // carries the categories that changed, so it can never prune — doing so would delete every
+        // local category it does not mention and queue tombstones that push that loss to the server
+        // and every device. Only the legacy path infers deletions here; an items answer already
+        // carries its own tombstones, and the prune itself gates on `full`/`protocolV2` exactly like
+        // the library-category prune above.
         if (syncOptions.sourceCategories && sourceCategoryPlan.inferDeletions) {
-            val sourceCategoriesToDelete = sourceCategoriesDeletedRemotely(
-                local = sourceCategoryRepository.getCategoriesAsFlow().first(),
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = full,
+                protocolV2 = result.protocolV2,
+                enabled = syncOptions.sourceCategories,
                 listed = newSyncData.backupSourceCategories,
+                sourceCategoryRepository = sourceCategoryRepository,
             )
-            if (sourceCategoriesToDelete.isNotEmpty()) {
-                sourceCategoryRepository.deleteAll(sourceCategoriesToDelete.map { it.id })
-                sourceCategoriesToDelete.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid) }
+            // Only a full v2 answer may queue the deletion for the server; see the prune.
+            if (prune.queueTombstones) {
+                prune.deleted.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid) }
             }
         }
         // KUN <--

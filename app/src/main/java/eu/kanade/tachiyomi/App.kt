@@ -66,7 +66,6 @@ import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.ocr.OcrChapterResolver
 import eu.kanade.tachiyomi.data.ocr.OcrQueueWorkProbe
 import eu.kanade.tachiyomi.data.ocr.OcrWorker
-import eu.kanade.tachiyomi.data.sync.PendingTombstones
 import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -359,6 +358,15 @@ class App :
         // initialiser had already won the race from a `ContentProvider`. See `workManagerConfiguration`.
         // KUN <--
         initializeMigrator()
+
+        // KUN -->
+        // A queued tombstone belongs to the server it was recorded for, and `PendingTombstones` owns
+        // the invariant (drop every queue when the configured server changes) — but nothing had ever
+        // installed that collector. Run it on the app scope next to the migrator, once the graph and
+        // the preferences it reads are ready. It skips the server the app starts with, so a plain
+        // start-up never drops the queues the app was closed with.
+        graph.pendingTombstones.dropWhenServerChanges(scope)
+        // KUN <--
 
         // KUN -->
         // The legacy edits.json import is a migration, but the migration framework folds a failure

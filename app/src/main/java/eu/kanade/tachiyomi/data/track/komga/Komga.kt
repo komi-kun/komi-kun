@@ -125,7 +125,12 @@ class Komga(id: Long) : BaseTracker(id, "Komga"), EnhancedTracker {
     override suspend fun updateUserConfig() = Unit
 
     private suspend fun getSource(track: Track): HttpSource {
-        val sourceId = getManga.value.await(track.manga_id)!!.source
+        // KUN -->
+        // A track can outlive its manga row (the entry was deleted while the track remained). Fail in
+        // the helper's own style instead of throwing a NullPointerException out of refresh()/update().
+        val manga = getManga.value.await(track.manga_id) ?: throw Exception("Komga: entry not found")
+        val sourceId = manga.source
+        // KUN <--
         if (sourceId == MERGED_SOURCE_ID) {
             // A merged entry's track belongs to one of its Komga entries: use the source of the entry the track
             // points at, found by its API path, which stays the same when the server's address changes

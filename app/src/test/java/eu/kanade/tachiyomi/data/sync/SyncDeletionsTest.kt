@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupFeed
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
+import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.runBlocking
@@ -503,6 +504,106 @@ class SyncDeletionsTest {
             )
 
             skipped shouldBe setOf("sy.source_category")
+            fixture.sourceCategoryUids() shouldBe listOf(12L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    /**
+     * A v2 delta lists only the source categories that changed, so absence there means nothing. The
+     * prune must therefore delete none of the several local categories the answer does not name, and
+     * queuing a tombstone here would push the loss to the server and every other device.
+     */
+    @Test
+    fun `a v2 delta answer prunes no source category and queues no tombstone`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 11L)
+            fixture.insertSourceCategory(id = 4L, name = "Planning", order = 1L, uid = 12L)
+            fixture.insertSourceCategory(id = 5L, name = "Done", order = 2L, uid = 13L)
+
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = false,
+                protocolV2 = true,
+                enabled = true,
+                listed = listOf(BackupSourceCategory(uid = 12L, name = "Planning", order = 0L)),
+                sourceCategoryRepository = fixture.sourceCategoryRepository,
+            )
+
+            prune.deleted shouldBe emptyList()
+            prune.queueTombstones shouldBe false
+            // every row is still there: a delta may not infer a deletion
+            fixture.sourceCategoryUids() shouldBe listOf(11L, 12L, 13L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `a full v2 answer prunes the source categories it does not name and queues tombstones`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 11L)
+            fixture.insertSourceCategory(id = 4L, name = "Planning", order = 1L, uid = 12L)
+            fixture.insertSourceCategory(id = 5L, name = "Done", order = 2L, uid = 13L)
+
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = true,
+                protocolV2 = true,
+                enabled = true,
+                listed = listOf(BackupSourceCategory(uid = 12L, name = "Planning", order = 0L)),
+                sourceCategoryRepository = fixture.sourceCategoryRepository,
+            )
+
+            prune.deleted.map { it.uid } shouldBe listOf(11L, 13L)
+            prune.queueTombstones shouldBe true
+            fixture.sourceCategoryUids() shouldBe listOf(12L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `an empty source category list deletes nothing even on a full answer`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 11L)
+
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = true,
+                protocolV2 = true,
+                enabled = true,
+                listed = emptyList(),
+                sourceCategoryRepository = fixture.sourceCategoryRepository,
+            )
+
+            prune.deleted shouldBe emptyList()
+            prune.queueTombstones shouldBe false
+            fixture.sourceCategoryUids() shouldBe listOf(11L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `a v1 answer keeps the whole-list prune but queues no tombstone`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 11L)
+            fixture.insertSourceCategory(id = 4L, name = "Planning", order = 1L, uid = 12L)
+
+            val prune = pruneSourceCategoriesMissingFromSnapshot(
+                full = false,
+                protocolV2 = false,
+                enabled = true,
+                listed = listOf(BackupSourceCategory(uid = 12L, name = "Planning", order = 0L)),
+                sourceCategoryRepository = fixture.sourceCategoryRepository,
+            )
+
+            prune.deleted.map { it.uid } shouldBe listOf(11L)
+            // a v1 server has no tombstone channel, so the deletion is applied but never queued
+            prune.queueTombstones shouldBe false
             fixture.sourceCategoryUids() shouldBe listOf(12L)
         } finally {
             fixture.close()

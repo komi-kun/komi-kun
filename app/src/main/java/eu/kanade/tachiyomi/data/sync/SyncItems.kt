@@ -133,7 +133,7 @@ internal fun planSourceCategories(
     fun BackupSourceCategory.isRefusedDeletion() =
         uid in pendingAt && (pendingAt[uid]?.let { lastModifiedAt > it } ?: false)
 
-    // The fork's Backup carries the items at `syncItems` (proto 10004), not upstream's `items`.
+    // The fork's Backup carries the items at `syncItems` (upstream SY's `items` field, proto 603).
     val answeredItems = remote.syncItems.filterNot { it.isEchoOf(sent[it.id()]) }
     val answered = answeredItems.mapNotNull { it.toSourceCategory(protoBuf) }
         .filter { it.uid !in pendingAt || it.isRefusedDeletion() }

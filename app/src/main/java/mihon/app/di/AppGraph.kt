@@ -34,6 +34,7 @@ import eu.kanade.tachiyomi.data.download.OrphanedDownloadScanManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.ocr.OcrQueueWorkProbe
+import eu.kanade.tachiyomi.data.sync.PendingTombstones
 import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveService
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -215,6 +216,13 @@ interface AppGraph : ViewModelGraph {
     // Settings → Data can drop the history tombstones a service switch stranded; it has no
     // ViewModel of its own, so the repository is reached through the graph like the others above.
     val historyRepository: HistoryRepository
+    // KUN <--
+
+    // KUN -->
+    // The queues of pending tombstones belong to the server they were recorded for:
+    // `App.onCreate` installs the drop-on-server-change collector, so the graph-scoped instance is
+    // the one every sync path must share.
+    val pendingTombstones: PendingTombstones
     // KUN <--
 
     // KUN -->

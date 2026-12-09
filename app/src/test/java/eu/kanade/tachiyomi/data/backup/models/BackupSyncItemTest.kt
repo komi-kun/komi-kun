@@ -7,14 +7,15 @@ import org.junit.jupiter.api.Test
 
 /**
  * The client-defined sync items travel in the backup envelope. Ported from TachiyomiSY
- * (jobobby04/TachiyomiSY#1723) with the field number pinned to the fork's own block: what these
- * catch is an item written at an upstream or SyncYomi number (a collision with a field that is
- * already shipped) and a payload that does not survive the round trip.
+ * (jobobby04/TachiyomiSY#1723) at upstream SY's own field number: what these catch is an item
+ * written at a fork or SyncYomi number (invisible to a server that implements SY's schema, or a
+ * collision with a field that is already shipped) and a payload that does not survive the round
+ * trip.
  */
 class BackupSyncItemTest {
 
     @Test
-    fun `an item is written at the fork's field 10004`() {
+    fun `an item is written at upstream SY's field 603`() {
         val backup = Backup(syncItems = listOf(BackupSyncItem(kind = "sy.x", key = "uid:1")))
 
         val bytes = ProtoBuf.encodeToByteArray(Backup.serializer(), backup)
@@ -49,7 +50,7 @@ class BackupSyncItemTest {
         indices.any { start -> sequence.indices.all { offset -> getOrNull(start + offset) == sequence[offset] } }
 
     private companion object {
-        // (10004 shl 3) or 2, the length-delimited field header of `repeated BackupSyncItem = 10004`
-        val ITEMS_FIELD_KEY = byteArrayOf(0xA2.toByte(), 0xF1.toByte(), 0x04)
+        // (603 shl 3) or 2, the length-delimited field header of `repeated BackupSyncItem = 603`
+        val ITEMS_FIELD_KEY = byteArrayOf(0xDA.toByte(), 0x25)
     }
 }

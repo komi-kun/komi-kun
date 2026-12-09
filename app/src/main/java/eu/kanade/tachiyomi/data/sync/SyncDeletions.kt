@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupDeletedItem
 import eu.kanade.tachiyomi.data.backup.models.BackupFeed
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
+import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import kotlinx.coroutines.flow.first
 import logcat.LogPriority
 import logcat.logcat
@@ -14,6 +15,7 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.model.SourceCategory
 import tachiyomi.domain.source.repository.SavedSearchRepository
 import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.sync.repository.SyncRepository
@@ -531,6 +533,49 @@ internal suspend fun pruneCategoriesMissingFromSnapshot(
     pruneCategoryReferences.prune(ids)
     return deleted
 }
+
+// KUN -->
+/** What a snapshot answer deletes in the source categories, and whether that may be queued as a tombstone. */
+internal data class SourceCategorySnapshotPrune(
+    val deleted: List<SourceCategory>,
+    val queueTombstones: Boolean,
+)
+
+private val nothingPruned = SourceCategorySnapshotPrune(deleted = emptyList(), queueTombstones = false)
+
+/**
+ * Deletes the local source categories a legacy answer no longer names (see
+ * [sourceCategoriesDeletedRemotely]) and reports whether the deletion may be queued as a tombstone.
+ *
+ * A full snapshot lists every live category, so absence there means a peer deleted it — but a
+ * SyncYomi v2 *delta* only carries the categories that changed. Pruning a delta would delete every
+ * local category it does not mention and queue tombstones that push that loss to the server and every
+ * other device, so the prune is gated exactly like the library-category one: only a full answer
+ * (`full || !protocolV2`) with a non-empty list may delete, and an empty list fails closed.
+ *
+ * A tombstone is only meaningful to a v2 server, and only a full v2 answer proves the server deleted
+ * the category: a v1 server has no tombstone channel, and a delta proves nothing, so `queueTombstones`
+ * stays false for those.
+ */
+internal suspend fun pruneSourceCategoriesMissingFromSnapshot(
+    full: Boolean,
+    protocolV2: Boolean,
+    enabled: Boolean,
+    listed: List<BackupSourceCategory>,
+    sourceCategoryRepository: SourceCategoryRepository,
+): SourceCategorySnapshotPrune {
+    if (!enabled || (!full && protocolV2) || listed.isEmpty()) return nothingPruned
+    val deleted = sourceCategoriesDeletedRemotely(
+        local = sourceCategoryRepository.getCategoriesAsFlow().first(),
+        listed = listed,
+    )
+    if (deleted.isEmpty()) return nothingPruned
+    logcat(LOG_TAG, LogPriority.DEBUG) { "Deleting ${deleted.size} source categories absent from the server's list" }
+    sourceCategoryRepository.deleteAll(deleted.map { it.id })
+    // Reaching here with `protocolV2` means the answer was a full v2 snapshot.
+    return SourceCategorySnapshotPrune(deleted = deleted, queueTombstones = protocolV2)
+}
+// KUN <--
 
 /**
  * Whether a response carries nothing this client has to apply: the server echoed our own backup, or
