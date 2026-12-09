@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
+import exh.source.KOMGA_IDS
 import exh.source.MERGED_SOURCE_ID
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.GetMergedMangaById
@@ -94,11 +95,9 @@ class Komga(id: Long) : BaseTracker(id, "Komga"), EnhancedTracker {
         saveCredentials("user", "pass")
     }
 
-    override fun getAcceptedSources() = listOf(
-        4508733312114627536L, // Komga
-        8074481155021144106L, // Komga (2)
-        5132811728275817394L, // Komga (3)
-    )
+    // KMK -->
+    override fun getAcceptedSources() = KOMGA_IDS
+    // KMK <--
 
     override suspend fun match(manga: Manga): TrackSearch? =
         try {
