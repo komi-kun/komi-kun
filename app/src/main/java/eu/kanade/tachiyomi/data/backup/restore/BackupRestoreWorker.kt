@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequest
@@ -76,7 +77,13 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
                     // KUN -->
                     removeMissingChaptersBefore = removeMissingChaptersBefore,
                     // KUN <--
-                ).restore(uri, options)
+                ).restore(
+                    uri,
+                    options,
+                    // KUN -->
+                    replacesMangaCategories = inputData.replacesMangaCategories(),
+                    // KUN <--
+                )
             }
             Result.success()
         } catch (e: Exception) {
@@ -122,11 +129,12 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             sync: Boolean = false,
             // KUN -->
             removeMissingChaptersBefore: Long? = null,
+            replacesMangaCategories: Boolean = false,
             // KUN <--
         ) {
             // SY -->
             // KUN -->
-            enqueue(workManager, uri, options, sync, removeMissingChaptersBefore)
+            enqueue(workManager, uri, options, sync, removeMissingChaptersBefore, replacesMangaCategories)
             // KUN <--
             // SY <--
         }
@@ -146,10 +154,18 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             sync: Boolean = false,
             // KUN -->
             removeMissingChaptersBefore: Long? = null,
+            replacesMangaCategories: Boolean = false,
             // KUN <--
         ): Boolean {
             // KUN -->
-            val request = enqueue(context.workManager, uri, options, sync, removeMissingChaptersBefore)
+            val request = enqueue(
+                context.workManager,
+                uri,
+                options,
+                sync,
+                removeMissingChaptersBefore,
+                replacesMangaCategories,
+            )
             // KUN <--
             val own = context.workManager.getWorkInfoByIdFlow(request.id)
                 .first { it == null || it.state.isFinished }
@@ -168,16 +184,18 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             sync: Boolean,
             // KUN -->
             removeMissingChaptersBefore: Long?,
+            replacesMangaCategories: Boolean,
             // KUN <--
         ): OneTimeWorkRequest {
-            val inputData = workDataOf(
-                LOCATION_URI_KEY to uri.toString(),
-                SYNC_KEY to sync,
-                OPTIONS_KEY to options.asBooleanArray(),
-                // KUN -->
-                REMOVE_MISSING_CHAPTERS_BEFORE_KEY to (removeMissingChaptersBefore ?: 0L),
-                // KUN <--
+            // KUN -->
+            val inputData = restoreInputData(
+                uri = uri.toString(),
+                options = options,
+                sync = sync,
+                replacesMangaCategories = replacesMangaCategories,
+                removeMissingChaptersBefore = removeMissingChaptersBefore,
             )
+            // KUN <--
             val request = OneTimeWorkRequestBuilder<BackupRestoreWorker>()
                 .addTag(TAG)
                 .setInputData(inputData)
@@ -203,5 +221,22 @@ private const val LOCATION_URI_KEY = "location_uri" // String
 private const val SYNC_KEY = "sync" // Boolean
 private const val OPTIONS_KEY = "options" // BooleanArray
 // KUN -->
+private const val REPLACES_MANGA_CATEGORIES_KEY = "replaces_manga_categories" // Boolean
 private const val REMOVE_MISSING_CHAPTERS_BEFORE_KEY = "remove_missing_chapters_before" // Long (epoch seconds, 0 = disabled)
+
+internal fun restoreInputData(
+    uri: String,
+    options: RestoreOptions,
+    sync: Boolean,
+    replacesMangaCategories: Boolean,
+    removeMissingChaptersBefore: Long? = null,
+): Data = workDataOf(
+    LOCATION_URI_KEY to uri,
+    SYNC_KEY to sync,
+    REPLACES_MANGA_CATEGORIES_KEY to replacesMangaCategories,
+    OPTIONS_KEY to options.asBooleanArray(),
+    REMOVE_MISSING_CHAPTERS_BEFORE_KEY to (removeMissingChaptersBefore ?: 0L),
+)
+
+internal fun Data.replacesMangaCategories(): Boolean = getBoolean(REPLACES_MANGA_CATEGORIES_KEY, false)
 // KUN <--

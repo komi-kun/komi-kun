@@ -48,6 +48,11 @@ interface MangaRepository {
 
     suspend fun resetViewerFlags(): Boolean
 
+    // KUN -->
+    /** Makes the next sync upload, as the newer copy, every manga that holds one of these parts. */
+    suspend fun raiseVersions(categorized: Boolean, tracked: Boolean, customized: Boolean)
+    // KUN <--
+
     suspend fun deleteNonLibraryManga(sourceIds: List<Long>, keepReadManga: Boolean)
 
     // KUN -->

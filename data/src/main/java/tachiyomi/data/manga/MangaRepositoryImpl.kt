@@ -163,6 +163,16 @@ class MangaRepositoryImpl(
         }
     }
 
+    // KUN -->
+    override suspend fun raiseVersions(categorized: Boolean, tracked: Boolean, customized: Boolean) {
+        database.transaction {
+            if (categorized) database.mangaQueries.raiseVersionOfCategorized()
+            if (tracked) database.mangaQueries.raiseVersionOfTracked()
+            if (customized) database.mangaQueries.raiseVersionOfCustomized()
+        }
+    }
+    // KUN <--
+
     override suspend fun deleteNonLibraryManga(sourceIds: List<Long>, keepReadManga: Boolean) {
         database.mangaQueries.deleteNonLibraryManga(sourceIds, keepReadManga.toLong())
     }

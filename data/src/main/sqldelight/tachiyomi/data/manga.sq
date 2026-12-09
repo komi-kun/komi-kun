@@ -428,6 +428,26 @@ SET version = max(version, :version),
 WHERE favorite_modified_at IS NOT NULL OR user_favorite_at IS NOT NULL;
 -- KUN <--
 
+-- KUN -->
+-- Raising the version of a manga that holds a part re-enters it in the next delta once a sync
+-- setting for that part is turned back on; the update trigger stamps last_modified_at as well.
+raiseVersionOfCategorized:
+UPDATE manga
+SET version = version + 1
+WHERE id IN (SELECT manga_id FROM manga_category);
+
+raiseVersionOfTracked:
+UPDATE manga
+SET version = version + 1
+WHERE id IN (SELECT manga_id FROM manga_track);
+
+raiseVersionOfCustomized:
+UPDATE manga
+SET version = version + 1
+WHERE user_title IS NOT NULL OR user_author IS NOT NULL OR user_artist IS NOT NULL OR user_thumbnail_url IS NOT NULL
+    OR user_description IS NOT NULL OR user_genre IS NOT NULL OR user_status IS NOT NULL;
+-- KUN <--
+
 resetIsSyncing:
 UPDATE manga
 SET is_syncing = 0

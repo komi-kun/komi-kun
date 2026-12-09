@@ -60,6 +60,7 @@ class MangaRestorer(
         restoreTracking: Boolean = true,
         restoreHistory: Boolean = true,
         restoreCustomInfo: Boolean = true,
+        replacesCategories: Boolean = false,
         // KUN <--
     ) {
         // KUN -->
@@ -141,6 +142,7 @@ class MangaRestorer(
                     },
                 mergeSettings = resolveMergeSettings(backupManga),
                 // KUN -->
+                replacesCategories = answerHasNoCategories(replacesCategories, backupManga),
                 mergedMangaReferencesIncluded = backupManga.mergedMangaReferencesIncluded,
                 // KUN <--
                 // KUN -->
@@ -206,3 +208,9 @@ class MangaRestorer(
     }
     // SY <--
 }
+
+// KUN -->
+/** Categories the answer lists but this device could not match are not the same as none. */
+internal fun answerHasNoCategories(requested: Boolean, backupManga: BackupManga): Boolean =
+    requested && backupManga.categories.isEmpty()
+// KUN <--

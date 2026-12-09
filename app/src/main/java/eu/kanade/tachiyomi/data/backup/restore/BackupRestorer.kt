@@ -114,7 +114,20 @@ class BackupRestorer(
      */
     private var sourceMapping: Map<Long, String> = emptyMap()
 
-    suspend fun restore(uri: Uri, options: RestoreOptions) {
+    // KUN -->
+    private var replacesMangaCategories = false
+    // KUN <--
+
+    suspend fun restore(
+        uri: Uri,
+        options: RestoreOptions,
+        // KUN -->
+        replacesMangaCategories: Boolean = false,
+        // KUN <--
+    ) {
+        // KUN -->
+        this.replacesMangaCategories = restoreReplacesMangaCategories(isSync, options, replacesMangaCategories)
+        // KUN <--
         val startTime = System.currentTimeMillis()
 
         restoreFromFile(uri, options)
@@ -360,6 +373,7 @@ class BackupRestorer(
                         restoreTracking,
                         restoreHistory,
                         restoreCustomInfo,
+                        replacesCategories = replacesMangaCategories,
                     )
                     // KUN <--
                     true
@@ -384,6 +398,7 @@ class BackupRestorer(
                                 restoreTracking,
                                 restoreHistory,
                                 restoreCustomInfo,
+                                replacesCategories = replacesMangaCategories,
                             )
                             // KUN <--
                         } catch (e: Exception) {
@@ -504,3 +519,8 @@ class BackupRestorer(
         return File("")
     }
 }
+
+// KUN -->
+internal fun restoreReplacesMangaCategories(isSync: Boolean, options: RestoreOptions, requested: Boolean): Boolean =
+    isSync && options.categories && requested
+// KUN <--

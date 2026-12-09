@@ -177,7 +177,12 @@ class RestoreRepositoryImpl(
         if (restoreCategories && categoryIds != null) {
             if (categoryIds.isNotEmpty() && incomingIsNewerOrEqual) {
                 mangaRepository.setMangaCategories(manga.id, categoryIds)
-            } else if (categoryIds.isEmpty() && isSync && incomingIsStrictlyNewer) {
+            } else if (
+                categoryIds.isEmpty() && isSync && entry.replacesCategories &&
+                (dbManga == null || dbManga.version < entry.manga.version)
+            ) {
+                // At the same version the server may hold a copy uploaded before this device synced
+                // its categories, so an equal version keeps the local categories.
                 mangaRepository.setMangaCategories(manga.id, emptyList())
             }
         }
