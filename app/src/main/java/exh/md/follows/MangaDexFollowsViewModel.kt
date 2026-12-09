@@ -43,6 +43,7 @@ import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.domain.source.interactor.GetSavedSearchById
 import tachiyomi.domain.source.interactor.InsertFeedSavedSearch
 import tachiyomi.domain.source.interactor.InsertSavedSearch
+import tachiyomi.domain.source.interactor.ReorderSavedSearch
 import tachiyomi.domain.source.interactor.UpdateSavedSearch
 import tachiyomi.domain.source.interactor.UpsertSavedSearch
 import tachiyomi.domain.source.repository.SourcePagingSource
@@ -77,6 +78,7 @@ class MangaDexFollowsViewModel(
     upsertSavedSearch: UpsertSavedSearch,
     countFeedSavedSearchBySourceId: CountFeedSavedSearchBySourceId,
     insertFeedSavedSearch: InsertFeedSavedSearch,
+    reorderSavedSearch: ReorderSavedSearch,
     getExhSavedSearch: GetExhSavedSearch,
     @AppCoroutineScope private val appScope: CoroutineScope,
 ) : BrowseSourceViewModel(
@@ -111,6 +113,7 @@ class MangaDexFollowsViewModel(
     upsertSavedSearch = upsertSavedSearch,
     countFeedSavedSearchBySourceId = countFeedSavedSearchBySourceId,
     insertFeedSavedSearch = insertFeedSavedSearch,
+    reorderSavedSearch = reorderSavedSearch,
     getExhSavedSearch = getExhSavedSearch,
 ) {
 

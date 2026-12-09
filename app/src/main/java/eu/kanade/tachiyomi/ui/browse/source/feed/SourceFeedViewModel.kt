@@ -66,6 +66,7 @@ import tachiyomi.domain.source.interactor.GetSavedSearchById
 import tachiyomi.domain.source.interactor.GetSavedSearchBySourceIdFeed
 import tachiyomi.domain.source.interactor.InsertFeedSavedSearch
 import tachiyomi.domain.source.interactor.ReorderFeed
+import tachiyomi.domain.source.interactor.ReorderSavedSearch
 import tachiyomi.domain.source.interactor.UpdateSavedSearch
 import tachiyomi.domain.source.interactor.UpsertSavedSearch
 import tachiyomi.domain.source.model.EXHSavedSearch
@@ -97,6 +98,7 @@ class SourceFeedViewModel(
     private val upsertSavedSearch: UpsertSavedSearch,
     private val deleteSavedSearchById: DeleteSavedSearchById,
     private val getExhSavedSearch: GetExhSavedSearch,
+    private val reorderSavedSearch: ReorderSavedSearch,
     // KMK -->
     private val reorderFeed: ReorderFeed,
     getIncognitoState: GetIncognitoState,
@@ -311,7 +313,6 @@ class SourceFeedViewModel(
                 }
         }
     }
-
     // KMK -->
     private fun reloadSavedSearches() {
         viewModelScope.launchIO {
@@ -324,7 +325,6 @@ class SourceFeedViewModel(
     private suspend fun loadSearches(): List<EXHSavedSearch> {
         val source = source ?: return emptyList()
         return getExhSavedSearch.await(source.id, source::getFilterList)
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, EXHSavedSearch::name))
             .toList()
     }
 
@@ -442,6 +442,12 @@ class SourceFeedViewModel(
     fun deleteSearch(savedSearchId: Long) {
         viewModelScope.launch {
             deleteSavedSearchById.await(savedSearchId)
+        }
+    }
+
+    fun onSavedSearchReorder(orderedIds: List<Long>) {
+        viewModelScope.launch {
+            reorderSavedSearch.changeOrder(sourceId, orderedIds)
         }
     }
 

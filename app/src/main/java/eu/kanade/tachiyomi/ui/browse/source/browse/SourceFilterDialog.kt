@@ -53,6 +53,7 @@ fun SourceFilterDialog(
     onSavedSearchUpdate: (EXHSavedSearch) -> Unit,
     onSavedSearchAddToFeed: (EXHSavedSearch) -> Unit,
     onSavedSearchDelete: (EXHSavedSearch) -> Unit,
+    onSavedSearchReorder: (List<Long>) -> Unit,
     // KMK -->
     onSavedSearchPressDesc: String,
     shouldShowSavingButton: Boolean = true,
@@ -124,6 +125,7 @@ fun SourceFilterDialog(
                     onUpdate = onSavedSearchUpdate,
                     onAddToFeed = onSavedSearchAddToFeed,
                     onDelete = onSavedSearchDelete,
+                    onReorder = onSavedSearchReorder,
                     // KMK -->
                     onSavedSearchPressDesc = onSavedSearchPressDesc,
                     // KMK <--

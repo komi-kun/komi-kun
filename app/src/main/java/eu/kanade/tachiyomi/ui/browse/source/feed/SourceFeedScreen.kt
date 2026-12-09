@@ -273,6 +273,7 @@ fun SourceFeedScreen(sourceId: Long) {
                     }
                 },
                 onSavedSearchDelete = viewModel::onSavedSearchDelete,
+                onSavedSearchReorder = viewModel::onSavedSearchReorder,
                 // KMK -->
                 onSavedSearchPressDesc = stringResource(KMR.strings.saved_searches_add_feed),
                 shouldShowSavingButton = false,
