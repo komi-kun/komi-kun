@@ -36,7 +36,13 @@ internal class SyncedItem(
     override fun toString(): String = "SyncedItem(version=$version, modifiedAt=$modifiedAt, content=${content.size} bytes)"
 }
 
-internal fun fingerprint(payload: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(payload)
+/**
+ * The content an item is compared by. Every kind is compared by the digest of its payload, except
+ * the source-category order item: its payload is itself the record of what was synced, so it is kept
+ * whole (upstream TachiyomiSY does the same in `fingerprint`).
+ */
+internal fun fingerprint(id: ItemId, payload: ByteArray): ByteArray =
+    if (id == SOURCE_CATEGORY_ORDER_ID) payload else MessageDigest.getInstance("SHA-256").digest(payload)
 
 /**
  * What to send this run: nothing new keeps the stored version and time (so the server sees the same
@@ -50,10 +56,10 @@ internal fun nextToSend(stored: SyncedItem?, content: ByteArray, now: Long, firs
         else -> SyncedItem(version = stored.version + 1, modifiedAt = now, content = content)
     }
 
-internal fun BackupSyncItem.toSyncedItem() = SyncedItem(version, modifiedAt, fingerprint(payload))
+internal fun BackupSyncItem.toSyncedItem() = SyncedItem(version, modifiedAt, fingerprint(id(), payload))
 
 internal fun BackupSyncItem.isEchoOf(sent: SyncedItem?): Boolean =
-    sent != null && sent.version == version && sent.content.contentEquals(fingerprint(payload))
+    sent != null && sent.version == version && sent.content.contentEquals(fingerprint(id(), payload))
 
 internal fun BackupSyncItem.id() = ItemId(kind, key)
 

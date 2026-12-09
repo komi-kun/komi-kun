@@ -19,44 +19,44 @@ class SyncedItemsTest {
     @Test
     fun `an item never synced starts at version one with its first time`() {
         assertEquals(
-            SyncedItem(1, 500, fingerprint(payload)),
-            nextToSend(stored = null, content = fingerprint(payload), now = 9_000, firstModifiedAt = 500),
+            SyncedItem(1, 500, fingerprint(id, payload)),
+            nextToSend(stored = null, content = fingerprint(id, payload), now = 9_000, firstModifiedAt = 500),
         )
     }
 
     @Test
     fun `an item that equals the stored one is sent again with the stored version and time`() {
-        val stored = SyncedItem(version = 4, modifiedAt = 100, content = fingerprint(payload))
+        val stored = SyncedItem(version = 4, modifiedAt = 100, content = fingerprint(id, payload))
 
-        assertEquals(stored, nextToSend(stored, fingerprint(byteArrayOf(1, 2, 3)), now = 9_000))
+        assertEquals(stored, nextToSend(stored, fingerprint(id, byteArrayOf(1, 2, 3)), now = 9_000))
     }
 
     @Test
     fun `an item that differs from the stored one is the next version with the current time`() {
-        val stored = SyncedItem(version = 4, modifiedAt = 100, content = fingerprint(payload))
+        val stored = SyncedItem(version = 4, modifiedAt = 100, content = fingerprint(id, payload))
 
         assertEquals(
-            SyncedItem(5, 9_000, fingerprint(byteArrayOf(9))),
-            nextToSend(stored, fingerprint(byteArrayOf(9)), now = 9_000),
+            SyncedItem(5, 9_000, fingerprint(id, byteArrayOf(9))),
+            nextToSend(stored, fingerprint(id, byteArrayOf(9)), now = 9_000),
         )
     }
 
     @Test
     fun `an answer replaces what was stored and what was sent`() {
-        val stored = mapOf(id to SyncedItem(1, 10, fingerprint(payload)))
-        val sent = mapOf(id to SyncedItem(2, 20, fingerprint(byteArrayOf(2))))
+        val stored = mapOf(id to SyncedItem(1, 10, fingerprint(id, payload)))
+        val sent = mapOf(id to SyncedItem(2, 20, fingerprint(id, byteArrayOf(2))))
         val answered = BackupSyncItem("sy.x", "k", 5, 50, byteArrayOf(5))
 
         val settled = settledSyncedItems(stored, sent, listOf(answered)) { true }
 
-        assertEquals(SyncedItem(5, 50, fingerprint(byteArrayOf(5))), settled.getValue(id))
+        assertEquals(SyncedItem(5, 50, fingerprint(id, byteArrayOf(5))), settled.getValue(id))
     }
 
     @Test
     fun `items the device no longer has are dropped from the records`() {
         val gone = ItemId("sy.x", "gone")
         val kept = ItemId("sy.x", "kept")
-        val stored = mapOf(gone to SyncedItem(1, 1, fingerprint(payload)), kept to SyncedItem(1, 1, fingerprint(payload)))
+        val stored = mapOf(gone to SyncedItem(1, 1, fingerprint(id, payload)), kept to SyncedItem(1, 1, fingerprint(id, payload)))
 
         val settled = settledSyncedItems(stored, emptyMap(), emptyList()) { it == kept }
 
@@ -90,15 +90,15 @@ class SyncedItemsTest {
 
     @Test
     fun `a payload is fingerprinted by its digest`() {
-        assertEquals(32, fingerprint(byteArrayOf(1, 2, 3)).size)
-        assertEquals(fingerprint(byteArrayOf(1)).toList(), fingerprint(byteArrayOf(1)).toList())
-        assertEquals(false, fingerprint(byteArrayOf(1)).contentEquals(fingerprint(byteArrayOf(2))))
+        assertEquals(32, fingerprint(id, byteArrayOf(1, 2, 3)).size)
+        assertEquals(fingerprint(id, byteArrayOf(1)).toList(), fingerprint(id, byteArrayOf(1)).toList())
+        assertEquals(false, fingerprint(id, byteArrayOf(1)).contentEquals(fingerprint(id, byteArrayOf(2))))
     }
 
     @Test
     fun `an answered item with the version and payload that was sent is an echo`() {
         val answered = BackupSyncItem(id.kind, id.key, 4, 999, byteArrayOf(1, 2))
-        val sent = SyncedItem(4, 100, fingerprint(byteArrayOf(1, 2)))
+        val sent = SyncedItem(4, 100, fingerprint(id, byteArrayOf(1, 2)))
 
         assertEquals(true, answered.isEchoOf(sent))
     }
@@ -107,8 +107,8 @@ class SyncedItemsTest {
     fun `an answered item with another version or payload or nothing sent is not an echo`() {
         val answered = BackupSyncItem(id.kind, id.key, 4, 100, byteArrayOf(1, 2))
 
-        assertEquals(false, answered.isEchoOf(SyncedItem(3, 100, fingerprint(byteArrayOf(1, 2)))))
-        assertEquals(false, answered.isEchoOf(SyncedItem(4, 100, fingerprint(byteArrayOf(9)))))
+        assertEquals(false, answered.isEchoOf(SyncedItem(3, 100, fingerprint(id, byteArrayOf(1, 2)))))
+        assertEquals(false, answered.isEchoOf(SyncedItem(4, 100, fingerprint(id, byteArrayOf(9)))))
         assertEquals(false, answered.isEchoOf(null))
     }
 }
