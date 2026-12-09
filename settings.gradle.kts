@@ -46,7 +46,23 @@ dependencyResolutionManagement {
         // `maven/` once the accessors land upstream and the JitPack coordinate works again.
         maven { url = uri("$rootDir/maven") }
         // KUN <--
-        mavenCentral()
+
+        // KUN -->
+        // androidx (and everything published with it) lives on Google Maven only, so a Maven Central
+        // lookup for it is a guaranteed miss. It is not free: every miss is a request against Maven
+        // Central's per-IP rate limit, and on a cold CI cache that is one request per androidx module.
+        // PR #122 lost a whole build to `androidx.webgpu:webgpu:1.0.0-alpha06` — a transitive
+        // dependency of the vendored `webgpuviewer` AAR — because Central answered the lookup with
+        // HTTP 429 instead of 404, and Gradle treats 429 as a repository error: it disables the
+        // repository for the rest of the build and fails resolution even though `google()` has the
+        // artifact. Excluding the group here sends androidx to `google()` and never asks Central.
+        mavenCentral {
+            content {
+                excludeGroupByRegex("androidx\\..*")
+            }
+        }
+        // KUN <--
+
         google()
         maven(url = "https://www.jitpack.io")
     }
