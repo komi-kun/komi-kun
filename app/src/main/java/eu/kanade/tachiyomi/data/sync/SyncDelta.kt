@@ -11,6 +11,7 @@ import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.history.service.HistoryTombstoneDeliverability
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.model.SourceCategory
 
 /**
  * Keeps only manga (and their chapters) modified at or after the last successful upload, which is all a
@@ -43,6 +44,20 @@ internal fun sourceCategoriesDiffer(
 ): Boolean = local.map { it.syncIdentity() }.toSet() != remote.map { it.syncIdentity() }.toSet()
 
 private fun BackupSourceCategory.syncIdentity() = listOf(uid, name, order, version)
+
+/**
+ * A SyncYomi v2 answer omits the source categories unless another device changed them, so an empty
+ * list deletes nothing.
+ */
+internal fun sourceCategoriesDeletedRemotely(
+    local: List<SourceCategory>,
+    listed: List<BackupSourceCategory>,
+): List<SourceCategory> {
+    if (listed.isEmpty()) return emptyList()
+    val listedUids = listed.map { it.uid }.toSet()
+    val listedNames = listed.map { it.name }.toSet()
+    return local.filter { it.uid !in listedUids && it.name !in listedNames }
+}
 // KUN <--
 
 internal fun extensionStoresDiffer(local: List<BackupExtensionStore>, remote: List<BackupExtensionStore>): Boolean =

@@ -765,12 +765,10 @@ class SyncManager(
         // local union: a local category missing from it was deleted on a peer, and the restore must
         // not re-insert what the prune below removes. An empty list fails closed.
         if (syncOptions.sourceCategories) {
-            val mergedSourceCategoryUids = newSyncData.backupSourceCategories.map { it.uid }.toSet()
-            val mergedSourceCategoryNames = newSyncData.backupSourceCategories.map { it.name }.toSet()
-            val localSourceCategories = sourceCategoryRepository.getCategoriesAsFlow().first()
-            val sourceCategoriesToDelete = localSourceCategories.filter {
-                it.uid !in mergedSourceCategoryUids && it.name !in mergedSourceCategoryNames
-            }
+            val sourceCategoriesToDelete = sourceCategoriesDeletedRemotely(
+                local = sourceCategoryRepository.getCategoriesAsFlow().first(),
+                listed = newSyncData.backupSourceCategories,
+            )
             if (sourceCategoriesToDelete.isNotEmpty()) {
                 sourceCategoryRepository.deleteAll(sourceCategoriesToDelete.map { it.id })
                 sourceCategoriesToDelete.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid) }
