@@ -43,7 +43,7 @@ jobs:
         run: |
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1"
+          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.31.0"
       # KUN <--
 
       - name: Check optional secrets

@@ -125,7 +125,13 @@ class AnkiMarkerEngineTest {
 
     @Test
     fun `furigana-plain renders text_reading brackets`() {
-        render("{furigana-plain}") shouldBe "食[た]べる "
+        render("{furigana-plain}") shouldBe "食[た]べる"
+    }
+
+    @Test
+    fun `furigana-plain separates ruby blocks with one space and never trails one`() {
+        render("{furigana-plain}", ctx(term = term("お金", "おかね"))) shouldBe "お 金[かね]"
+        render("{furigana-plain}", ctx(term = term("食べ方", "たべかた"))) shouldBe "食[た]べ 方[かた]"
     }
 
     @Test
@@ -173,6 +179,24 @@ class AnkiMarkerEngineTest {
     }
 
     @Test
+    fun `glossary-first keeps every sense of the first dictionary`() {
+        val senses = term(
+            glossaries = listOf(
+                GlossaryEntry("JMnedict", "sakura (name, sense 1)", "", ""),
+                GlossaryEntry("JMnedict", "sakura (name, sense 2)", "", ""),
+                GlossaryEntry("JMDict", "cherry blossom", "", ""),
+            ),
+        )
+        val out = render("{glossary-first}", ctx(term = senses))
+        out shouldContain "sense 1"
+        out shouldContain "sense 2"
+        out shouldNotContain "cherry blossom"
+
+        render("{single-glossary-jmnedict-first-plain-no-dictionary}", ctx(term = senses)) shouldBe
+            "sakura (name, sense 1)<br>sakura (name, sense 2)"
+    }
+
+    @Test
     fun `single-glossary dynamic marker filters by dictionary`() {
         val two = term(
             glossaries = listOf(
@@ -201,6 +225,41 @@ class AnkiMarkerEngineTest {
         )
         out shouldContain "<style>"
         out shouldContain "[data-dictionary=\"JMDict\"] span { color: red; }"
+    }
+
+    @Test
+    fun `glossary scoped styles are one comment-free line`() {
+        val css = """
+            /* exported from the dictionary */
+            span {
+                color: red;
+            }
+            ul li { margin: 0; }
+            @media (max-width: 600px) {
+                span { font-size: 90%; }
+            }
+        """.trimIndent()
+        val out = render("{glossary}", ctx(styles = listOf(DictionaryStyle("JMDict", css))))
+        // AnkiDroid turns every newline in a field into <br>, which would break the <style> block.
+        out shouldNotContain "\n"
+        out shouldNotContain "/*"
+        out shouldContain "[data-dictionary=\"JMDict\"] span { color: red; }"
+        out shouldContain "[data-dictionary=\"JMDict\"] ul li { margin: 0; }"
+    }
+
+    @Test
+    fun `a newline inside a quoted css string collapses to a space`() {
+        // Deliberate trade-off of the quote-aware single pass: a literal newline inside a string
+        // cannot survive, because AnkiDroid would turn it into <br> and break the <style> block.
+        val css = "span::after { content: \"a\nb\"; }"
+        val out = render("{glossary}", ctx(styles = listOf(DictionaryStyle("JMDict", css))))
+        out shouldContain """[data-dictionary="JMDict"] span::after { content: "a b"; }"""
+        out shouldNotContain "\n"
+        // An escaped line continuation is still dropped rather than spaced, so an author writing
+        // `content: "a\<newline>b"` keeps `ab`.
+        val continued = "span::after { content: \"a\\\nb\"; }"
+        render("{glossary}", ctx(styles = listOf(DictionaryStyle("JMDict", continued)))) shouldContain
+            """[data-dictionary="JMDict"] span::after { content: "ab"; }"""
     }
 
     // --- Tags / POS / conjugation -------------------------------------------------------

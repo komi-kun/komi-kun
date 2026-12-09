@@ -17,7 +17,9 @@
 #   <output-dir>/lib/BUILD_INFO.txt              compiler/cmake versions + sha256 (CI evidence)
 #   <output-dir>/cmake/                          host CMake build tree (not consumed by the JVM)
 #
-# Toolchain: cmake >= 3.22, a JDK with jni.h ($JAVA_HOME), and a C++23 standard library that
+# Toolchain: cmake >= 3.31 (the vendored engine's `external/glaze` declares
+# `cmake_minimum_required(VERSION 3.31)`; the floor is checked below), a JDK with jni.h
+# ($JAVA_HOME), and a C++23 standard library that
 # implements `std::ranges::to` and `std::views::as_rvalue` (the vendored engine uses both
 # unconditionally, e.g. `lookup.cpp`). libstdc++ only gained `std::ranges::to` in **GCC 14**
 # (GCC 14 release notes, libstdc++ "std::ranges::to function for converting ranges to
@@ -54,8 +56,31 @@ fail_toolchain() {
   exit 2
 }
 
+CMAKE_MIN_VERSION="3.31"
 if ! command -v cmake >/dev/null; then
-  echo "error: cmake not found (required for the T2 host conformance build, >= 3.22)" >&2
+  echo "error: cmake not found (required for the T2 host conformance build, >= $CMAKE_MIN_VERSION)" >&2
+  exit 2
+fi
+# CMake floor. The vendored engine's `external/glaze` declares
+# `cmake_minimum_required(VERSION 3.31)` and `hoshidicts/CMakeLists.txt` always adds it, so an
+# older CMake fails *inside* configure — and a runner that ships a newer cmake in /usr/local/bin
+# than the apt one (`/usr/bin/cmake`) would otherwise be silently shadowed out of PATH order. Fail
+# up front, naming both the requirement and the binary actually selected.
+CMAKE_VERSION_LINE="$(cmake --version | head -1)"
+CMAKE_VERSION_NUM="$(printf '%s\n' "$CMAKE_VERSION_LINE" | sed -E 's/^[^0-9]*([0-9]+\.[0-9]+(\.[0-9]+)?).*$/\1/')"
+if ! awk -v have="$CMAKE_VERSION_NUM" -v need="$CMAKE_MIN_VERSION" 'BEGIN {
+      split(have, h, "."); split(need, n, ".");
+      for (i = 1; i <= 3; i++) {
+        hv = h[i] + 0; nv = n[i] + 0;
+        if (hv > nv) exit 0;
+        if (hv < nv) exit 1;
+      }
+      exit 0;
+    }'; then
+  echo "error: cmake $CMAKE_VERSION_NUM is too old for the T2 host conformance build" >&2
+  echo "       (>= $CMAKE_MIN_VERSION required: the vendored engine's external/glaze declares it)" >&2
+  echo "       cmake selected: $(command -v cmake) — $CMAKE_VERSION_LINE" >&2
+  echo "       install a newer cmake, or put its directory ahead of $(dirname "$(command -v cmake)") on PATH" >&2
   exit 2
 fi
 if ! command -v "$COMPILER" >/dev/null; then

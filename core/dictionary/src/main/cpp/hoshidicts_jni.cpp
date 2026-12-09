@@ -10,6 +10,11 @@
 // constructors (contract §3.5) — the R8 rules in consumer-rules.pro keep them, and
 // `JniSignatureTest` asserts the signatures on the JVM side.
 //
+// Adapted to hoshidicts 067ca9d (`komi-kun/ndk29-build-guards-2026-12`): `ImportResult` counts now
+// live under `summary.counts`, its `errors` vector became one `error` string, `PitchEntry` carries a
+// `std::vector<Pitch>` instead of `pitch_positions`, and `text_processor::process` takes the
+// following code point. See the comments at each site.
+//
 // Robustness (contract §2.1): null jstring/jobjectArray arguments are tolerated, a failed
 // `FindClass` short-circuits to an empty/failed result instead of dereferencing a null
 // `jclass`, and every native call is wrapped so a C++ exception becomes a Kotlin-visible
@@ -207,6 +212,27 @@ namespace {
         return list;
     }
 
+    // `ImportResult` lost its flat `term_count/meta_count/freq_count/pitch_count/kanji_count/
+    // media_count` fields (hoshidicts 34074bd): the counts moved into `summary.counts`, which splits
+    // term metadata by Yomitan *mode* (`SummaryMetaCount` is a `std::map`). The mapping back to the
+    // Kotlin `ImportResult` counters is upstream's own (`src/hoshidicts_c.cpp`) and reproduces the
+    // removed counters exactly: the meta total is the `"total"` bucket, frequency is `"freq"`, and
+    // pitch is `"pitch"` plus `"ipa"` — the same modes the pre-34074bd `pitch_count` covered.
+    size_t meta_mode_count(const SummaryMetaCount &counts, const char *mode) {
+        const auto it = counts.find(mode);
+        return it == counts.end() ? 0 : it->second;
+    }
+
+    // `ImportResult.errors` became a single `error` string. The Kotlin model still exposes a list
+    // (`errors: List<String>`), which the app reads as "no errors" or "at most one message", so the
+    // single engine message is handed over as a 0- or 1-element list rather than a new field.
+    std::vector<std::string> import_errors(const ImportResult &result) {
+        if (result.error.empty()) {
+            return {};
+        }
+        return {result.error};
+    }
+
     jobject new_import_result(JNIEnv *env, const ImportResult &result) {
         jclass cls = env->FindClass("mihon/core/dictionary/model/ImportResult");
         if (cls == nullptr) {
@@ -218,16 +244,18 @@ namespace {
         if (ctor == nullptr) {
             return nullptr;
         }
+        const SummaryCounts &counts = result.summary.counts;
         jstring jtitle = new_string(env, result.title);
-        jobject errors = new_string_list(env, result.errors);
+        jobject errors = new_string_list(env, import_errors(result));
         jobject out = env->NewObject(
                 cls, ctor, static_cast<jboolean>(result.success), jtitle,
-                static_cast<jlong>(result.term_count),
-                static_cast<jlong>(result.meta_count),
-                static_cast<jlong>(result.freq_count),
-                static_cast<jlong>(result.pitch_count),
-                static_cast<jlong>(result.kanji_count),
-                static_cast<jlong>(result.media_count),
+                static_cast<jlong>(counts.terms.total),
+                static_cast<jlong>(meta_mode_count(counts.termMeta, "total")),
+                static_cast<jlong>(meta_mode_count(counts.termMeta, "freq")),
+                static_cast<jlong>(meta_mode_count(counts.termMeta, "pitch") +
+                                   meta_mode_count(counts.termMeta, "ipa")),
+                static_cast<jlong>(counts.kanji.total),
+                static_cast<jlong>(counts.media.total),
                 errors);
         env->DeleteLocalRef(jtitle);
         env->DeleteLocalRef(errors);
@@ -387,10 +415,16 @@ namespace {
             return nullptr;
         }
         jstring dict_name = new_string(env, entry.dict_name);
-        jintArray positions = env->NewIntArray(static_cast<jsize>(entry.pitch_positions.size()));
-        if (!entry.pitch_positions.empty()) {
-            env->SetIntArrayRegion(positions, 0, static_cast<jsize>(entry.pitch_positions.size()),
-                                   reinterpret_cast<const jint *>(entry.pitch_positions.data()));
+        // `PitchEntry::pitch_positions` (a flat `std::vector<int>`) became `PitchEntry::pitches` (a
+        // `std::vector<Pitch>`) in hoshidicts 34074bd. The Kotlin model still carries one set of
+        // accent positions per dictionary, so only `Pitch::position` crosses the JNI boundary; the
+        // richer per-accent `pattern` / `nasal` / `devoice` data has no Kotlin field yet and is not
+        // invented on either side.
+        const jsize position_count = static_cast<jsize>(entry.pitches.size());
+        jintArray positions = env->NewIntArray(position_count);
+        for (jsize i = 0; i < position_count; ++i) {
+            const jint position = static_cast<jint>(entry.pitches[static_cast<size_t>(i)].position);
+            env->SetIntArrayRegion(positions, i, 1, &position);
         }
         jobject transcriptions = new_string_list(env, entry.transcriptions);
         jobject out = env->NewObject(cls, ctor, dict_name, positions, transcriptions);
@@ -577,10 +611,10 @@ namespace {
             args->result = dictionary_importer::import(args->zip_path, args->output_dir, true);
         } catch (const std::exception &e) {
             args->result.success = false;
-            args->result.errors.emplace_back(e.what());
+            args->result.error = e.what();
         } catch (...) {
             args->result.success = false;
-            args->result.errors.emplace_back("unknown error during dictionary import");
+            args->result.error = "unknown error during dictionary import";
         }
         return nullptr;
     }
@@ -739,7 +773,7 @@ Java_mihon_core_dictionary_engine_HoshiDictsNative_importDictionary(JNIEnv *env,
     if (zip_path == nullptr || output_dir == nullptr ||
         args.zip_path.empty() || args.output_dir.empty()) {
         args.result.success = false;
-        args.result.errors.emplace_back("importDictionary requires a non-null zip and output dir");
+        args.result.error = "importDictionary requires a non-null zip and output dir";
     } else {
         // Create a thread with a 16 MB stack to handle the radix sort's large stack allocations.
         pthread_t thread;
@@ -758,8 +792,12 @@ Java_mihon_core_dictionary_engine_HoshiDictsNative_importDictionary(JNIEnv *env,
         }
     }
 
-    if (!args.result.success && !args.result.errors.empty()) {
-        args.result.title = args.result.errors[0];
+    // The engine only fills `title` once it has parsed `index.json`, so an early failure (no zip, no
+    // index) would reach the UI with an empty title. The pre-34074bd code used `errors[0]` as that
+    // fallback; with the single `error` string the same fallback applies, and only when the engine
+    // did not already report a title of its own (a failure *after* the index was parsed keeps it).
+    if (!args.result.success && args.result.title.empty() && !args.result.error.empty()) {
+        args.result.title = args.result.error;
     }
     return new_import_result(env, args.result);
 }
@@ -911,7 +949,12 @@ extern "C" JNIEXPORT jobjectArray JNICALL
 Java_mihon_core_dictionary_engine_HoshiDictsNative_textVariants(JNIEnv *env, jobject, jstring text) {
     const auto text_str = jstring_to_std_string(env, text);
     try {
-        auto variants = text_processor::process(text_str);
+        // `text_processor::process` takes the character *after* the scanned window since hoshidicts
+        // 34074bd (it decides whether a trailing katakana word may be deinflected further). This
+        // entry point hands it a whole standalone string with no following context, so the code
+        // point is U+0000 — "nothing follows" — which takes the same path the old single-argument
+        // engine always took.
+        auto variants = text_processor::process(text_str, U'\0');
         jclass cls = env->FindClass("java/lang/String");
         if (cls == nullptr) {
             return nullptr;
@@ -953,6 +996,16 @@ Java_mihon_core_dictionary_engine_HoshiDictsNative_probeEntryTypes(JNIEnv *env, 
         return make_zeros();
     }
 
+    // Format note (hoshidicts 34074bd): the engine replaced the open-addressed `hash.table` with a
+    // PIF/PHF table written to `phf.table`, and moved the per-hash entry lists into an offset index
+    // appended to `blobs.bin`. That layout is only enumerable through `hash::phf` (a *private*
+    // header, `src/hash/phf.hpp`, with no entry iteration), and `hash::phf::migrate()` deletes a
+    // legacy `hash.table` the first time a session loads the directory. This walk therefore only
+    // reports counts for a tree the pre-34074bd engine wrote and has not been opened since; a tree
+    // this engine wrote yields the zero counts below. Nothing in the app calls `probeEntryTypes` —
+    // the import path uses the `ImportResult` counters — so this is a dormant-API limitation rather
+    // than a behaviour change; the durable fix is a probe over the engine's own `index.json`
+    // summary (which now carries `counts`), not a private-format walk.
     std::string hashPath = dir + "/hash.table";
     std::string blobsPath = dir + "/blobs.bin";
 

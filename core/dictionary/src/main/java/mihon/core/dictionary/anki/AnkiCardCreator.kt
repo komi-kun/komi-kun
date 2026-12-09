@@ -5,6 +5,7 @@
 // `docs/design/yomitan-spec/06-anki.md` §(b): field-map parsing, media requirements, the
 // duplicate gate and the AnkiDroid bridge call. Manga-only: word audio and real sentence audio
 // are dropped, dictionary media and sentence furigana come in through [AnkiDictionaryAccess].
+// Sentence furigana follows Chimahon `bc7b6ef3a7` (baseline `4a864bb5f1`).
 package mihon.core.dictionary.anki
 
 import android.content.Context
@@ -315,7 +316,12 @@ object AnkiCardCreator {
             val suffix = sentence.substring(i)
             val best = bestMatch(suffix, access)
             if (best != null) {
-                sb.append(AnkiMarkerEngine.buildFuriganaHtml(best.matched, best.term.reading))
+                val segments = AnkiMarkerEngine.resolveSentenceFuriganaSegments(
+                    best.matched,
+                    best.term.expression,
+                    best.term.reading,
+                )
+                sb.append(AnkiMarkerEngine.furiganaSegmentsToHtml(segments))
                 i += best.matched.length
             } else {
                 sb.append(AnkiMarkerEngine.escapeHtml(sentence[i].toString()))
@@ -333,7 +339,12 @@ object AnkiCardCreator {
             val suffix = sentence.substring(i)
             val best = bestMatch(suffix, access)
             if (best != null) {
-                sb.append(AnkiMarkerEngine.buildFuriganaPlain(best.matched, best.term.reading))
+                val segments = AnkiMarkerEngine.resolveSentenceFuriganaSegments(
+                    best.matched,
+                    best.term.expression,
+                    best.term.reading,
+                )
+                AnkiMarkerEngine.appendFuriganaPlainSegments(sb, segments)
                 i += best.matched.length
             } else {
                 sb.append(sentence[i])
@@ -344,9 +355,7 @@ object AnkiCardCreator {
     }
 
     private fun bestMatch(suffix: String, access: AnkiDictionaryAccess): LookupResult? = runCatching {
-        access.lookupSuffix(suffix)
-            .filter { suffix.startsWith(it.matched) }
-            .maxByOrNull { it.matched.length }
+        AnkiMarkerEngine.selectSentenceFuriganaMatch(suffix, access.lookupSuffix(suffix))
     }.getOrNull()
 
     // =====================================================================================

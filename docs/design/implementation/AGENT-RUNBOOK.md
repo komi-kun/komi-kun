@@ -10,8 +10,8 @@ conflict-free and correctly signed.
 - Only edit the files your task owns (see `00-implementation-contract.md` §3 file-ownership map).
   Do not reformat, reorder imports in, or "tidy" files you don't own.
 - Forks you may push to (never upstream, never open PRs upstream):
-  - `git@github.com:komi-kun/hoshidicts.git` — pinned `62fc9fa16c3c4aac4b7ad06302af86cca09ada9a`
-  - `git@github.com:komi-kun/webgpuviewer.git` — tag `ocr-accessors-1` (`792aef3`)
+  - `git@github.com:komi-kun/hoshidicts.git` — pinned `067ca9d40aa0f5edd84f843351205efbad254985` (branch `komi-kun/ndk29-build-guards-2026-12`, upstream base `34074bd`)
+  - `git@github.com:komi-kun/webgpuviewer.git` — tag `ocr-accessors-3` (`f7a063d`, base upstream 60)
 
 ## Commits & signing
 

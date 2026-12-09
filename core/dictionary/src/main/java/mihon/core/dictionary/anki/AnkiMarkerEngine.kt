@@ -5,6 +5,10 @@
 // marker scanner is the spec regex `\{[\p{Letter}\p{Number}_-]+\}`; unknown markers become
 // `{name-render-error}`. Structured glossary JSON is parsed with kotlinx.serialization so the
 // whole engine runs on the JVM.
+//
+// Kept in sync with Chimahon (baseline `4a864bb5f1`): sentence furigana and plain-furigana
+// spacing (`bc7b6ef3a7`), all senses of the first dictionary (`12059c61c0`), and single-line
+// comment-free dictionary CSS (`3f1e6700b5`).
 package mihon.core.dictionary.anki
 
 import kotlinx.serialization.json.JsonArray
@@ -19,6 +23,7 @@ import mihon.core.dictionary.model.DictionaryStyle
 import mihon.core.dictionary.model.FrequencyEntry
 import mihon.core.dictionary.model.GlossaryEntry
 import mihon.core.dictionary.model.KanjiResult
+import mihon.core.dictionary.model.LookupResult
 import mihon.core.dictionary.model.PitchEntry
 import mihon.core.dictionary.model.TermResult
 import mihon.core.dictionary.model.TransformGroup
@@ -354,7 +359,7 @@ object AnkiMarkerEngine {
         }
 
         if (hasPlain) {
-            val entries = if (hasFirst) filtered.take(1).toTypedArray() else filtered
+            val entries = if (hasFirst) firstDictionaryGlossaries(filtered) else filtered
             return buildGlossaryPlain(entries, noDictTag = noDictTag)
         }
 
@@ -392,30 +397,156 @@ object AnkiMarkerEngine {
     fun buildFuriganaHtml(expression: String, reading: String): String {
         if (expression.isBlank()) return ""
         if (reading.isBlank() || expression == reading) return escapeHtml(expression)
-        val segments = distributeFurigana(expression, reading)
-        return segments.joinToString("") { (text, furigana) ->
+        return furiganaSegmentsToHtml(distributeFurigana(expression, reading))
+    }
+
+    /** Render [segments] as `<ruby>` markup (the HTML half of [buildFuriganaHtml]). */
+    internal fun furiganaSegmentsToHtml(segments: List<Pair<String, String>>): String =
+        segments.joinToString("") { (text, furigana) ->
             if (furigana.isNotEmpty()) {
                 "<ruby>${escapeHtml(text)}<rt>${escapeHtml(furigana)}</rt></ruby>"
             } else {
                 escapeHtml(text)
             }
         }
-    }
 
     fun buildFuriganaPlain(expression: String, reading: String): String {
         if (expression.isBlank()) return ""
         if (reading.isBlank() || expression == reading) return expression
-        val segments = distributeFurigana(expression, reading)
-        return buildString {
-            for ((text, furigana) in segments) {
-                if (furigana.isNotEmpty()) {
-                    append(text).append('[').append(furigana).append(']')
-                } else {
-                    append(text).append(' ')
-                }
+        return buildString { appendFuriganaPlainSegments(this, distributeFurigana(expression, reading)) }
+    }
+
+    /**
+     * Append [segments] as Anki's `text[furigana]` plain form. A space is only inserted before a
+     * ruby block that does not start the output and does not follow a space or another block, which
+     * is Anki's separator requirement; trailing spaces after bare text are never emitted.
+     */
+    internal fun appendFuriganaPlainSegments(
+        sb: StringBuilder,
+        segments: List<Pair<String, String>>,
+    ) {
+        for ((text, furigana) in segments) {
+            if (furigana.isNotEmpty()) {
+                if (sb.isNotEmpty() && !sb.last().isWhitespace() && sb.last() != ']') sb.append(' ')
+                sb.append(text).append('[').append(furigana).append(']')
+            } else {
+                sb.append(text)
             }
         }
     }
+
+    /**
+     * Stem table of an irregular verb the generic alignment cannot resolve: the kanji that carries
+     * the stem plus the reading that stem takes per conjugation tail (first matching prefix wins, so
+     * the more specific tails come first). Every spelling of the same verb shares one table, so the
+     * kyūjitai [leadingKanji] conjugates exactly like the shinjitai one — only the glyph differs.
+     */
+    private class IrregularStem(val leadingKanji: Char, val tailReadings: List<Pair<String, String>>)
+
+    private val KURU_STEMS = listOf(
+        "る" to "く",
+        "れば" to "く",
+        "た" to "き",
+        "て" to "き",
+        "ます" to "き",
+        "まし" to "き",
+        "ませ" to "き",
+        "な" to "こ",
+        "ず" to "こ",
+        "ぬ" to "こ",
+        "い" to "こ",
+        "よう" to "こ",
+        "られ" to "こ",
+        "させ" to "こ",
+        "れ" to "こ",
+        "せ" to "こ",
+    )
+
+    /** Irregular (dictionary `expression to reading`) pairs, keyed to their [IrregularStem]. */
+    private val IRREGULAR_STEMS = mapOf(
+        ("来る" to "くる") to IrregularStem('来', KURU_STEMS),
+        ("來る" to "くる") to IrregularStem('來', KURU_STEMS),
+    )
+
+    /**
+     * Furigana for one sentence match (`resolveSentenceFuriganaSegments` upstream). The dictionary
+     * reading belongs to the *dictionary* expression, so a conjugated match only keeps the readings
+     * of the leading segments it shares with that expression; a mismatch degrades to bare text
+     * instead of attaching the wrong reading. Irregular verbs take their stem reading from
+     * [IRREGULAR_STEMS] rather than from the alignment.
+     */
+    internal fun resolveSentenceFuriganaSegments(
+        matched: String,
+        expression: String,
+        reading: String,
+    ): List<Pair<String, String>> {
+        if (matched.isEmpty()) return emptyList()
+        if (matched.none(::isKanji) || reading.isBlank() || matched == reading) {
+            return listOf(matched to "")
+        }
+        if (matched == expression) {
+            return distributeFurigana(matched, reading)
+        }
+        val irregular = IRREGULAR_STEMS[expression to reading]
+        if (irregular != null && matched.startsWith(irregular.leadingKanji)) {
+            val tail = matched.substring(1)
+            val stemReading = irregular.tailReadings.firstOrNull { tail.startsWith(it.first) }?.second
+            if (stemReading != null && tail.none(::isKanji)) {
+                return buildList {
+                    add(irregular.leadingKanji.toString() to stemReading)
+                    if (tail.isNotEmpty()) add(tail to "")
+                }
+            }
+            return listOf(matched to "")
+        }
+        val dictSegments = distributeFurigana(expression, reading)
+        var pos = 0
+        val aligned = mutableListOf<Pair<String, String>>()
+        for ((segText, segReading) in dictSegments) {
+            if (segText.isNotEmpty() && matched.startsWith(segText, pos)) {
+                aligned += segText to if (segText.any(::isKanji)) segReading else ""
+                pos += segText.length
+            } else {
+                break
+            }
+        }
+        val tail = matched.substring(pos)
+        if (pos > 0 && tail.none(::isKanji)) {
+            if (tail.isNotEmpty()) aligned += tail to ""
+            return aligned
+        }
+        return listOf(matched to "")
+    }
+
+    /**
+     * Pick the best dictionary hit at [suffix]: longest match first, then a hit that carries a
+     * reading, then an exact dictionary expression, then one whose match can actually produce
+     * furigana — so among equally long matches an unreadable hit no longer wins over the readable
+     * one. Length stays the primary key on purpose: a longer match is still the better span even
+     * when it renders bare.
+     *
+     * Whether a candidate can produce furigana runs the full segment resolution, so it is computed
+     * once per candidate up front instead of inside the comparator (which would re-run it on every
+     * comparison).
+     */
+    internal fun selectSentenceFuriganaMatch(suffix: String, results: List<LookupResult>): LookupResult? = results
+        .asSequence()
+        .filter { it.matched.isNotEmpty() && suffix.startsWith(it.matched) }
+        .map { it to canProduceSentenceFurigana(it) }
+        .maxWithOrNull(
+            compareBy<Pair<LookupResult, Boolean>>(
+                { it.first.matched.length },
+                { it.first.term.reading.isNotBlank() },
+                { it.first.term.expression == it.first.matched },
+                { it.second },
+            ),
+        )
+        ?.first
+
+    private fun canProduceSentenceFurigana(result: LookupResult): Boolean =
+        !result.matched.any(::isKanji) ||
+            resolveSentenceFuriganaSegments(result.matched, result.term.expression, result.term.reading)
+                .any { seg -> seg.second.isNotEmpty() }
 
     private data class FuriganaGroup(val isKanji: Boolean, val text: String, val normalized: String?)
 
@@ -550,7 +681,7 @@ object AnkiMarkerEngine {
         }
         if (filtered.isEmpty()) return ""
 
-        val entries = if (firstOnly) arrayOf(filtered[0]) else filtered
+        val entries = if (firstOnly) firstDictionaryGlossaries(filtered) else filtered
         val scopedStyles = buildScopedDictionaryStyles(entries.map { it.dictName }.toSet(), styles)
 
         val sb = StringBuilder()
@@ -574,6 +705,14 @@ object AnkiMarkerEngine {
         }
         return sb.toString()
     }
+
+    /**
+     * A dictionary can supply several senses for the same term (for example JMnedict names), so
+     * "first dictionary" means every entry of the first dictionary, not only its first sense.
+     */
+    private fun firstDictionaryGlossaries(entries: Array<GlossaryEntry>): Array<GlossaryEntry> =
+        entries.firstOrNull()?.dictName?.let { dictionary -> entries.filter { it.dictName == dictionary }.toTypedArray() }
+            ?: emptyArray()
 
     private fun renderGlossarySingle(
         entry: GlossaryEntry,
@@ -620,7 +759,7 @@ object AnkiMarkerEngine {
         return styles
             .asSequence()
             .filter { it.dictName in dictionaryNames && it.styles.isNotBlank() }
-            .joinToString("\n") { style ->
+            .joinToString(" ") { style ->
                 scopeDictionaryCss(
                     css = sanitizeDictionaryCss(style.styles),
                     scopeSelector = """[data-dictionary="${cssDoubleQuotedContent(style.dictName)}"]""",
@@ -629,11 +768,38 @@ object AnkiMarkerEngine {
             .trim()
     }
 
-    private fun sanitizeDictionaryCss(css: String): String = css
-        .replace(Regex("(?is)<\\s*/?\\s*style[^>]*>"), "")
-        .replace(Regex("(?is)@import\\s+[^;]+;"), "")
-        .replace(Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)"), "")
-        .trim()
+    // Compiled once at object init, not per call: the CSS sanitizer runs for every rendered card
+    // and every dictionary style.
+    /** Quoted string, comment, or newline run — one quote-aware pass (see `sanitizeDictionaryCss`). */
+    private val CSS_COMMENT_OR_QUOTED = Regex("""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|/\*[\s\S]*?(?:\*/|$)|[\r\n]+""")
+    /** Escaped line continuation inside a quoted string. */
+    private val CSS_QUOTED_ESCAPED_NEWLINE = Regex("""\\\r?\n""")
+    /** A literal newline inside a quoted string. */
+    private val CSS_NEWLINES = Regex("""[\r\n]+""")
+    private val CSS_STYLE_TAG = Regex("(?is)<\\s*/?\\s*style[^>]*>")
+    private val CSS_IMPORT = Regex("(?is)@import\\s+[^;]+;")
+    private val CSS_JS_URL = Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)")
+
+    private fun sanitizeDictionaryCss(css: String): String =
+        // Strip comments and collapse newlines in one quote-aware pass so AnkiDroid's
+        // newline-to-<br> conversion never breaks the emitted <style> block. Deliberate trade-off:
+        // the pass cannot tell a newline inside a quoted string apart from layout whitespace, so
+        // `content: "a\nb"` collapses to `content: "a b"` (kept single-line rather than risk a
+        // broken block; a CSS `\a` escape still produces a real line break).
+        CSS_COMMENT_OR_QUOTED
+            .replace(css) { match ->
+                val quoted = match.groupValues[1]
+                if (quoted.isNotEmpty()) {
+                    // Escaped line continuations vanish, any other newline becomes a space.
+                    CSS_NEWLINES.replace(CSS_QUOTED_ESCAPED_NEWLINE.replace(quoted, ""), " ")
+                } else {
+                    " "
+                }
+            }
+            .replace(CSS_STYLE_TAG, "")
+            .replace(CSS_IMPORT, "")
+            .replace(CSS_JS_URL, "")
+            .trim()
 
     private fun scopeDictionaryCss(
         css: String,
@@ -669,10 +835,10 @@ object AnkiMarkerEngine {
             when {
                 prelude.startsWith("@media", true) || prelude.startsWith("@supports", true) || prelude.startsWith("@layer", true) -> {
                     val scopedBody = scopeDictionaryCss(body, scopeSelector, parentSelectors)
-                    if (scopedBody.isNotBlank()) out.append(prelude).append(" {\n").append(scopedBody).append("\n}\n")
+                    if (scopedBody.isNotBlank()) out.append(prelude).append(" { ").append(scopedBody).append(" } ")
                 }
 
-                prelude.startsWith("@", true) -> out.append(prelude).append(" { ").append(body).append(" }\n")
+                prelude.startsWith("@", true) -> out.append(prelude).append(" { ").append(body).append(" } ")
 
                 else -> {
                     val selectors = if (parentSelectors.isNotEmpty()) {
@@ -685,11 +851,11 @@ object AnkiMarkerEngine {
                     if (selectors.isNotEmpty()) {
                         val (declarations, nestedRules) = splitCssDeclarationsAndNestedRules(body)
                         if (declarations.isNotBlank()) {
-                            out.append(selectors.joinToString(", ")).append(" { ").append(declarations).append(" }\n")
+                            out.append(selectors.joinToString(", ")).append(" { ").append(declarations).append(" } ")
                         }
                         if (nestedRules.isNotBlank()) {
                             val scopedNestedRules = scopeDictionaryCss(nestedRules, scopeSelector, selectors)
-                            if (scopedNestedRules.isNotBlank()) out.append(scopedNestedRules).append("\n")
+                            if (scopedNestedRules.isNotBlank()) out.append(scopedNestedRules).append(' ')
                         }
                     }
                 }
@@ -797,12 +963,12 @@ object AnkiMarkerEngine {
                     declarations.append(blockContent.substring(i))
                     break
                 }
-                nestedRules.append(blockContent.substring(i, closeBrace + 1)).append('\n')
+                nestedRules.append(blockContent.substring(i, closeBrace + 1)).append(' ')
                 i = closeBrace + 1
                 continue
             }
             if (nextSemi >= 0) {
-                declarations.append(blockContent.substring(i, nextSemi + 1)).append('\n')
+                declarations.append(blockContent.substring(i, nextSemi + 1)).append(' ')
                 i = nextSemi + 1
             } else {
                 declarations.append(blockContent.substring(i))
