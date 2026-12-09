@@ -424,6 +424,7 @@ When this option is disabled, the gestures still work the same way, but those in
 
     <!-- Saved Searches -->
     <string name="saved_searches">Saved Searches</string>
+    <string name="saved_searches_manage">Manage saved searches</string>
     <string name="save_search">Save current search query?</string>
     <string name="save_search_hint">My search name</string>
     <string name="save_search_failed_to_load">Failed to load saved searches!</string>

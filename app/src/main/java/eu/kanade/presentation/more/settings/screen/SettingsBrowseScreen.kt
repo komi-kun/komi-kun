@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
 import mihon.core.navigation.ExtensionStoresRoute
 import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.SavedSearchesRoute
 import mihon.core.navigation.SourceCategoryRoute
 import mihon.domain.extension.interactor.GetExtensionStoreCountAsFlow
 import mihon.domain.extension.model.ContentWarning
@@ -122,6 +123,12 @@ data object SettingsBrowseScreen : SearchableSettings {
                         title = stringResource(SYMR.strings.pref_feed_position),
                         subtitle = stringResource(SYMR.strings.pref_feed_position_summery),
                         visible = hideFeedTab.not(),
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(SYMR.strings.saved_searches_manage),
+                        onClick = {
+                            navigator.push(SavedSearchesRoute)
+                        },
                     ),
                     // KMK -->
                     Preference.PreferenceItem.SwitchPreference(
