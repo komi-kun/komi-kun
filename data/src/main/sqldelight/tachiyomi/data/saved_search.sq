@@ -4,9 +4,10 @@ CREATE TABLE saved_search(
     name TEXT NOT NULL,
     query TEXT,
     filters_json TEXT,
-    search_order INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (source, name)
+    search_order INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE UNIQUE INDEX saved_search_source_name_idx ON saved_search(source, name);
 
 selectBySource:
 SELECT * FROM saved_search WHERE source = :sourceId ORDER BY search_order;

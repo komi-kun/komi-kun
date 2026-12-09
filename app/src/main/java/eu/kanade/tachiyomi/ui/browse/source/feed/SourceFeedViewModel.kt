@@ -401,13 +401,17 @@ class SourceFeedViewModel(
         mutableState.update { it.copy(dialog = Dialog.RenameSavedSearch(search.id, search.name)) }
     }
 
-    fun onSavedSearchUpdate(search: EXHSavedSearch, onToast: (StringResource) -> Unit) {
+    fun onSavedSearchUpdate(search: EXHSavedSearch) {
+        mutableState.update { it.copy(dialog = Dialog.UpdateSavedSearch(search.name)) }
+    }
+
+    fun updateSearch(name: String, onToast: (StringResource) -> Unit) {
         viewModelScope.launch {
             val query = mutableState.value.searchQuery?.takeIf { it.isNotBlank() }?.trim()
             val filterList = mutableState.value.filters
             val filtersJson = try {
                 SavedSearchFilters.serialize(filterList)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     onToast(SYMR.strings.save_search_invalid)
                 }
@@ -415,7 +419,7 @@ class SourceFeedViewModel(
             }
             upsertSavedSearch.await(
                 source = sourceId,
-                name = search.name,
+                name = name,
                 query = query,
                 filtersJson = filtersJson,
             )
@@ -431,7 +435,7 @@ class SourceFeedViewModel(
             val search = getSavedSearchById.awaitOrNull(id) ?: return@launch
             try {
                 updateSavedSearch.await(id, name, search.query, search.filtersJson)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     onToast(SYMR.strings.save_search_invalid_name)
                 }
@@ -514,6 +518,7 @@ class SourceFeedViewModel(
         ) : Dialog()
         // KMK <--
         data class RenameSavedSearch(val id: Long, val name: String) : Dialog()
+        data class UpdateSavedSearch(val name: String) : Dialog()
         data class DeleteSavedSearch(val id: Long, val name: String) : Dialog()
     }
 

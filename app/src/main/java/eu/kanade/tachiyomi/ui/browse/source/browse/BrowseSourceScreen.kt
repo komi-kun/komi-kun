@@ -41,6 +41,7 @@ import eu.kanade.presentation.browse.components.RemoveMangaDialog
 import eu.kanade.presentation.browse.components.SavedSearchCreateDialog
 import eu.kanade.presentation.browse.components.SavedSearchDeleteDialog
 import eu.kanade.presentation.browse.components.SavedSearchRenameDialog
+import eu.kanade.presentation.browse.components.SavedSearchUpdateDialog
 import eu.kanade.presentation.browse.components.SourceFeedAddDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.components.BulkSelectionToolbar
@@ -414,11 +415,7 @@ fun BrowseSourceScreen(
                     }
                 },
                 onSavedSearchRename = viewModel::onSavedSearchRename,
-                onSavedSearchUpdate = { search ->
-                    viewModel.onSavedSearchUpdate(search) {
-                        context.toast(it)
-                    }
-                },
+                onSavedSearchUpdate = viewModel::onSavedSearchUpdate,
                 onSavedSearchAddToFeed = { search ->
                     viewModel.onSavedSearchAddToFeed(search) {
                         context.toast(it)
@@ -517,6 +514,12 @@ fun BrowseSourceScreen(
             name = dialog.name,
             renameSavedSearch = { name ->
                 viewModel.renameSearch(dialog.id, name) { context.toast(it) }
+            },
+        )
+        is BrowseSourceViewModel.Dialog.UpdateSavedSearch -> SavedSearchUpdateDialog(
+            onDismissRequest = onDismissRequest,
+            updateSavedSearch = {
+                viewModel.updateSearch(dialog.name) { context.toast(it) }
             },
         )
         is BrowseSourceViewModel.Dialog.AddFeed -> SourceFeedAddDialog(

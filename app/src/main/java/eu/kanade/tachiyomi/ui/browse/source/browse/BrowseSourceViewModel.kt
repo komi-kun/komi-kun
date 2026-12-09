@@ -597,6 +597,7 @@ open class BrowseSourceViewModel(
         data class DeleteSavedSearch(val idToDelete: Long, val name: String) : Dialog
         data class CreateSavedSearch(val currentSavedSearches: List<String>) : Dialog
         data class RenameSavedSearch(val id: Long, val name: String) : Dialog
+        data class UpdateSavedSearch(val name: String) : Dialog
         data class AddFeed(val feedId: Long, val name: String) : Dialog
         // SY <--
     }
@@ -676,7 +677,11 @@ open class BrowseSourceViewModel(
         state.update { it.copy(dialog = Dialog.RenameSavedSearch(search.id, search.name)) }
     }
 
-    fun onSavedSearchUpdate(search: EXHSavedSearch, onToast: (StringResource) -> Unit) {
+    fun onSavedSearchUpdate(search: EXHSavedSearch) {
+        state.update { it.copy(dialog = Dialog.UpdateSavedSearch(search.name)) }
+    }
+
+    fun updateSearch(name: String, onToast: (StringResource) -> Unit) {
         appScope.launch {
             // KUN -->
             val source = source ?: return@launch
@@ -695,7 +700,7 @@ open class BrowseSourceViewModel(
             }
             upsertSavedSearch.await(
                 source = source.id,
-                name = search.name,
+                name = name,
                 query = query,
                 filtersJson = filtersJson,
             )
