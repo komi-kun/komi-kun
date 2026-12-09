@@ -23,6 +23,11 @@ data class Backup(
     @ProtoNumber(610) var backupFeeds: List<BackupFeed> = emptyList(),
     // KMK <--
     // KUN -->
+    // SY's source categories ride the backup as one versioned unit (name, order, source set).
+    // Upstream numbers the field 602; this fork's block starts at 10000, and `10003` was reserved
+    // here for exactly this field (see the `syncItems` note below).
+    @EncodeDefault
+    @ProtoNumber(10003) var backupSourceCategories: List<BackupSourceCategory> = emptyList(),
     // Explicit tombstones a SyncYomi v2 delta carries. `11000` is SyncYomi's own root-envelope
     // band, outside komi-kun's `10000-10999` fork block; see AGENTS.md "Backup protobuf field
     // numbers". A server that predates the field sends none, and the full-snapshot heuristic
@@ -31,8 +36,7 @@ data class Backup(
     /**
      * The client-defined sync items a server that lists the `items` capability stores. Ported from
      * TachiyomiSY (jobobby04/TachiyomiSY#1723) at fork number `10004` (upstream's own field is in
-     * SyncYomi's `11000-11099` band, which this fork reserves for the v2 envelope): `10003` stays
-     * free for the source-categories item work that follows.
+     * SyncYomi's `11000-11099` band, which this fork reserves for the v2 envelope).
      */
     @ProtoNumber(10004) var syncItems: List<BackupSyncItem> = emptyList(),
     // KUN <--
