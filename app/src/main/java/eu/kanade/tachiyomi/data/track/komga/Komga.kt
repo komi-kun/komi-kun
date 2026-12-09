@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import exh.source.MERGED_SOURCE_ID
 import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.interactor.GetMergedMangaById
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
@@ -25,6 +26,7 @@ class Komga(id: Long) : BaseTracker(id, "Komga"), EnhancedTracker {
 
     // KUN -->
     private val getManga: Lazy<GetManga> = lazy { appGraph.getManga }
+    private val getMergedMangaById: Lazy<GetMergedMangaById> = lazy { appGraph.getMergedMangaById }
     private val sourceManager: Lazy<SourceManager> = lazy { appGraph.sourceManager }
     // KUN <--
 
@@ -126,7 +128,19 @@ class Komga(id: Long) : BaseTracker(id, "Komga"), EnhancedTracker {
     private suspend fun getSource(track: Track): HttpSource {
         val sourceId = getManga.value.await(track.manga_id)!!.source
         if (sourceId == MERGED_SOURCE_ID) {
-            // A merged entry's track belongs to one of its Komga entries: use the Komga source the track points at
+            // A merged entry's track belongs to one of its Komga entries: use the source of the entry the track
+            // points at, found by its API path, which stays the same when the server's address changes
+            val trackPath = track.tracking_url.komgaPath()
+            // KUN -->
+            // The fork exposes the merge's member mangas rather than Komikku's merged references.
+            val trackSource = getMergedMangaById.value.await(track.manga_id)
+                .firstOrNull { trackPath != null && it.url.komgaPath() == trackPath }
+                ?.let { mergedManga -> sourceManager.value.get(mergedManga.source) as? HttpSource }
+            // KUN <--
+            trackSource
+                ?.takeIf { accept(it) }
+                ?.let { return it }
+            // Otherwise the Komga source the track's address points at
             val komgaSources = sourceManager.value.getOnlineSources().filter { accept(it) }
             return komgaSources
                 .firstOrNull { it.baseUrl.isNotBlank() && track.tracking_url.startsWith(it.baseUrl.trimEnd('/') + "/") }
