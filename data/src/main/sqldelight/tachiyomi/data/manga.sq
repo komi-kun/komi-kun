@@ -478,8 +478,8 @@ UPDATE manga SET
     user_chapter_flags = coalesce(:chapterFlags, user_chapter_flags),
     state_cover_last_modified = coalesce(:coverLastModified, state_cover_last_modified),
     state_chapter_fetch_interval = coalesce(:calculateInterval, state_chapter_fetch_interval),
-    remote_memo = coalesce(:remoteMemo, remote_memo),
     -- SY -->
+    remote_memo = coalesce(:remoteMemo, remote_memo),
     version = coalesce(:version, version),
     last_modified_at = coalesce(:lastModifiedAt, last_modified_at),
     is_syncing = coalesce(:isSyncing, is_syncing),
