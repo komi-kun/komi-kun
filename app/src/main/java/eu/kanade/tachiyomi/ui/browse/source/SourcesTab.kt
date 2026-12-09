@@ -118,7 +118,7 @@ fun sourcesTab(
                         // SY -->
                         onClickSetCategories = {
                             viewModel.showSourceCategoriesDialog(source)
-                        }.takeIf { state.categories.isNotEmpty() },
+                        },
                         onClickToggleDataSaver = {
                             viewModel.toggleExcludeFromDataSaver(source)
                             viewModel.closeDialog()
@@ -140,8 +140,10 @@ fun sourcesTab(
                     SourceCategoriesDialog(
                         source = source,
                         categories = state.categories,
-                        onClickCategories = { categories ->
-                            viewModel.setSourceCategories(source, categories)
+                        currentCategoryIds = state.assignments[source.id] ?: emptySet(),
+                        onCreateCategory = { viewModel.createCategory(it) },
+                        onClickCategories = { categoryIds ->
+                            viewModel.setSourceCategories(source, categoryIds)
                             viewModel.closeDialog()
                         },
                         onDismissRequest = viewModel::closeDialog,
@@ -151,11 +153,15 @@ fun sourcesTab(
             }
 
             val internalErrString = stringResource(MR.strings.internal_error)
+            val invalidCategoryString = stringResource(SYMR.strings.invalid_category_name)
             LaunchedEffect(Unit) {
                 viewModel.events.collectLatest { event ->
                     when (event) {
                         SourcesViewModel.Event.FailedFetchingSources -> {
                             launch { snackbarHostState.showSnackbar(internalErrString) }
+                        }
+                        SourcesViewModel.Event.InvalidCategoryName -> {
+                            launch { snackbarHostState.showSnackbar(invalidCategoryString) }
                         }
                     }
                 }
