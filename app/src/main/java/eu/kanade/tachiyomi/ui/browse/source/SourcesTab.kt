@@ -100,6 +100,11 @@ fun sourcesTab(
                 // KMK -->
                 onChangeSearchQuery = viewModel::search,
                 // KMK <--
+                // SY -->
+                onLongClickCategoryHeader = { categoryId ->
+                    navigator.push(GlobalSearchRoute(categoryId = categoryId))
+                },
+                // SY <--
             )
 
             when (val dialog = state.dialog) {

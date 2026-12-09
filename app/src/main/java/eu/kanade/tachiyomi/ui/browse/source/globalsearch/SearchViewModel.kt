@@ -26,6 +26,8 @@ import tachiyomi.core.common.util.QuerySanitizer.sanitize
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.model.SourceCategory
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.isLocal
 
@@ -37,6 +39,9 @@ abstract class SearchViewModel(
     private val networkToLocalManga: NetworkToLocalManga,
     private val getManga: GetManga,
     private val preferences: SourcePreferences,
+    // SY -->
+    private val sourceCategoryRepository: SourceCategoryRepository,
+    // SY <--
 ) : ViewModel() {
 
     val state: StateFlow<State>
@@ -57,6 +62,10 @@ abstract class SearchViewModel(
 
     private var lastQuery: String? = null
     private var lastSourceFilter: SourceFilter? = null
+
+    // SY -->
+    private var lastCategoryFilter: Long? = null
+    // SY <--
 
     protected var extensionFilter: String? = null
 
@@ -85,6 +94,13 @@ abstract class SearchViewModel(
             }
         }
         // KMK <--
+        // SY -->
+        viewModelScope.launch {
+            sourceCategoryRepository.getCategoriesAsFlow().collectLatest { categories ->
+                state.update { it.copy(categories = categories) }
+            }
+        }
+        // SY <--
     }
 
     @Composable
@@ -124,7 +140,15 @@ abstract class SearchViewModel(
 
         val filter = extensionFilter
         if (filter.isNullOrEmpty()) {
-            return enabledSources
+            // SY -->
+            val categoryId = state.value.categoryFilter
+            if (categoryId == null) return enabledSources
+            val assignedSourceIds = sourceCategoryRepository.getAssignments()
+                .entries
+                .filter { categoryId in it.value }
+                .mapTo(mutableSetOf()) { it.key }
+            return enabledSources.filter { it.id in assignedSourceIds }
+            // SY <--
         }
 
         // SY -->
@@ -145,6 +169,23 @@ abstract class SearchViewModel(
         search()
     }
 
+    // SY -->
+    fun setCategoryFilter(categoryId: Long?) {
+        if (categoryId != null) {
+            // an active extension filter would take precedence and ignore the category filter
+            extensionFilter = null
+        }
+        state.update {
+            it.copy(
+                categoryFilter = categoryId,
+                // a category filter narrows the sources
+                sourceFilter = if (categoryId != null) SourceFilter.All else it.sourceFilter,
+            )
+        }
+        search()
+    }
+    // SY <--
+
     fun toggleFilterResults() {
         preferences.globalSearchFilterState.toggle()
     }
@@ -152,14 +193,22 @@ abstract class SearchViewModel(
     fun search() {
         val query = state.value.searchQuery
         val sourceFilter = state.value.sourceFilter
+        // SY -->
+        val categoryFilter = state.value.categoryFilter
+        // SY <--
 
         if (query.isNullOrBlank()) return
 
         val sameQuery = this.lastQuery == query
-        if (sameQuery && this.lastSourceFilter == sourceFilter) return
+        // SY -->
+        if (sameQuery && this.lastSourceFilter == sourceFilter && this.lastCategoryFilter == categoryFilter) return
+        // SY <--
 
         this.lastQuery = query
         this.lastSourceFilter = sourceFilter
+        // SY -->
+        this.lastCategoryFilter = categoryFilter
+        // SY <--
 
         searchJob?.cancel()
 
@@ -253,6 +302,10 @@ abstract class SearchViewModel(
         val onlyShowHasResults: Boolean = false,
         val items: Map<Source, SearchItemResult> = mapOf(),
         val dialog: Dialog? = null,
+        // SY -->
+        val categoryFilter: Long? = null,
+        val categories: List<SourceCategory> = emptyList(),
+        // SY <--
     ) {
         val progress: Int = items.count { it.value !is SearchItemResult.Loading }
         val total: Int = items.size
