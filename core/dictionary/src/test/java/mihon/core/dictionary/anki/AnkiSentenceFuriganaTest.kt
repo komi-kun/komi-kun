@@ -103,6 +103,23 @@ class AnkiSentenceFuriganaTest {
     }
 
     @Test
+    fun `kyujitai kuru shares the same irregular stem table`() {
+        // The Yomitan corpus contains the kyūjitai spelling; before the stem table was keyed on
+        // (expression, reading) it fell to the generic alignment and rendered `來[く]た`.
+        val sentence = "來た來ない"
+        val dictionary = access(
+            listOf(
+                result(matched = "來た", expression = "來る", reading = "くる"),
+                result(matched = "來ない", expression = "來る", reading = "くる"),
+            ),
+        )
+
+        AnkiMarkerEngine.resolveSentenceFuriganaSegments("來た", "來る", "くる") shouldBe
+            listOf("來" to "き", "た" to "")
+        AnkiCardCreator.buildSentenceFuriganaPlain(sentence, dictionary) shouldBe "來[き]た 來[こ]ない"
+    }
+
+    @Test
     fun `opening punctuation before kanji inserts the Anki ruby separator`() {
         val dictionary = access(listOf(result(matched = "大量", expression = "大量", reading = "たいりょう")))
 

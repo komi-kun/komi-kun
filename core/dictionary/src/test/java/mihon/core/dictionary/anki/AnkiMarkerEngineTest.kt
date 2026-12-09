@@ -247,6 +247,21 @@ class AnkiMarkerEngineTest {
         out shouldContain "[data-dictionary=\"JMDict\"] ul li { margin: 0; }"
     }
 
+    @Test
+    fun `a newline inside a quoted css string collapses to a space`() {
+        // Deliberate trade-off of the quote-aware single pass: a literal newline inside a string
+        // cannot survive, because AnkiDroid would turn it into <br> and break the <style> block.
+        val css = "span::after { content: \"a\nb\"; }"
+        val out = render("{glossary}", ctx(styles = listOf(DictionaryStyle("JMDict", css))))
+        out shouldContain """[data-dictionary="JMDict"] span::after { content: "a b"; }"""
+        out shouldNotContain "\n"
+        // An escaped line continuation is still dropped rather than spaced, so an author writing
+        // `content: "a\<newline>b"` keeps `ab`.
+        val continued = "span::after { content: \"a\\\nb\"; }"
+        render("{glossary}", ctx(styles = listOf(DictionaryStyle("JMDict", continued)))) shouldContain
+            """[data-dictionary="JMDict"] span::after { content: "ab"; }"""
+    }
+
     // --- Tags / POS / conjugation -------------------------------------------------------
 
     @Test

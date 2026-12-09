@@ -436,10 +436,44 @@ object AnkiMarkerEngine {
     }
 
     /**
+     * Stem table of an irregular verb the generic alignment cannot resolve: the kanji that carries
+     * the stem plus the reading that stem takes per conjugation tail (first matching prefix wins, so
+     * the more specific tails come first). Every spelling of the same verb shares one table, so the
+     * kyūjitai [leadingKanji] conjugates exactly like the shinjitai one — only the glyph differs.
+     */
+    private class IrregularStem(val leadingKanji: Char, val tailReadings: List<Pair<String, String>>)
+
+    private val KURU_STEMS = listOf(
+        "る" to "く",
+        "れば" to "く",
+        "た" to "き",
+        "て" to "き",
+        "ます" to "き",
+        "まし" to "き",
+        "ませ" to "き",
+        "な" to "こ",
+        "ず" to "こ",
+        "ぬ" to "こ",
+        "い" to "こ",
+        "よう" to "こ",
+        "られ" to "こ",
+        "させ" to "こ",
+        "れ" to "こ",
+        "せ" to "こ",
+    )
+
+    /** Irregular (dictionary `expression to reading`) pairs, keyed to their [IrregularStem]. */
+    private val IRREGULAR_STEMS = mapOf(
+        ("来る" to "くる") to IrregularStem('来', KURU_STEMS),
+        ("來る" to "くる") to IrregularStem('來', KURU_STEMS),
+    )
+
+    /**
      * Furigana for one sentence match (`resolveSentenceFuriganaSegments` upstream). The dictionary
      * reading belongs to the *dictionary* expression, so a conjugated match only keeps the readings
      * of the leading segments it shares with that expression; a mismatch degrades to bare text
-     * instead of attaching the wrong reading.
+     * instead of attaching the wrong reading. Irregular verbs take their stem reading from
+     * [IRREGULAR_STEMS] rather than from the alignment.
      */
     internal fun resolveSentenceFuriganaSegments(
         matched: String,
@@ -453,22 +487,13 @@ object AnkiMarkerEngine {
         if (matched == expression) {
             return distributeFurigana(matched, reading)
         }
-        if (expression == "来る" && reading == "くる" && matched.startsWith("来")) {
+        val irregular = IRREGULAR_STEMS[expression to reading]
+        if (irregular != null && matched.startsWith(irregular.leadingKanji)) {
             val tail = matched.substring(1)
-            val stemReading = when {
-                tail.startsWith("る") || tail.startsWith("れば") -> "く"
-                tail.startsWith("た") || tail.startsWith("て") ||
-                    tail.startsWith("ます") || tail.startsWith("まし") || tail.startsWith("ませ") -> "き"
-                tail.startsWith("な") || tail.startsWith("ず") || tail.startsWith("ぬ") ||
-                    tail.startsWith("い") || tail.startsWith("よう") ||
-                    tail.startsWith("られ") || tail.startsWith("させ") ||
-                    tail.startsWith("れ") || tail.startsWith("せ") -> "こ"
-
-                else -> null
-            }
+            val stemReading = irregular.tailReadings.firstOrNull { tail.startsWith(it.first) }?.second
             if (stemReading != null && tail.none(::isKanji)) {
                 return buildList {
-                    add("来" to stemReading)
+                    add(irregular.leadingKanji.toString() to stemReading)
                     if (tail.isNotEmpty()) add(tail to "")
                 }
             }
@@ -499,22 +524,29 @@ object AnkiMarkerEngine {
      * furigana — so among equally long matches an unreadable hit no longer wins over the readable
      * one. Length stays the primary key on purpose: a longer match is still the better span even
      * when it renders bare.
+     *
+     * Whether a candidate can produce furigana runs the full segment resolution, so it is computed
+     * once per candidate up front instead of inside the comparator (which would re-run it on every
+     * comparison).
      */
     internal fun selectSentenceFuriganaMatch(suffix: String, results: List<LookupResult>): LookupResult? = results
         .asSequence()
         .filter { it.matched.isNotEmpty() && suffix.startsWith(it.matched) }
+        .map { it to canProduceSentenceFurigana(it) }
         .maxWithOrNull(
-            compareBy<LookupResult>(
-                { it.matched.length },
-                { it.term.reading.isNotBlank() },
-                { it.term.expression == it.matched },
-                {
-                    !it.matched.any(::isKanji) ||
-                        resolveSentenceFuriganaSegments(it.matched, it.term.expression, it.term.reading)
-                            .any { seg -> seg.second.isNotEmpty() }
-                },
+            compareBy<Pair<LookupResult, Boolean>>(
+                { it.first.matched.length },
+                { it.first.term.reading.isNotBlank() },
+                { it.first.term.expression == it.first.matched },
+                { it.second },
             ),
         )
+        ?.first
+
+    private fun canProduceSentenceFurigana(result: LookupResult): Boolean =
+        !result.matched.any(::isKanji) ||
+            resolveSentenceFuriganaSegments(result.matched, result.term.expression, result.term.reading)
+                .any { seg -> seg.second.isNotEmpty() }
 
     private data class FuriganaGroup(val isKanji: Boolean, val text: String, val normalized: String?)
 
@@ -736,21 +768,37 @@ object AnkiMarkerEngine {
             .trim()
     }
 
+    // Compiled once at object init, not per call: the CSS sanitizer runs for every rendered card
+    // and every dictionary style.
+    /** Quoted string, comment, or newline run — one quote-aware pass (see `sanitizeDictionaryCss`). */
+    private val CSS_COMMENT_OR_QUOTED = Regex("""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|/\*[\s\S]*?(?:\*/|$)|[\r\n]+""")
+    /** Escaped line continuation inside a quoted string. */
+    private val CSS_QUOTED_ESCAPED_NEWLINE = Regex("""\\\r?\n""")
+    /** A literal newline inside a quoted string. */
+    private val CSS_NEWLINES = Regex("""[\r\n]+""")
+    private val CSS_STYLE_TAG = Regex("(?is)<\\s*/?\\s*style[^>]*>")
+    private val CSS_IMPORT = Regex("(?is)@import\\s+[^;]+;")
+    private val CSS_JS_URL = Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)")
+
     private fun sanitizeDictionaryCss(css: String): String =
         // Strip comments and collapse newlines in one quote-aware pass so AnkiDroid's
-        // newline-to-<br> conversion never breaks the emitted <style> block.
-        Regex("""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|/\*[\s\S]*?(?:\*/|$)|[\r\n]+""")
+        // newline-to-<br> conversion never breaks the emitted <style> block. Deliberate trade-off:
+        // the pass cannot tell a newline inside a quoted string apart from layout whitespace, so
+        // `content: "a\nb"` collapses to `content: "a b"` (kept single-line rather than risk a
+        // broken block; a CSS `\a` escape still produces a real line break).
+        CSS_COMMENT_OR_QUOTED
             .replace(css) { match ->
                 val quoted = match.groupValues[1]
                 if (quoted.isNotEmpty()) {
-                    quoted.replace(Regex("""\\\r?\n"""), "").replace(Regex("""[\r\n]+"""), " ")
+                    // Escaped line continuations vanish, any other newline becomes a space.
+                    CSS_NEWLINES.replace(CSS_QUOTED_ESCAPED_NEWLINE.replace(quoted, ""), " ")
                 } else {
                     " "
                 }
             }
-            .replace(Regex("(?is)<\\s*/?\\s*style[^>]*>"), "")
-            .replace(Regex("(?is)@import\\s+[^;]+;"), "")
-            .replace(Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)"), "")
+            .replace(CSS_STYLE_TAG, "")
+            .replace(CSS_IMPORT, "")
+            .replace(CSS_JS_URL, "")
             .trim()
 
     private fun scopeDictionaryCss(

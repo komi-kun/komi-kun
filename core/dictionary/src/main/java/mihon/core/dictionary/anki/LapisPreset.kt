@@ -40,6 +40,15 @@ object LapisPreset {
         "MiscInfo",
     )
 
+    /**
+     * Bundled `field → template` map used as the **default for newly created profiles** (the
+     * `Sentence` field maps to `{sentence-bold}`, not plain `{sentence}`).
+     *
+     * It is deliberately only a default: [applyDefaults] layers a profile's stored map on top
+     * (`defaultFieldMapFor(...) + current`, stored value wins), so an existing profile keeps its
+     * stored map — and therefore its old unbolded `{sentence}` — until the user re-applies the Lapis
+     * preset in the Anki settings. Existing profiles are never rewritten.
+     */
     val defaultFieldMap: Map<String, String> = linkedMapOf(
         "Expression" to "{${Marker.EXPRESSION}}",
         "ExpressionFurigana" to "{${Marker.FURIGANA_PLAIN}}",
