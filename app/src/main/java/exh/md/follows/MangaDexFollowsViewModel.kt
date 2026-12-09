@@ -37,9 +37,14 @@ import tachiyomi.domain.manga.interactor.GetDuplicateLibraryManga
 import tachiyomi.domain.manga.interactor.GetFlatMetadataById
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.interactor.CountFeedSavedSearchBySourceId
 import tachiyomi.domain.source.interactor.DeleteSavedSearchById
 import tachiyomi.domain.source.interactor.GetRemoteManga
+import tachiyomi.domain.source.interactor.GetSavedSearchById
+import tachiyomi.domain.source.interactor.InsertFeedSavedSearch
 import tachiyomi.domain.source.interactor.InsertSavedSearch
+import tachiyomi.domain.source.interactor.UpdateSavedSearch
+import tachiyomi.domain.source.interactor.UpsertSavedSearch
 import tachiyomi.domain.source.repository.SourcePagingSource
 import tachiyomi.domain.source.service.SourceManager
 
@@ -67,6 +72,11 @@ class MangaDexFollowsViewModel(
     getFlatMetadataById: GetFlatMetadataById,
     deleteSavedSearchById: DeleteSavedSearchById,
     insertSavedSearch: InsertSavedSearch,
+    getSavedSearchById: GetSavedSearchById,
+    updateSavedSearch: UpdateSavedSearch,
+    upsertSavedSearch: UpsertSavedSearch,
+    countFeedSavedSearchBySourceId: CountFeedSavedSearchBySourceId,
+    insertFeedSavedSearch: InsertFeedSavedSearch,
     getExhSavedSearch: GetExhSavedSearch,
     @AppCoroutineScope private val appScope: CoroutineScope,
 ) : BrowseSourceViewModel(
@@ -96,6 +106,11 @@ class MangaDexFollowsViewModel(
     getFlatMetadataById = getFlatMetadataById,
     deleteSavedSearchById = deleteSavedSearchById,
     insertSavedSearch = insertSavedSearch,
+    getSavedSearchById = getSavedSearchById,
+    updateSavedSearch = updateSavedSearch,
+    upsertSavedSearch = upsertSavedSearch,
+    countFeedSavedSearchBySourceId = countFeedSavedSearchBySourceId,
+    insertFeedSavedSearch = insertFeedSavedSearch,
     getExhSavedSearch = getExhSavedSearch,
 ) {
 

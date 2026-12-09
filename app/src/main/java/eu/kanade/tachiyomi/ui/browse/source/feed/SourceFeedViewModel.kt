@@ -60,10 +60,14 @@ import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.source.interactor.CountFeedSavedSearchBySourceId
 import tachiyomi.domain.source.interactor.DeleteFeedSavedSearchById
+import tachiyomi.domain.source.interactor.DeleteSavedSearchById
 import tachiyomi.domain.source.interactor.GetFeedSavedSearchBySourceId
+import tachiyomi.domain.source.interactor.GetSavedSearchById
 import tachiyomi.domain.source.interactor.GetSavedSearchBySourceIdFeed
 import tachiyomi.domain.source.interactor.InsertFeedSavedSearch
 import tachiyomi.domain.source.interactor.ReorderFeed
+import tachiyomi.domain.source.interactor.UpdateSavedSearch
+import tachiyomi.domain.source.interactor.UpsertSavedSearch
 import tachiyomi.domain.source.model.EXHSavedSearch
 import tachiyomi.domain.source.model.FeedSavedSearch
 import tachiyomi.domain.source.model.SavedSearch
@@ -88,6 +92,10 @@ class SourceFeedViewModel(
     private val countFeedSavedSearchBySourceId: CountFeedSavedSearchBySourceId,
     private val insertFeedSavedSearch: InsertFeedSavedSearch,
     private val deleteFeedSavedSearchById: DeleteFeedSavedSearchById,
+    private val getSavedSearchById: GetSavedSearchById,
+    private val updateSavedSearch: UpdateSavedSearch,
+    private val upsertSavedSearch: UpsertSavedSearch,
+    private val deleteSavedSearchById: DeleteSavedSearchById,
     private val getExhSavedSearch: GetExhSavedSearch,
     // KMK -->
     private val reorderFeed: ReorderFeed,
@@ -389,6 +397,54 @@ class SourceFeedViewModel(
         }
     }
 
+    fun onSavedSearchRename(search: EXHSavedSearch) {
+        mutableState.update { it.copy(dialog = Dialog.RenameSavedSearch(search.id, search.name)) }
+    }
+
+    fun onSavedSearchUpdate(search: EXHSavedSearch, onToast: (StringResource) -> Unit) {
+        viewModelScope.launch {
+            val query = mutableState.value.searchQuery?.takeIf { it.isNotBlank() }?.trim()
+            val filterList = mutableState.value.filters
+            val filtersJson = try {
+                SavedSearchFilters.serialize(filterList)
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onToast(SYMR.strings.save_search_invalid)
+                }
+                return@launch
+            }
+            upsertSavedSearch.await(
+                source = sourceId,
+                name = search.name,
+                query = query,
+                filtersJson = filtersJson,
+            )
+        }
+    }
+
+    fun onSavedSearchDelete(search: EXHSavedSearch) {
+        mutableState.update { it.copy(dialog = Dialog.DeleteSavedSearch(search.id, search.name)) }
+    }
+
+    fun renameSearch(id: Long, name: String, onToast: (StringResource) -> Unit) {
+        viewModelScope.launch {
+            val search = getSavedSearchById.awaitOrNull(id) ?: return@launch
+            try {
+                updateSavedSearch.await(id, name, search.query, search.filtersJson)
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onToast(SYMR.strings.save_search_invalid_name)
+                }
+            }
+        }
+    }
+
+    fun deleteSearch(savedSearchId: Long) {
+        viewModelScope.launch {
+            deleteSavedSearchById.await(savedSearchId)
+        }
+    }
+
     fun onMangaDexRandom(onRandomFound: (String) -> Unit) {
         viewModelScope.launchIO {
             val source = source ?: return@launchIO
@@ -446,12 +502,13 @@ class SourceFeedViewModel(
         data object Filter : Dialog()
         data class DeleteFeed(val feed: FeedSavedSearch) : Dialog()
         data class AddFeed(val feedId: Long, val name: String) : Dialog()
-
         // KMK -->
         data class FeedActions(
             val feedItem: SourceFeedUI.SourceSavedSearch,
         ) : Dialog()
         // KMK <--
+        data class RenameSavedSearch(val id: Long, val name: String) : Dialog()
+        data class DeleteSavedSearch(val id: Long, val name: String) : Dialog()
     }
 
     // KUN -->
