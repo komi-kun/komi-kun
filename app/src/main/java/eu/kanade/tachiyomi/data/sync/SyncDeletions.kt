@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupDeletedItem
 import eu.kanade.tachiyomi.data.backup.models.BackupFeed
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
+import kotlinx.coroutines.flow.first
 import logcat.LogPriority
 import logcat.logcat
 import tachiyomi.domain.category.interactor.PruneCategoryReferences
@@ -14,6 +15,7 @@ import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.sync.repository.SyncRepository
 
 /**
@@ -105,6 +107,9 @@ internal class DeletionPlan(
     val history: List<HistoryDeletion>,
     val categories: List<CategoryTombstone>,
     val savedSearches: List<SavedSearchTombstone>,
+    // KUN -->
+    val sourceCategories: List<Long>,
+    // KUN <--
     val skippedKinds: Set<String>,
 )
 
@@ -157,6 +162,9 @@ internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
     val history = mutableListOf<HistoryDeletion>()
     val categories = mutableListOf<CategoryTombstone>()
     val savedSearches = mutableListOf<SavedSearchTombstone>()
+    // KUN -->
+    val sourceCategories = mutableListOf<Long>()
+    // KUN <--
     val skipped = mutableSetOf<String>()
 
     deletions.forEach { item ->
@@ -172,6 +180,10 @@ internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
 
             TOMBSTONE_CATEGORY -> categoryKeyOf(item.key)?.let { categories += it } ?: unreadableKey(item)
             TOMBSTONE_SAVED_SEARCH -> savedSearchKeyOf(item.key)?.let { savedSearches += it } ?: unreadableKey(item)
+            // KUN -->
+            ITEM_KIND_SOURCE_CATEGORY -> parseSourceCategoryItemKey(item.key)?.let { sourceCategories += it }
+                ?: unreadableKey(item)
+            // KUN <--
             else -> {
                 skipped += item.kind
                 if (item.kind !in unappliedTombstoneKinds) {
@@ -181,7 +193,7 @@ internal fun deletionPlan(deletions: List<BackupDeletedItem>): DeletionPlan {
         }
     }
 
-    return DeletionPlan(manga, chapters, history, categories, savedSearches, skipped)
+    return DeletionPlan(manga, chapters, history, categories, savedSearches, sourceCategories, skipped)
 }
 
 /**
@@ -231,11 +243,17 @@ internal suspend fun applyDeletions(
     categoryRepository: CategoryRepository,
     pruneCategoryReferences: PruneCategoryReferences,
     savedSearchRepository: SavedSearchRepository,
+    // KUN -->
+    sourceCategoryRepository: SourceCategoryRepository,
+    // KUN <--
     deleteManga: suspend (Manga) -> Unit = { syncRepository.deleteManga(it.id) },
     librarySyncEnabled: Boolean = true,
     historySyncEnabled: Boolean = true,
     chaptersEnabled: Boolean = true,
     categoriesEnabled: Boolean = true,
+    // KUN -->
+    sourceCategoriesEnabled: Boolean = true,
+    // KUN <--
     savedSearchesEnabled: Boolean = true,
 ): Set<String> {
     val skipped = plan.skippedKinds.toMutableSet()
@@ -361,6 +379,24 @@ internal suspend fun applyDeletions(
     } else if (plan.categories.isNotEmpty()) {
         skipped += TOMBSTONE_CATEGORY
     }
+
+    // KUN -->
+    // A source category tombstone names the category by uid, the only identity both devices agree on.
+    if (sourceCategoriesEnabled && plan.sourceCategories.isNotEmpty()) {
+        val wanted = plan.sourceCategories.toSet()
+        val categoryIds = sourceCategoryRepository.getCategoriesAsFlow().first()
+            .filter { it.uid in wanted }
+            .map { it.id }
+        if (categoryIds.isNotEmpty()) {
+            logcat(LOG_TAG, LogPriority.DEBUG) {
+                "Deleting ${categoryIds.size} source categories the delta tombstoned"
+            }
+            sourceCategoryRepository.deleteAll(categoryIds)
+        }
+    } else if (plan.sourceCategories.isNotEmpty()) {
+        skipped += ITEM_KIND_SOURCE_CATEGORY
+    }
+    // KUN <--
 
     // A saved search is one row of this device's own, keyed by name and source: the key names it
     // unambiguously, so a tombstone of one is a deletion the client can apply. Duplicate identities

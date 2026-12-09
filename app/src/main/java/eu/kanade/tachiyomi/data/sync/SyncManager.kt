@@ -548,6 +548,7 @@ class SyncManager(
                 categoryRepository = categoryRepository,
                 pruneCategoryReferences = pruneCategoryReferences,
                 savedSearchRepository = savedSearchRepository,
+                sourceCategoryRepository = sourceCategoryRepository,
                 // Downloads and queued chapters go before the row that names them disappears.
                 deleteManga = { deleteMangaRow(it) },
                 // The same user settings the snapshot fallback honours: a section the user disabled
@@ -556,6 +557,7 @@ class SyncManager(
                 historySyncEnabled = syncOptions.history,
                 chaptersEnabled = syncOptions.chapters,
                 categoriesEnabled = syncOptions.categories,
+                sourceCategoriesEnabled = syncOptions.sourceCategories,
                 savedSearchesEnabled = syncOptions.savedSearchesFeeds,
             )
             logcat(LogPriority.DEBUG) {

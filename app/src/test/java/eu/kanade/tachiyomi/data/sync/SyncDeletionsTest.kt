@@ -26,6 +26,7 @@ import tachiyomi.data.category.CategoryRepositoryImpl
 import tachiyomi.data.chapter.ChapterRepositoryImpl
 import tachiyomi.data.history.HistoryRepositoryImpl
 import tachiyomi.data.source.SavedSearchRepositoryImpl
+import tachiyomi.data.source.SourceCategoryRepositoryImpl
 import tachiyomi.data.sync.SyncRepositoryImpl
 import tachiyomi.domain.category.interactor.PruneCategoryReferences
 import tachiyomi.domain.category.service.CategoryIdPreferences
@@ -463,6 +464,51 @@ class SyncDeletionsTest {
             fixture.close()
         }
     }
+
+    // KUN -->
+    @Test
+    fun `source category tombstones delete by uid and leave the others`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 12L)
+            fixture.insertSourceCategory(id = 4L, name = "Kept", order = 1L, uid = 13L)
+
+            fixture.apply(
+                deletionPlan(
+                    listOf(
+                        // the item kind carries the uid in its key; the wrong kind is not a source category
+                        item("sy.source_category", "uid:12"),
+                        item("sy.source_category", "uid:404"),
+                        item("sy.source_category", "name:Reading"),
+                    ),
+                ),
+            ) shouldBe emptySet()
+
+            // 12 was tombstoned by uid; 13 is untouched and the name-keyed entry matched nothing
+            fixture.sourceCategoryUids() shouldBe listOf(13L)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun `source category tombstones are skipped when source category sync is off`(): Unit = runBlocking {
+        val fixture = Fixture()
+        try {
+            fixture.insertSourceCategory(id = 3L, name = "Reading", order = 0L, uid = 12L)
+
+            val skipped = fixture.apply(
+                deletionPlan(listOf(item("sy.source_category", "uid:12"))),
+                sourceCategoriesEnabled = false,
+            )
+
+            skipped shouldBe setOf("sy.source_category")
+            fixture.sourceCategoryUids() shouldBe listOf(12L)
+        } finally {
+            fixture.close()
+        }
+    }
+    // KUN <--
 
     @Test
     fun `several tombstones resolve their chapters in one batch read`(): Unit = runBlocking {
@@ -1081,6 +1127,7 @@ class SyncDeletionsTest {
         val historyRepository = HistoryRepositoryImpl(database)
         val savedSearchRepository = SavedSearchRepositoryImpl(database)
         private val categoryRepository = CategoryRepositoryImpl(database)
+        val sourceCategoryRepository = SourceCategoryRepositoryImpl(database)
 
         /** Manga handed to the download-cleanup hook, in order, as `(sourceId, url)`. */
         val cleanupCalls = mutableListOf<Pair<Long, String>>()
@@ -1150,6 +1197,7 @@ class SyncDeletionsTest {
             historySyncEnabled: Boolean = true,
             chaptersEnabled: Boolean = true,
             categoriesEnabled: Boolean = true,
+            sourceCategoriesEnabled: Boolean = true,
             savedSearchesEnabled: Boolean = true,
         ): Set<String> = applyDeletions(
             plan = plan,
@@ -1159,6 +1207,7 @@ class SyncDeletionsTest {
             categoryRepository = categoryRepository,
             pruneCategoryReferences = pruneCategoryReferences,
             savedSearchRepository = savedSearchRepository,
+            sourceCategoryRepository = sourceCategoryRepository,
             // Stand-in for DownloadManager.deleteManga: records the call and whether the row was
             // still there, then removes the row like the real path does.
             deleteManga = { manga ->
@@ -1170,6 +1219,7 @@ class SyncDeletionsTest {
             historySyncEnabled = historySyncEnabled,
             chaptersEnabled = chaptersEnabled,
             categoriesEnabled = categoriesEnabled,
+            sourceCategoriesEnabled = sourceCategoriesEnabled,
             savedSearchesEnabled = savedSearchesEnabled,
         )
 
@@ -1267,6 +1317,18 @@ class SyncDeletionsTest {
                 0,
             ).await()
         }
+
+        suspend fun insertSourceCategory(id: Long, name: String, order: Long, uid: Long) {
+            driver.execute(
+                null,
+                "INSERT INTO source_category(id, name, `order`, state_version, state_uid, " +
+                    "state_last_modified_at, state_is_syncing) " +
+                    "VALUES ($id, '$name', $order, 0, $uid, 0, 1)",
+                0,
+            ).await()
+        }
+
+        fun sourceCategoryUids(): List<Long> = longs("SELECT state_uid FROM source_category ORDER BY id")
 
         suspend fun insertSavedSearch(id: Long, name: String, sourceId: Long) {
             driver.execute(
