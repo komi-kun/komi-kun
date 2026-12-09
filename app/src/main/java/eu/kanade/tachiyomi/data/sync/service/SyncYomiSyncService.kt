@@ -15,6 +15,7 @@ import eu.kanade.tachiyomi.data.sync.fingerprintsFor
 import eu.kanade.tachiyomi.data.sync.fullSyncDue
 import eu.kanade.tachiyomi.data.sync.settingsCoverage
 import eu.kanade.tachiyomi.data.sync.sourceCategoryItemKey
+import eu.kanade.tachiyomi.data.sync.withoutDeletedSourceCategories
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.PUT
@@ -204,13 +205,22 @@ class SyncYomiSyncService(
      * Protocol v2: the server merges. We upload what changed since the last successful sync (or the whole
      * library when [full]) and restore whatever the server says we are missing. No local merge.
      */
-    private suspend fun doSyncV2(syncData: SyncData, full: Boolean): SyncResult {
+    private suspend fun doSyncV2(syncData: SyncData, full: Boolean, itemsMode: Boolean): SyncResult {
         val backup = syncData.backup ?: return SyncResult(null, changed = false, protocolV2 = true)
         val host = syncPreferences.clientHost.get()
         val apiKey = syncPreferences.clientAPIKey.get()
 
         // SY -->
-        submitDeletedItems(host, apiKey, sourceCategoriesAsItems = syncPreferences.syncsItems())
+        // KUN -->
+        // The source category deletions submitted here are the ones whose items must not be uploaded
+        // again in the same run, or the server would recreate the rows the tombstones remove.
+        val submittedSourceCategories = if (itemsMode) {
+            syncPreferences.pendingSourceCategoryDeletions().mapTo(mutableSetOf()) { it.uid }
+        } else {
+            emptySet()
+        }
+        // KUN <--
+        submitDeletedItems(host, apiKey, sourceCategoriesAsItems = itemsMode)
         // SY <--
 
         // KUN -->
@@ -237,7 +247,7 @@ class SyncYomiSyncService(
         // legacy shape is the header, and a server that does not list the `items` capability only
         // knows that one.
         val pendingDeletedSourceCategories = if (
-            syncPreferences.getSyncSettings().sourceCategories && !syncPreferences.syncsItems()
+            syncPreferences.getSyncSettings().sourceCategories && !itemsMode
         ) {
             syncPreferences.pendingSourceCategoryUids()
         } else {
@@ -257,7 +267,13 @@ class SyncYomiSyncService(
         }
         // KUN <--
 
-        val body = BackupRequestBody(backup, protoBuf, gzip = true)
+        // KUN -->
+        // The source category items this run also tombstones must not travel in the upload.
+        val uploadBackup = backup.copy(
+            syncItems = withoutDeletedSourceCategories(backup.syncItems, submittedSourceCategories),
+        )
+        // KUN <--
+        val body = BackupRequestBody(uploadBackup, protoBuf, gzip = true)
         val request = POST(
             url = "$host/api/sync/v2/merge",
             headers = headersBuilder.build(),
@@ -425,14 +441,14 @@ class SyncYomiSyncService(
     // SY <--
 
     // SY -->
-    override suspend fun doSync(syncData: SyncData, full: Boolean): SyncResult {
+    override suspend fun doSync(syncData: SyncData, full: Boolean, itemsMode: Boolean): SyncResult {
         reportSyncEvent(SyncEventStatus.SYNC_STARTED)
 
         var v2 = false
         try {
             v2 = supportsV2()
             return if (v2) {
-                doSyncV2(syncData, full)
+                doSyncV2(syncData, full, itemsMode)
             } else {
                 doSyncV1(syncData)
             }

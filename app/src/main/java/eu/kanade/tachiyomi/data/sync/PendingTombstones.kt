@@ -31,6 +31,11 @@ class PendingTombstones(
     /** Drops every queued tombstone, of every kind, including the paged history queue. */
     suspend fun dropAll() {
         syncPreferences.forgetAllDeletions()
+        // KUN -->
+        // The item records describe the same server as the tombstones do, so a server change resets
+        // both; keeping the records would let the new server's items look unchanged.
+        syncPreferences.resetSyncedItems()
+        // KUN <--
         historyRepository.clearAllPendingHistoryDeletions()
     }
 
