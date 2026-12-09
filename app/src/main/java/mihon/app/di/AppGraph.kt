@@ -95,6 +95,7 @@ import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.interactor.ResetViewerFlags
 import tachiyomi.domain.manga.repository.FavoritesEntryRepository
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.repository.SourceMigrationRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.StoragePreferences
@@ -198,6 +199,11 @@ interface AppGraph : ViewModelGraph {
     val debugRepository: DebugRepository
     val savedSearchRepository: SavedSearchRepository
     val sourceMigrationRepository: SourceMigrationRepository
+    // KUN -->
+    // Settings → Browse shows how many source categories exist; the row has no ViewModel, so the
+    // repository is reached through the graph like `historyRepository` below.
+    val sourceCategoryRepository: SourceCategoryRepository
+    // KUN <--
     // KUN -->
     // The `eh_alternatives` healing debug action has no ViewModel of its own.
     val favoritesEntryRepository: FavoritesEntryRepository

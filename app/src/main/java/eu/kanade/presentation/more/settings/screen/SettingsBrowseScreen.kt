@@ -85,7 +85,12 @@ data object SettingsBrowseScreen : SearchableSettings {
                     ),
                     // KMK <--
                     run {
-                        val count by sourcePreferences.sourcesTabCategories.collectAsState()
+                        // KUN -->
+                        // The categories live in the database now: SourceCategoriesToDatabaseMigration
+                        // deletes `sourcesTabCategories`, so counting it would always show zero.
+                        val count by remember { context.appGraph.sourceCategoryRepository.getCategoriesAsFlow() }
+                            .collectAsState(emptyList())
+                        // KUN <--
                         Preference.PreferenceItem.TextPreference(
                             title = stringResource(MR.strings.action_edit_categories),
                             subtitle = pluralStringResource(MR.plurals.num_categories, count.size, count.size),
