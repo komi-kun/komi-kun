@@ -200,7 +200,6 @@ class RestoreRepositoryExcludedScanlatorsTest {
             mangaRepository = mangaRepository,
             chapterRepository = ChapterRepositoryImpl(database),
             trackRepository = TrackRepositoryImpl(database),
-            mangaMetadataRepository = mockk(relaxed = true),
             orphanedDownloadCleaner = mockk(relaxed = true),
         )
 

@@ -49,6 +49,8 @@ import exh.eh.EHentaiUpdateWorker
 import exh.eh.EHentaiUpdateWorkerConstants
 import exh.eh.EHentaiUpdaterStats
 import exh.metadata.metadata.EHentaiSearchMetadata
+import exh.metadata.metadata.raiseMetadata
+import exh.metadata.metadata.syMetadata
 import exh.source.EH_PACKAGE
 import exh.source.ExhPreferences
 import exh.ui.login.EhLoginActivity
@@ -69,7 +71,6 @@ import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_CHAR
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_ONLY_ON_WIFI
 import tachiyomi.domain.manga.interactor.DeleteFavoriteEntries
 import tachiyomi.domain.manga.interactor.GetExhFavoriteMangaWithMetadata
-import tachiyomi.domain.manga.interactor.GetFlatMetadataById
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -131,7 +132,6 @@ data object SettingsEhScreen : SearchableSettings {
     override fun getPreferences(): List<Preference> {
         val context = LocalContext.current
         val exhPreferences: ExhPreferences = remember { context.appGraph.exhPreferences }
-        val getFlatMetadataById: GetFlatMetadataById = remember { context.appGraph.getFlatMetadataById }
         val deleteFavoriteEntries: DeleteFavoriteEntries = remember { context.appGraph.deleteFavoriteEntries }
         val getExhFavoriteMangaWithMetadata: GetExhFavoriteMangaWithMetadata = remember {
             context.appGraph.getExhFavoriteMangaWithMetadata
@@ -187,7 +187,6 @@ data object SettingsEhScreen : SearchableSettings {
                     updaterStatistics(
                         exhPreferences,
                         getExhFavoriteMangaWithMetadata,
-                        getFlatMetadataById,
                     ),
                 ),
             ),
@@ -1175,7 +1174,6 @@ data object SettingsEhScreen : SearchableSettings {
     fun updaterStatistics(
         exhPreferences: ExhPreferences,
         getExhFavoriteMangaWithMetadata: GetExhFavoriteMangaWithMetadata,
-        getFlatMetadataById: GetFlatMetadataById,
     ): Preference.PreferenceItem.TextPreference {
         val context = LocalContext.current
         var dialogOpen by remember { mutableStateOf(false) }
@@ -1201,8 +1199,7 @@ data object SettingsEhScreen : SearchableSettings {
 
                         val allMeta = getExhFavoriteMangaWithMetadata.await()
                             .mapNotNull {
-                                getFlatMetadataById.await(it.id)
-                                    ?.raise<EHentaiSearchMetadata>()
+                                it.memo.syMetadata()?.raiseMetadata(EHentaiSearchMetadata::class)
                             }
 
                         fun metaInRelativeDuration(duration: Duration): Int {

@@ -67,6 +67,8 @@ import eu.kanade.tachiyomi.util.storage.DiskUtil.MAX_FILE_NAME_BYTES
 import eu.kanade.tachiyomi.util.storage.cacheImageDir
 import eu.kanade.tachiyomi.util.system.activeNetworkState
 import exh.metadata.metadata.RaisedSearchMetadata
+import exh.metadata.metadata.raiseMetadata
+import exh.metadata.metadata.syMetadata
 import exh.source.MERGED_SOURCE_ID
 import exh.source.getMainSource
 import exh.source.isEhBasedManga
@@ -118,7 +120,6 @@ import tachiyomi.domain.history.interactor.GetNextChapters
 import tachiyomi.domain.history.interactor.UpsertHistory
 import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.library.service.LibraryPreferences
-import tachiyomi.domain.manga.interactor.GetFlatMetadataById
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.GetMergedMangaById
 import tachiyomi.domain.manga.model.Manga
@@ -160,7 +161,6 @@ class ReaderViewModel(
     private val syncPreferences: SyncPreferences,
     private val uiPreferences: UiPreferences,
     private val sourcePreferences: SourcePreferences,
-    private val getFlatMetadataById: GetFlatMetadataById,
     private val getMergedMangaById: GetMergedMangaById,
     private val getMergedChaptersByMangaId: GetMergedChaptersByMangaId,
     // SY <--
@@ -589,11 +589,7 @@ class ReaderViewModel(
                 val source = sourceManager.getOrStub(manga.source)
                 incognitoMode = getIncognitoState.await(manga.source)
                 val metadataSource = source.getMainSource<MetadataSource<*, *>>()
-                val metadata = if (metadataSource != null) {
-                    getFlatMetadataById.await(mangaId)?.raise(metadataSource.metaClass)
-                } else {
-                    null
-                }
+                val metadata = metadataSource?.let { manga.memo.syMetadata()?.raiseMetadata(it.metaClass) }
                 val mergedManga = if (source is MergedSource) {
                     runBlocking {
                         getMergedMangaById.await(manga.id)

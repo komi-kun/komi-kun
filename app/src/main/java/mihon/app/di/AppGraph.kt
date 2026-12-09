@@ -87,12 +87,10 @@ import tachiyomi.domain.manga.interactor.DeleteFavoriteEntries
 import tachiyomi.domain.manga.interactor.GetAllManga
 import tachiyomi.domain.manga.interactor.GetExhFavoriteMangaWithMetadata
 import tachiyomi.domain.manga.interactor.GetFavorites
-import tachiyomi.domain.manga.interactor.GetFlatMetadataById
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.GetMergeSettings
 import tachiyomi.domain.manga.interactor.GetMergedEntriesById
 import tachiyomi.domain.manga.interactor.GetMergedMangaById
-import tachiyomi.domain.manga.interactor.InsertFlatMetadata
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.interactor.ResetViewerFlags
 import tachiyomi.domain.manga.repository.FavoritesEntryRepository
@@ -181,7 +179,6 @@ interface AppGraph : ViewModelGraph {
     val toggleIncognito: ToggleIncognito
     val getAllManga: GetAllManga
     val getChaptersByMangaId: GetChaptersByMangaId
-    val getFlatMetadataById: GetFlatMetadataById
     val deleteFavoriteEntries: DeleteFavoriteEntries
     val getExhFavoriteMangaWithMetadata: GetExhFavoriteMangaWithMetadata
     val getTracks: GetTracks
@@ -192,7 +189,6 @@ interface AppGraph : ViewModelGraph {
     val syncStatus: SyncStatus
     val ehEntaiUpdateHelper: EHentaiUpdateHelper
     val getManga: GetManga
-    val insertFlatMetadata: InsertFlatMetadata
     val getMergedEntriesById: GetMergedEntriesById
     // A Komga track on a merged entry reads the merge's member mangas to find the entry it points at.
     val getMergedMangaById: GetMergedMangaById

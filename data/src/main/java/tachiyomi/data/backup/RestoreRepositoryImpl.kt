@@ -7,7 +7,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import exh.metadata.metadata.base.FlatMetadata
+import exh.metadata.metadata.syMetadata
+import exh.metadata.metadata.withSyMetadata
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,7 +32,6 @@ import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaUserInfoUpdate
 import tachiyomi.domain.manga.model.toMangaUserInfoUpdate
 import tachiyomi.domain.manga.repository.MangaMergeRepository
-import tachiyomi.domain.manga.repository.MangaMetadataRepository
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.track.model.Track
 import tachiyomi.domain.track.repository.TrackRepository
@@ -46,9 +46,6 @@ class RestoreRepositoryImpl(
     private val mangaRepository: MangaRepository,
     private val chapterRepository: ChapterRepository,
     private val trackRepository: TrackRepository,
-    // SY -->
-    private val mangaMetadataRepository: MangaMetadataRepository,
-    // SY <--
     // KUN -->
     private val orphanedDownloadCleaner: OrphanedDownloadCleaner,
     // KUN <--
@@ -106,10 +103,15 @@ class RestoreRepositoryImpl(
                 )
                 // KUN <--
             }
+            // KUN -->
+            // Restore wrote the rows with `is_syncing = 1`; SyncManager resets only *before* a
+            // restore, and the stamping triggers skip rows while the flag is set, so without this
+            // every read/bookmark/edit after the sync would never stamp last_modified_at/version.
             if (isSync) {
                 database.mangaQueries.resetIsSyncing()
                 database.chapterQueries.resetIsSyncing()
             }
+            // KUN <--
         }
         // KUN -->
         // The rows are gone and the transaction committed, so their files are now orphaned unless a
@@ -143,9 +145,16 @@ class RestoreRepositoryImpl(
     ): Manga {
         val dbManga = mangaRepository.getMangaByUrlAndSourceId(entry.manga.url, entry.manga.source)
         val manga = if (dbManga == null) {
-            entry.manga.copy(id = insertManga(entry.manga, isSync, syncingFlag))
+            // KUN -->
+            // A legacy 601 payload is folded only on insert: no local entry exists to protect.
+            val inserted = entry.manga.let { m ->
+                entry.legacyFlatMetadata?.takeIf { m.memo.syMetadata() == null }
+                    ?.let { m.copy(memo = m.memo.withSyMetadata(it)) } ?: m
+            }
+            inserted.copy(id = insertManga(inserted, isSync, syncingFlag))
+            // KUN <--
         } else {
-            restoreExistingManga(entry.manga, dbManga, isSync, syncingFlag)
+            restoreExistingManga(entry, dbManga, isSync, syncingFlag)
         }
 
         // SY -->
@@ -205,7 +214,6 @@ class RestoreRepositoryImpl(
             entry.mergedMangaReferencesIncluded,
             // KUN <--
         )
-        entry.flatMetadata?.let { restoreFlatMetadata(manga.id, it) }
         // KUN -->
         if (restoreCustomInfo) {
             val incoming = entry.manga.toMangaUserInfoUpdate().copy(id = manga.id)
@@ -239,19 +247,35 @@ class RestoreRepositoryImpl(
     }
 
     private suspend fun restoreExistingManga(
-        manga: Manga,
+        entry: RestoredManga,
         dbManga: Manga,
         /* SY --> */
         isSync: Boolean,
         syncingFlag: Long /* SY <-- */,
     ): Manga {
         // KUN -->
+        val manga = entry.manga
         val incomingIsNewer = manga.version > dbManga.version ||
             (manga.version == dbManga.version && manga.lastModifiedAt > dbManga.lastModifiedAt)
+        // A winning incoming row that carries no `tachiyomi.sy.metadata` must not wipe the local
+        // metadata: the pre-port `restoreFlatMetadata` never overwrote existing metadata, and this
+        // copies `memo` wholesale. Only the inner object is carried over — every other memo key
+        // still comes from the winner.
+        //
+        // Precedence: incoming memo metadata, then the local memo metadata, then the legacy 601
+        // section, then none. A legacy 601 payload only fills the gap when neither side has metadata
+        // in the memo, so it can never override what a current payload or the local row already holds.
+        val legacyFlatMetadata = entry.legacyFlatMetadata
+        val incoming = when {
+            manga.memo.syMetadata() != null -> manga
+            dbManga.memo.syMetadata() != null -> manga.copy(memo = manga.memo.withSyMetadata(dbManga.memo.syMetadata()!!.json))
+            legacyFlatMetadata != null -> manga.copy(memo = manga.memo.withSyMetadata(legacyFlatMetadata))
+            else -> manga
+        }
         return if (incomingIsNewer) {
-            updateManga(dbManga.copyFrom(manga).copy(id = dbManga.id), isSync, syncingFlag)
+            updateManga(dbManga.copyFrom(incoming).copy(id = dbManga.id), isSync, syncingFlag)
         } else {
-            updateManga(manga.copyFrom(dbManga).copy(id = dbManga.id), isSync, syncingFlag)
+            updateManga(incoming.copyFrom(dbManga).copy(id = dbManga.id), isSync, syncingFlag)
         }
         // KUN <--
     }
@@ -1009,30 +1033,6 @@ class RestoreRepositoryImpl(
         }
     }
     // KUN <--
-
-    private suspend fun restoreFlatMetadata(mangaId: Long, flatMetadata: FlatMetadata) {
-        // KUN -->
-        // Mirrors the previous GetFlatMetadataById/InsertFlatMetadata interactors, which swallowed
-        // failures so a broken metadata entry could not abort the whole restore.
-        val existing = try {
-            mangaMetadataRepository.getMetadataById(mangaId)
-        } catch (e: Exception) {
-            null
-        }
-        if (existing != null) return
-        try {
-            mangaMetadataRepository.insertFlatMetadata(
-                flatMetadata.copy(
-                    metadata = flatMetadata.metadata.copy(mangaId = mangaId),
-                    tags = flatMetadata.tags.map { it.copy(mangaId = mangaId) },
-                    titles = flatMetadata.titles.map { it.copy(mangaId = mangaId) },
-                ),
-            )
-        } catch (e: Exception) {
-            // Empty
-        }
-        // KUN <--
-    }
 
     // KUN -->
     /**
