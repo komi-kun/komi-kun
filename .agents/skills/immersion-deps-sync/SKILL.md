@@ -11,7 +11,7 @@ in `docs/design/yomitan-manga-ocr-port.md` and `docs/design/implementation/00-im
 | Dependency | Where it lives | License | Pin |
 |---|---|---|---|
 | `hoshidicts` (dictionary engine, C++) | git submodule `core/dictionary/src/main/cpp/hoshidicts` → `komi-kun/hoshidicts` | GPL-3.0 | recorded in `core/dictionary/README.md` |
-| `webgpuviewer` fork (reader coordinate accessors) | in-repo Maven repo `maven/`, pin in `gradle/libs.versions.toml` | MIT | tag `ocr-accessors-2` (base upstream `53`) |
+| `webgpuviewer` fork (reader coordinate accessors) | in-repo Maven repo `maven/`, pin in `gradle/libs.versions.toml` | MIT | tag `ocr-accessors-3` (base upstream `60`) |
 | Chimahon (port source: dictionary/OCR/Anki) | not vendored — reference only | GPL-3.0 | `Chimahon/chimahon` |
 
 For other dependency forks (e.g. `komi-kun/UniFile`) use `unifile-sync`; for the upstreams (Mihon/TachiyomiSY/Komikku) use `upstream-port`.
@@ -89,14 +89,22 @@ git remote add fork git@github.com:komi-kun/webgpuviewer.git 2>/dev/null || true
 git fetch origin --tags
 git fetch fork
 
-# 3. Create a branch based on the new upstream tag (e.g., 53)
-UPSTREAM_TAG="53"
-NEW_TAG="ocr-accessors-2"
+# 3. Create a branch based on the new upstream tag
+UPSTREAM_TAG="<new upstream tag>"   # e.g. 60
+NEW_TAG="ocr-accessors-<n>"         # bump n — check `git ls-remote fork --tags` first
 git checkout -b feat/ocr-transform-accessors-${UPSTREAM_TAG} ${UPSTREAM_TAG}
 
-# 4. Cherry-pick the accessor commit from the previous accessor branch/tag
-# (commit "Add GPUTexture-free coordinate mapping accessors", tag ocr-accessors-1: 792aef3)
-git cherry-pick 792aef3b6886343ee38a9140eefdc98114869dfd
+# 4. Replay the accessor commit ("Add GPUTexture-free coordinate mapping accessors") onto the new
+#    base. The upstream-60 round's commit is f7a063d2068e5675ebe764a8e927286f9db78ce6 on branch
+#    feat/ocr-transform-accessors-60.
+git cherry-pick <accessor-commit>
+
+# If the pick is unavailable or conflicts, replay its diff instead and record the new base in the
+# commit message (a second `cherry-pick …` line would make the next round pick the wrong parent):
+git diff <prev-base> <accessor-commit> | git apply -3
+git commit -m "<original accessor message>
+
+Upstream base: ${UPSTREAM_TAG}"
 
 # 5. Build release AAR
 ./gradlew :library:assembleRelease
@@ -119,7 +127,9 @@ GITHUB_REF_TYPE=tag GITHUB_REF_NAME=${NEW_TAG} ./gradlew :library:publishToMaven
    `library-<tag>.*`, and rewrite the artifact's own GAV in the `.pom` (`<groupId>`/`<artifactId>`) and the
    `.module` — `component.group`/`component.module` and every `variants[].files[].name`/`url`, which still name
    the published `webgpuviewer-<tag>.*` (names only, so `size`/`sha*` stay valid); leave dependency coordinates
-   alone. The `.aar`/`.jar` bytes are unchanged.
+   alone. The `.aar`/`.jar` bytes are unchanged. Upstream `60` **unbundles** `androidx.webgpu`: the `.pom`
+   now depends on `androidx.webgpu:webgpu:1.0.0-alpha06` (from Google Maven) instead of shipping its
+   classes, so do not expect the AAR to bundle them.
    ```bash
    rm -rf maven/com/github/komi-kun/webgpuviewer/library/ocr-accessors-*
    mkdir -p maven/com/github/komi-kun/webgpuviewer/library/${NEW_TAG}
@@ -133,8 +143,8 @@ GITHUB_REF_TYPE=tag GITHUB_REF_NAME=${NEW_TAG} ./gradlew :library:publishToMaven
 2. Update `gradle/libs.versions.toml`:
    ```toml
    # KUN -->
-   # komi-kun/webgpuviewer fork (contract §2.6): tag `ocr-accessors-2`
-   webgpuviewer = "ocr-accessors-2"
+   # komi-kun/webgpuviewer fork (contract §2.6): tag `ocr-accessors-3`
+   webgpuviewer = "ocr-accessors-3"
    # KUN <--
    ```
 

@@ -19,13 +19,13 @@ unknown → `{name-render-error}` (`:244-247`).
 | `{expression}` | — | term expression; merge joins all `、` (`default-anki-field-templates.handlebars:51-60`; `anki-note-data-creator.js:493-496`) |
 | `{reading}` | — | likewise (`:201-210`, `:497-500`) |
 | `{furigana}` | — | `<ruby>` segments (`:62-71`; `anki-template-renderer.js:178-192`) |
-| `{furigana-plain}` | — | ` text[reading] ` (`:73-82`; `:195-210`) |
+| `{furigana-plain}` | — | ` text[reading] ` (`:73-82`; `:195-210`). komi-kun emits it per segment (`appendFuriganaPlainSegments`), and the same code path builds `{sentence-furigana-plain}`: each sentence match resolves its own segments, a conjugated match keeping only the readings it shares with the dictionary expression and a kana-only match getting none, so a wrong reading is never attached wholesale (`core/dictionary/src/main/java/mihon/core/dictionary/anki/AnkiMarkerEngine.kt:404-513`) |
 | `{glossary}` | `selectedDictionary`,`brief`,`noDictionaryTag` | `<div class="yomitan-glossary">` + tag/alias header + `<ul>`/`<li>` glosses; injected scoped `<style>` (`:84-116`) |
 | `{glossary-no-dictionary}` | — | glossary, `noDictionaryTag=true` (`:118-120`) |
 | `{glossary-brief}` | — | brief, drops header (`:122-124`) |
 | `{glossary-plain}` | `selectedDictionary`,`noDictionaryTag` | plain text (`:126-146`) |
 | `{glossary-plain-no-dictionary}` | — | (`:148-150`) |
-| `{glossary-first}` | `brief`,`noDictionaryTag` | first definition only (`:152-179`) |
+| `{glossary-first}` | `brief`,`noDictionaryTag` | first definition only (`:152-179`). komi-kun: **all senses of the first dictionary**, not only its first sense — `firstDictionaryGlossaries` keeps every entry belonging to the dictionary of the first entry, and the same rule covers the `-first`/`-first-plain` variants (`{glossary-first-brief}`/`-no-dictionary` and the dynamic `{single-glossary-<dict>-first[-plain]}`) (`core/dictionary/src/main/java/mihon/core/dictionary/anki/AnkiMarkerEngine.kt:679-681`) |
 | `{glossary-first-brief}` / `{glossary-first-no-dictionary}` | — | (`:181-187`) |
 | `{dictionary}` / `{dictionary-alias}` | — | primary dictionary / alias (`:43-49`; `creator:487-488`) |
 | `{tags}` | — | term + definition tags, comma-joined (`:232-234`; `renderer:307-335`) |

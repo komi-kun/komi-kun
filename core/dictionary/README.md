@@ -8,14 +8,20 @@ pinned per the implementation contract (`docs/design/implementation/00-implement
 
 | Item | Pin |
 |---|---|
-| `core/dictionary/src/main/cpp/hoshidicts` | `komi-kun/hoshidicts` @ **`62fc9fa16c3c4aac4b7ad06302af86cca09ada9a`** (branch `komi-kun/ndk29-build-guards`) |
+| `core/dictionary/src/main/cpp/hoshidicts` | `komi-kun/hoshidicts` @ **`067ca9d40aa0f5edd84f843351205efbad254985`** (branch `komi-kun/ndk29-build-guards-2026-12`, upstream base `34074bd`) |
 | hoshidicts nested externals (8) | `git submodule update --init --recursive` |
 | NDK | `29.0.14206865` (`AndroidConfig.NDK_VERSION`) |
-| CMake | `3.22.1` (`AndroidConfig.CMAKE_VERSION`) |
+| CMake | `3.31.0` (`AndroidConfig.CMAKE_VERSION`) |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` |
 | C++ | C++23, `-DANDROID_STL=c++_shared`, `-Oz`, `-Wl,-z,max-page-size=16384` |
 
 The submodule is never tracked on a branch — the commit above is the source of truth.
+
+> **Why CMake ≥ 3.31?** `067ca9d` bumps its `external/glaze` to a commit whose `CMakeLists.txt`
+> requires CMake **≥ 3.31** (the previous pin's glaze required 3.21), so `externalNativeBuildDebug`
+> cannot configure below that. `AndroidConfig.CMAKE_VERSION` and the `cmake;…` package the CI
+> workflows install are pinned to `3.31.0`, the lowest SDK-provided version that satisfies the floor;
+> the three ABIs cross-compile cleanly with it under the pinned NDK.
 
 ## Layout
 
@@ -81,8 +87,11 @@ failure is unlisted **or** if a listed row starts passing (stale exemption). Cur
 
 | Gap | Rows |
 |---|---|
-| historical-kana source variants (は行/ひ/ふ/ゐ/やう/ませう/さう) absent from the rule table | 93 |
-| `-やしない` transform group absent (やしない / やしません / やしない+た) | 35 |
-| `-ふ` transform group absent | 2 |
 | `Deinflector::deinflect` returns only the identity for 1-code-point input | 4 |
 | `katakana_to_hiragana` has no `keepProlongedSoundMarks` mode | 1 |
+
+> **Resolved by the `067ca9d` engine bump (kept for history):** three gap classes the ledger used to
+> record are gone — historical-kana source variants (93 rows), the `-やしない` transform group (35)
+> and the `-ふ` transform group (2). The new engine ports all three, so those 130 transform rows now
+> **conform** and their ledger entries were deleted; only the 4 single-code-point rows above remain
+> (the one normalization gap is unchanged).

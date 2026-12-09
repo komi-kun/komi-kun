@@ -35,6 +35,15 @@ class AnkiCardMappingTest {
     }
 
     @Test
+    fun `Lapis default field map bolds the sentence field`() {
+        LapisPreset.defaultFieldMap["Sentence"] shouldBe "{sentence-bold}"
+        AnkiMarkerEngine.render(
+            LapisPreset.defaultFieldMap.getValue("Sentence"),
+            AnkiMarkerContext(cloze = AnkiCloze("私は食べた", "私は", "食べた", "たべた", "")),
+        ) shouldBe "私は<b>食べた</b>"
+    }
+
+    @Test
     fun `defaultFieldMapFor filters to the model's fields`() {
         val map = LapisPreset.defaultFieldMapFor(listOf("Expression", "MainDefinition", "Sentence"))
         map.keys shouldBe setOf("Expression", "MainDefinition", "Sentence")

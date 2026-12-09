@@ -115,8 +115,8 @@ class YomitanEngineConformanceTest {
 
         val positives = rows.filter { it.valid }
         positives.size shouldBe 1396
-        positives.count { verdicts.getValue(it.index).conforms } shouldBe 1262
-        positives.count { !verdicts.getValue(it.index).conforms } shouldBe 134
+        positives.count { verdicts.getValue(it.index).conforms } shouldBe 1392
+        positives.count { !verdicts.getValue(it.index).conforms } shouldBe 4
 
         // Negative categories ("incorrect chains", …) assert that *no* candidate matches at all.
         val negatives = rows.filterNot { it.valid }
@@ -515,10 +515,7 @@ class YomitanEngineConformanceTest {
 
         /** Per-gap ledger counts; see `yomitan/engine-divergences-ja.json` and the module README. */
         private val TRANSFORM_DIVERGENCE_GAPS = mapOf(
-            "historical-kana-forms-unsupported" to 93,
-            "missing-transform-group:-やしない" to 35,
             "single-character-input-identity-only" to 4,
-            "missing-transform-group:-ふ" to 2,
         )
     }
 }
