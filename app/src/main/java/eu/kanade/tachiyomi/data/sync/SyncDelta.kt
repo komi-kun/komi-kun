@@ -108,6 +108,28 @@ private const val PENDING_MANGA_TIME_PREFIX = '@'
  * Reads one queued entry: the timed form this version writes, or the bare key an older build wrote.
  * Null when the value is neither, which is the only case in which an entry is not sent.
  */
+/**
+ * A source category deletion queued for the next SyncYomi v2 request: the category's uid plus, when
+ * this device knows it, the time it was deleted (Unix seconds). Ported from TachiyomiSY
+ * (jobobby04/TachiyomiSY#1724). An entry written before the time existed is a bare uid and decodes
+ * as untimed, so upgrading loses no queued deletion.
+ */
+internal data class PendingSourceCategoryDeletion(val uid: Long, val atSeconds: Long?) {
+
+    fun encode(): String = if (atSeconds == null) "$uid" else "$uid$MANGA_KEY_SEPARATOR$atSeconds"
+
+    companion object {
+        fun decode(encoded: String): PendingSourceCategoryDeletion? {
+            val parts = encoded.split(MANGA_KEY_SEPARATOR)
+            if (parts.size > 2) return null
+            return PendingSourceCategoryDeletion(
+                uid = parts[0].toLongOrNull() ?: return null,
+                atSeconds = parts.getOrNull(1)?.let { it.toLongOrNull() ?: return null },
+            )
+        }
+    }
+}
+
 internal fun parsePendingMangaDeletion(encoded: String): PendingMangaDeletion? {
     if (encoded.startsWith(PENDING_MANGA_TIME_PREFIX)) {
         val separator = encoded.indexOf(MANGA_KEY_SEPARATOR)

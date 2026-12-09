@@ -5,8 +5,8 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.sync.ItemId
-import eu.kanade.tachiyomi.data.sync.MANGA_KEY_SEPARATOR
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.PendingSourceCategoryDeletion
 import eu.kanade.tachiyomi.data.sync.SettingsRecord
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.sync.SyncedItem
@@ -23,6 +23,7 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.domain.history.service.HistoryTombstoneDeliverability
 import java.util.UUID
+import kotlin.time.Clock
 
 @Inject
 @SingleIn(AppScope::class)
@@ -246,17 +247,29 @@ class SyncPreferences(
     }
 
     // KUN -->
-    /** Pending source-category deletions queued for the next SyncYomi v2 request. */
+    /** Pending source-category deletions, decoded; an entry that cannot be read is left out. */
+    internal fun pendingSourceCategoryDeletions(): List<PendingSourceCategoryDeletion> =
+        pendingDeletedSourceCategoryUids.get().mapNotNull(PendingSourceCategoryDeletion::decode)
+
+    /** The uids of the pending source-category deletions, whatever time each carries. */
     fun pendingSourceCategoryUids(): Set<String> =
-        pendingDeletedSourceCategoryUids.get().mapTo(mutableSetOf()) { it.substringBefore(MANGA_KEY_SEPARATOR) }
+        pendingSourceCategoryDeletions().mapTo(mutableSetOf()) { it.uid.toString() }
 
     /**
      * Remembers a deleted source category so the next SyncYomi v2 request can send it as a tombstone.
+     *
+     * [atSeconds] travels with the uid so a peer can tell the deletion from a copy it modified
+     * afterwards; one this device does not know is stamped now, which keeps the entry ordered but
+     * never lets it silently claim a time before the deletion.
      */
-    fun rememberDeletedSourceCategory(uid: Long) {
+    fun rememberDeletedSourceCategory(uid: Long, atSeconds: Long? = null) {
         if (uid == 0L || !isSyncYomiV2() || !getSyncSettings().sourceCategories) return
+        val deletion = PendingSourceCategoryDeletion(uid, atSeconds?.takeIf { it > 0 } ?: Clock.System.now().epochSeconds)
         synchronized(tombstoneLock) {
-            pendingDeletedSourceCategoryUids.set(pendingDeletedSourceCategoryUids.get() + uid.toString())
+            val kept = pendingSourceCategoryDeletions().filterNot { it.uid == uid }
+            pendingDeletedSourceCategoryUids.set(
+                (kept + deletion).mapTo(mutableSetOf(), PendingSourceCategoryDeletion::encode),
+            )
         }
     }
 
@@ -264,7 +277,9 @@ class SyncPreferences(
         val forgotten = uids.toSet()
         synchronized(tombstoneLock) {
             val pending = pendingDeletedSourceCategoryUids.get()
-            val remaining = pending.filterNot { it.substringBefore(MANGA_KEY_SEPARATOR) in forgotten }.toSet()
+            val remaining = pending
+                .filterNot { PendingSourceCategoryDeletion.decode(it)?.uid?.toString() in forgotten }
+                .toSet()
             if (remaining.size != pending.size) pendingDeletedSourceCategoryUids.set(remaining)
         }
     }

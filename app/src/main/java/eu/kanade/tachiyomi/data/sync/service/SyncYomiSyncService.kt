@@ -5,13 +5,16 @@ import android.os.Build
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.backup.models.Backup
+import eu.kanade.tachiyomi.data.sync.ITEM_KIND_SOURCE_CATEGORY
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.PendingSourceCategoryDeletion
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import eu.kanade.tachiyomi.data.sync.dropTombstonedHistory
 import eu.kanade.tachiyomi.data.sync.fingerprintsFor
 import eu.kanade.tachiyomi.data.sync.fullSyncDue
 import eu.kanade.tachiyomi.data.sync.settingsCoverage
+import eu.kanade.tachiyomi.data.sync.sourceCategoryItemKey
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.PUT
@@ -207,7 +210,7 @@ class SyncYomiSyncService(
         val apiKey = syncPreferences.clientAPIKey.get()
 
         // SY -->
-        submitDeletedItems(host, apiKey)
+        submitDeletedItems(host, apiKey, sourceCategoriesAsItems = syncPreferences.syncsItems())
         // SY <--
 
         // KUN -->
@@ -233,7 +236,9 @@ class SyncYomiSyncService(
         // Source category tombstones ride the same merge request as the library-category ones: the
         // legacy shape is the header, and a server that does not list the `items` capability only
         // knows that one.
-        val pendingDeletedSourceCategories = if (syncPreferences.getSyncSettings().sourceCategories) {
+        val pendingDeletedSourceCategories = if (
+            syncPreferences.getSyncSettings().sourceCategories && !syncPreferences.syncsItems()
+        ) {
             syncPreferences.pendingSourceCategoryUids()
         } else {
             emptySet()
@@ -622,7 +627,7 @@ class SyncYomiSyncService(
      */
     // KUN <--
     // SY -->
-    private suspend fun submitDeletedItems(host: String, apiKey: String) {
+    private suspend fun submitDeletedItems(host: String, apiKey: String, sourceCategoriesAsItems: Boolean) {
         // KUN -->
         // A sync whose server changed before it got here has nothing to delete on the new one, and the
         // queue was already dropped by the change itself.
@@ -644,10 +649,20 @@ class SyncYomiSyncService(
         }
         // KUN <--
         val chapters = syncPreferences.pendingDeletedChapterKeys.get()
+        // KUN -->
+        // Source category deletions only have the `items` shape; a server that does not list the
+        // capability is sent them through the merge header instead, so they are left pending here.
+        val sourceCategories = if (sourceCategoriesAsItems && syncSettings.sourceCategories) {
+            syncPreferences.pendingSourceCategoryDeletions()
+        } else {
+            emptyList()
+        }
+        val nowSeconds = Clock.System.now().epochSeconds
+        // KUN <--
 
         // KUN -->
-        // The chapter and manga keys ride on the first request, since they have no cursor: they are
-        // a set that is either acknowledged or not. The history queue is paged by row id.
+        // The chapter, manga and source category keys ride on the first request, since they have no
+        // cursor: they are a set that is either acknowledged or not. The history queue is paged by id.
         var firstBatch = true
         var afterId = 0L
         while (true) {
@@ -658,11 +673,24 @@ class SyncYomiSyncService(
             }
             val batchChapters = if (firstBatch) chapters else emptySet()
             val batchMangas = if (firstBatch) mangas else emptyList()
-            if (historyRows.isEmpty() && batchChapters.isEmpty() && batchMangas.isEmpty()) return
+            val batchSourceCategories = if (firstBatch) sourceCategories else emptyList()
+            if (historyRows.isEmpty() && batchChapters.isEmpty() && batchMangas.isEmpty() &&
+                batchSourceCategories.isEmpty()
+            ) {
+                return
+            }
 
             val tombstones = historyTombstones(historyRows)
             val historyKeys = tombstones.map { it.key }
-            val responseBody = postDeletions(host, apiKey, batchChapters, batchMangas, tombstones)
+            val responseBody = postDeletions(
+                host,
+                apiKey,
+                batchChapters,
+                batchMangas,
+                tombstones,
+                batchSourceCategories,
+                nowSeconds,
+            )
                 // A transport failure or a non-2xx status: nothing was confirmed, so every key of
                 // this and every later batch stays pending for the next run.
                 ?: return
@@ -678,9 +706,15 @@ class SyncYomiSyncService(
                 batchChapters,
                 batchMangas.map { it.key },
                 historyKeys,
+                batchSourceCategories.map { it.uid.toString() },
             )
             syncPreferences.forgetDeletedChapters(acknowledged.chapters)
             if (acknowledged.mangas.isNotEmpty()) syncPreferences.forgetDeletedManga(acknowledged.mangas)
+            // KUN -->
+            if (acknowledged.sourceCategories.isNotEmpty()) {
+                syncPreferences.forgetDeletedSourceCategories(acknowledged.sourceCategories)
+            }
+            // KUN <--
             if (batchMangas.isNotEmpty() && acknowledged.mangas.isEmpty()) {
                 logcat(LogPriority.DEBUG) {
                     "SyncYomi v2 deletions: manga tombstones stay pending, " +
@@ -731,6 +765,8 @@ class SyncYomiSyncService(
         chapters: Collection<String>,
         mangas: Collection<PendingMangaDeletion>,
         histories: List<HistoryTombstone>,
+        sourceCategories: Collection<PendingSourceCategoryDeletion> = emptyList(),
+        nowSeconds: Long = 0,
     ): String? {
         val request = POST(
             url = "$host/api/sync/v2/deletions",
@@ -739,7 +775,7 @@ class SyncYomiSyncService(
                 .encodeToString(
                     DeletionRequest.serializer(),
                     DeletionRequest(
-                        items = deletionItems(chapters, mangas, histories),
+                        items = deletionItems(chapters, mangas, histories, sourceCategories, nowSeconds),
                         // An older server only reads the legacy shape; it merges and dedupes both.
                         deletedChapters = chapters.toList(),
                     ),
@@ -898,11 +934,22 @@ internal fun deletionItems(
     chapters: Collection<String>,
     mangas: Collection<PendingMangaDeletion>,
     histories: List<HistoryTombstone> = emptyList(),
+    // KUN -->
+    sourceCategories: Collection<PendingSourceCategoryDeletion> = emptyList(),
+    nowSeconds: Long = 0,
+    // KUN <--
 ): List<DeletionItem> =
     chapters.map { DeletionItem("chapter", it) } +
         histories.map { DeletionItem("history", it.key, at = it.removedAtSeconds) } +
         // A queued deletion this device has no time for is sent without `at`, as before.
-        mangas.map { DeletionItem("manga", it.key, at = it.atSeconds) }
+        mangas.map { DeletionItem("manga", it.key, at = it.atSeconds) } +
+        // KUN -->
+        // A source category deletion has no legacy shape; its `at` is the deletion time, stamped now
+        // when the queued entry did not carry one.
+        sourceCategories.map {
+            DeletionItem(ITEM_KIND_SOURCE_CATEGORY, sourceCategoryItemKey(it.uid), it.atSeconds ?: nowSeconds)
+        }
+// KUN <--
 
 /**
  * The body of a 2xx `POST /api/sync/v2/deletions`. It carries **counts, not keys**: `applied` counts
@@ -948,6 +995,9 @@ internal data class AcknowledgedDeletions(
     val chapters: Collection<String>,
     val mangas: Collection<String>,
     val histories: Collection<String>,
+    // KUN -->
+    val sourceCategories: Collection<String> = emptySet(),
+    // KUN <--
 )
 
 /**
@@ -963,13 +1013,16 @@ internal fun acknowledgedDeletions(
     chapters: Collection<String>,
     mangas: Collection<String>,
     histories: Collection<String>,
+    // KUN -->
+    sourceCategories: Collection<String> = emptySet(),
+    // KUN <--
 ): AcknowledgedDeletions {
     // the request carries exactly one item per key (the legacy chapter list repeats its own keys)
-    val itemCount = chapters.size + mangas.size + histories.size
+    val itemCount = chapters.size + mangas.size + histories.size + sourceCategories.size
     return if (deletionResponseCoversEveryItem(responseBody, itemCount)) {
-        AcknowledgedDeletions(chapters, mangas, histories)
+        AcknowledgedDeletions(chapters, mangas, histories, sourceCategories)
     } else {
-        AcknowledgedDeletions(chapters, emptySet(), emptySet())
+        AcknowledgedDeletions(chapters, emptySet(), emptySet(), emptySet())
     }
 }
 // KUN <--

@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.data.sync.service
 
+import eu.kanade.tachiyomi.data.sync.ITEM_KIND_SOURCE_CATEGORY
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.PendingSourceCategoryDeletion
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -121,6 +123,44 @@ class DeletionRequestTest {
             listOf(chapterKey),
             root.getValue("deletedChapters").jsonArray.map { it.jsonPrimitive.content },
         )
+    }
+
+    @Test
+    fun `a source category deletion is an item with its uid key and time`() {
+        // catches a source-category tombstone sent under the wrong kind or key, which the server
+        // would not match to any category and would silently ignore
+        val items = deletionItems(
+            chapters = emptyList(),
+            mangas = emptyList(),
+            sourceCategories = listOf(PendingSourceCategoryDeletion(uid = 7, atSeconds = 1_700_000_100)),
+        )
+
+        assertEquals(listOf(DeletionItem(ITEM_KIND_SOURCE_CATEGORY, "uid:7", 1_700_000_100)), items)
+    }
+
+    @Test
+    fun `an untimed source category deletion is stamped with the run time`() {
+        // catches an untimed entry sent without `at`, which the server would treat as newer than
+        // nothing and could refuse to apply against a row it still holds
+        val items = deletionItems(
+            chapters = emptyList(),
+            mangas = emptyList(),
+            sourceCategories = listOf(PendingSourceCategoryDeletion(uid = 7, atSeconds = null)),
+            nowSeconds = 9_000,
+        )
+
+        assertEquals(listOf(DeletionItem(ITEM_KIND_SOURCE_CATEGORY, "uid:7", 9_000)), items)
+    }
+
+    @Test
+    fun `source category acknowledgements follow the full-batch rule`() {
+        // a legacy answer (`applied` absent) ignores `items`, so a source category tombstone has no
+        // legacy shape and must stay pending; a covered answer clears it
+        val source = listOf("7")
+        val covered = acknowledgedDeletions("""{"acknowledged":1,"applied":1}""", emptyList(), emptyList(), emptyList(), source)
+        assertEquals(source, covered.sourceCategories.toList())
+        val legacy = acknowledgedDeletions("""{"acknowledged":1}""", emptyList(), emptyList(), emptyList(), source)
+        assertEquals(emptyList<String>(), legacy.sourceCategories.toList())
     }
 
     @Test

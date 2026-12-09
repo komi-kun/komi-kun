@@ -2,6 +2,7 @@ package eu.kanade.domain.sync
 
 import eu.kanade.tachiyomi.data.sync.ItemId
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.PendingSourceCategoryDeletion
 import eu.kanade.tachiyomi.data.sync.SyncedItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -57,6 +58,48 @@ class SyncPreferencesTest {
     }
 
     // KUN -->
+    @Test
+    fun `a deleted source category is remembered with the time it was deleted`() {
+        val prefs = syncPreferences(syncService = 1)
+
+        prefs.rememberDeletedSourceCategory(7, atSeconds = 1_700_000_000)
+
+        assertEquals(
+            listOf(PendingSourceCategoryDeletion(7, 1_700_000_000)),
+            prefs.pendingSourceCategoryDeletions(),
+        )
+    }
+
+    @Test
+    fun `deleting a source category again replaces its earlier time`() {
+        val prefs = syncPreferences(syncService = 1)
+
+        prefs.rememberDeletedSourceCategory(7, atSeconds = 1_700_000_000)
+        prefs.rememberDeletedSourceCategory(7, atSeconds = 1_700_000_900)
+
+        assertEquals(listOf(1_700_000_900L), prefs.pendingSourceCategoryDeletions().map { it.atSeconds })
+    }
+
+    @Test
+    fun `a source category deletion without a usable time is stamped with the current time`() {
+        val prefs = syncPreferences(syncService = 1)
+
+        prefs.rememberDeletedSourceCategory(7, atSeconds = 0)
+        prefs.rememberDeletedSourceCategory(8)
+
+        assertEquals(true, prefs.pendingSourceCategoryDeletions().all { (it.atSeconds ?: 0) > 1_700_000_000 })
+    }
+
+    @Test
+    fun `forgetting source categories works by uid whatever the time stored`() {
+        val prefs = syncPreferences(syncService = 1)
+        prefs.pendingDeletedSourceCategoryUids.set(setOf("7", "8|1700000000", "9|1700000001"))
+
+        prefs.forgetDeletedSourceCategories(listOf("7", "8"))
+
+        assertEquals(setOf("9"), prefs.pendingSourceCategoryUids())
+    }
+
     @Test
     fun `pinned source sync is off by default`() {
         val prefs = SyncPreferences(InMemoryPreferenceStore())
