@@ -193,10 +193,8 @@ interface AppGraph : ViewModelGraph {
     val getManga: GetManga
     val insertFlatMetadata: InsertFlatMetadata
     val getMergedEntriesById: GetMergedEntriesById
-    // KUN -->
     // A Komga track on a merged entry reads the merge's member mangas to find the entry it points at.
     val getMergedMangaById: GetMergedMangaById
-    // KUN <--
     val getMergeSettings: GetMergeSettings
     val networkToLocalManga: NetworkToLocalManga
     val updateMangaFromRemote: UpdateMangaFromRemote
