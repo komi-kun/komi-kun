@@ -108,6 +108,18 @@ private const val PENDING_MANGA_TIME_PREFIX = '@'
  * Reads one queued entry: the timed form this version writes, or the bare key an older build wrote.
  * Null when the value is neither, which is the only case in which an entry is not sent.
  */
+internal fun parsePendingMangaDeletion(encoded: String): PendingMangaDeletion? {
+    if (encoded.startsWith(PENDING_MANGA_TIME_PREFIX)) {
+        val separator = encoded.indexOf(MANGA_KEY_SEPARATOR)
+        if (separator <= 1 || separator == encoded.lastIndex) return null
+        val at = encoded.substring(1, separator).toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val key = encoded.substring(separator + 1)
+        if (mangaKeyOf(key) == null) return null
+        return PendingMangaDeletion(key, at)
+    }
+    return PendingMangaDeletion(encoded, null).takeIf { mangaKeyOf(encoded) != null }
+}
+
 /**
  * A source category deletion queued for the next SyncYomi v2 request: the category's uid plus, when
  * this device knows it, the time it was deleted (Unix seconds). Ported from TachiyomiSY
@@ -128,18 +140,6 @@ internal data class PendingSourceCategoryDeletion(val uid: Long, val atSeconds: 
             )
         }
     }
-}
-
-internal fun parsePendingMangaDeletion(encoded: String): PendingMangaDeletion? {
-    if (encoded.startsWith(PENDING_MANGA_TIME_PREFIX)) {
-        val separator = encoded.indexOf(MANGA_KEY_SEPARATOR)
-        if (separator <= 1 || separator == encoded.lastIndex) return null
-        val at = encoded.substring(1, separator).toLongOrNull()?.takeIf { it > 0 } ?: return null
-        val key = encoded.substring(separator + 1)
-        if (mangaKeyOf(key) == null) return null
-        return PendingMangaDeletion(key, at)
-    }
-    return PendingMangaDeletion(encoded, null).takeIf { mangaKeyOf(encoded) != null }
 }
 // KUN <--
 
