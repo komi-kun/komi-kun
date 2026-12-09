@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
+import exh.source.MERGED_SOURCE_ID
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
@@ -122,7 +123,19 @@ class Komga(id: Long) : BaseTracker(id, "Komga"), EnhancedTracker {
 
     override suspend fun updateUserConfig() = Unit
 
-    private suspend fun getSource(track: Track): HttpSource = getSource(getManga.value.await(track.manga_id)!!.source)
+    private suspend fun getSource(track: Track): HttpSource {
+        val sourceId = getManga.value.await(track.manga_id)!!.source
+        if (sourceId == MERGED_SOURCE_ID) {
+            // A merged entry's track belongs to one of its Komga entries: use the Komga source the track points at
+            val komgaSources = sourceManager.value.getOnlineSources().filter { accept(it) }
+            return komgaSources
+                .firstOrNull { it.baseUrl.isNotBlank() && track.tracking_url.startsWith(it.baseUrl.trimEnd('/') + "/") }
+                // The server's address changed: the track can only belong to the one Komga source in use
+                ?: komgaSources.singleOrNull { it.baseUrl.isNotBlank() }
+                ?: throw Exception("Komga extension not installed")
+        }
+        return getSource(sourceId)
+    }
 
     // Requests go through the source so they carry the extension's authentication
     private suspend fun getSource(sourceId: Long): HttpSource =
