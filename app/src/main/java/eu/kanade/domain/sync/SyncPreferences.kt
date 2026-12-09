@@ -5,6 +5,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.sync.ItemId
+import eu.kanade.tachiyomi.data.sync.MANGA_KEY_SEPARATOR
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.SettingsRecord
 import eu.kanade.tachiyomi.data.sync.SyncManager
@@ -83,6 +84,13 @@ class SyncPreferences(
         Preference.appStateKey("sync_pending_deleted_category_uids"),
         emptySet(),
     )
+    // KUN -->
+    /** Deleted source categories queued for a SyncYomi tombstone; entries are `uid` or `uid|atSeconds`. */
+    val pendingDeletedSourceCategoryUids = preferenceStore.getStringSet(
+        Preference.appStateKey("sync_pending_deleted_source_category_uids"),
+        emptySet(),
+    )
+    // KUN <--
     // KUN -->
     /** Chapter keys a source dropped, kept until the server acknowledges the tombstone. */
     val pendingDeletedChapterKeys = preferenceStore.getStringSet(
@@ -238,6 +246,29 @@ class SyncPreferences(
     }
 
     // KUN -->
+    /** Pending source-category deletions queued for the next SyncYomi v2 request. */
+    fun pendingSourceCategoryUids(): Set<String> =
+        pendingDeletedSourceCategoryUids.get().mapTo(mutableSetOf()) { it.substringBefore(MANGA_KEY_SEPARATOR) }
+
+    /**
+     * Remembers a deleted source category so the next SyncYomi v2 request can send it as a tombstone.
+     */
+    fun rememberDeletedSourceCategory(uid: Long) {
+        if (uid == 0L || !isSyncYomiV2() || !getSyncSettings().sourceCategories) return
+        synchronized(tombstoneLock) {
+            pendingDeletedSourceCategoryUids.set(pendingDeletedSourceCategoryUids.get() + uid.toString())
+        }
+    }
+
+    fun forgetDeletedSourceCategories(uids: Collection<String>) {
+        val forgotten = uids.toSet()
+        synchronized(tombstoneLock) {
+            val pending = pendingDeletedSourceCategoryUids.get()
+            val remaining = pending.filterNot { it.substringBefore(MANGA_KEY_SEPARATOR) in forgotten }.toSet()
+            if (remaining.size != pending.size) pendingDeletedSourceCategoryUids.set(remaining)
+        }
+    }
+
     /**
      * Forgets category tombstones for categories that are seen live again, so a live category is
      * never deleted on the server.
@@ -358,6 +389,7 @@ class SyncPreferences(
     fun forgetAllDeletions() {
         synchronized(tombstoneLock) {
             pendingDeletedCategoryUids.set(emptySet())
+            pendingDeletedSourceCategoryUids.set(emptySet())
             pendingDeletedChapterKeys.set(emptySet())
             pendingDeletedMangaKeys.set(emptySet())
         }
@@ -402,6 +434,9 @@ class SyncPreferences(
             customInfo = preferenceStore.getBoolean("sync_customInfo", true).get(),
             readEntries = preferenceStore.getBoolean("sync_readEntries", true).get(),
             savedSearchesFeeds = preferenceStore.getBoolean("sync_savedSearchesFeeds", true).get(),
+            // KUN -->
+            sourceCategories = preferenceStore.getBoolean("sync_sourceCategories", true).get(),
+            // KUN <--
             // SY <--
             // KUN -->
             syncPinnedSources = this.syncPinnedSources.get(),
@@ -424,6 +459,9 @@ class SyncPreferences(
         preferenceStore.getBoolean("sync_customInfo", true).set(syncSettings.customInfo)
         preferenceStore.getBoolean("sync_readEntries", true).set(syncSettings.readEntries)
         preferenceStore.getBoolean("sync_savedSearchesFeeds", true).set(syncSettings.savedSearchesFeeds)
+        // KUN -->
+        preferenceStore.getBoolean("sync_sourceCategories", true).set(syncSettings.sourceCategories)
+        // KUN <--
         // SY <--
         // KUN -->
         syncPinnedSources.set(syncSettings.syncPinnedSources)

@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.history.service.HistoryTombstoneDeliverability
@@ -33,6 +34,16 @@ internal fun categoriesDiffer(local: List<BackupCategory>, remote: List<BackupCa
     local.map { it.syncIdentity() }.toSet() != remote.map { it.syncIdentity() }.toSet()
 
 private fun BackupCategory.syncIdentity() = listOf(uid, name, order, flags, version)
+
+// KUN -->
+/** [BackupSourceCategory] has identity equality, and local ids and timestamps differ between devices. */
+internal fun sourceCategoriesDiffer(
+    local: List<BackupSourceCategory>,
+    remote: List<BackupSourceCategory>,
+): Boolean = local.map { it.syncIdentity() }.toSet() != remote.map { it.syncIdentity() }.toSet()
+
+private fun BackupSourceCategory.syncIdentity() = listOf(uid, name, order, version)
+// KUN <--
 
 internal fun extensionStoresDiffer(local: List<BackupExtensionStore>, remote: List<BackupExtensionStore>): Boolean =
     local.map { it.syncIdentity() }.toSet() != remote.map { it.syncIdentity() }.toSet()

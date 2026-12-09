@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.data.sync.service.SyncResult
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
 import eu.kanade.tachiyomi.data.sync.service.WebDavSyncService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -39,6 +40,7 @@ import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.sync.repository.SyncRepository
 import tachiyomi.i18n.kmk.KMR
@@ -69,6 +71,8 @@ class SyncManager(
     private val sourceManager: SourceManager,
     /** Selected by a `saved_search` tombstone: one local row per name and source. */
     private val savedSearchRepository: SavedSearchRepository,
+    /** SY source categories, restored and pruned alongside the library categories. */
+    private val sourceCategoryRepository: SourceCategoryRepository,
     // KUN <--
     private val backupCreatorFactory: BackupCreator.Factory,
     private val notifier: SyncNotifier,
@@ -160,6 +164,7 @@ class SyncManager(
             // KMK -->
             savedSearchesFeeds = syncOptions.savedSearchesFeeds,
             // KMK <--
+            sourceCategories = syncOptions.sourceCategories,
             // SY <--
         )
 
@@ -311,6 +316,7 @@ class SyncManager(
             // KMK -->
             backupFeeds = backupCreator.backupFeeds(backupOptions),
             // KMK <--
+            backupSourceCategories = backupCreator.backupSourceCategories(backupOptions),
             // KUN <--
         )
         logcat(LogPriority.DEBUG) { "End create backup" }
@@ -635,6 +641,9 @@ class SyncManager(
                 remoteBackup.backupSavedSearches,
                 tombstones.savedSearches,
             ),
+            // SY source categories: the answer's list replaces this device's (its omissions prune
+            // below), matching the library-category merge above.
+            backupSourceCategories = remoteBackup.backupSourceCategories,
             // KUN <--
             // SY <--
 
@@ -698,13 +707,15 @@ class SyncManager(
         // KUN -->
         val hasFeedChanges = remoteBackup.backupFeeds.isNotEmpty() &&
             remoteBackup.backupFeeds != backup.backupFeeds
+        val hasSourceCategoryChanges = remoteBackup.backupSourceCategories.isNotEmpty() &&
+            sourceCategoriesDiffer(backup.backupSourceCategories, remoteBackup.backupSourceCategories)
         // KUN <--
 
         if (!hasMangaChanges && !hasCategoryChanges && !hasSourceChanges &&
             !hasPreferenceChanges && !hasSourcePreferenceChanges &&
             !hasExtensionRepoChanges && !hasSavedSearchChanges &&
             // KUN -->
-            !hasFeedChanges
+            !hasFeedChanges && !hasSourceCategoryChanges
             // KUN <--
         ) {
             // update the sync timestamp
@@ -748,6 +759,24 @@ class SyncManager(
         }
         // KUN <--
         // SY <--
+
+        // KUN -->
+        // A full v2 snapshot lists every live source category, so the server's copy replaces the
+        // local union: a local category missing from it was deleted on a peer, and the restore must
+        // not re-insert what the prune below removes. An empty list fails closed.
+        if (syncOptions.sourceCategories) {
+            val mergedSourceCategoryUids = newSyncData.backupSourceCategories.map { it.uid }.toSet()
+            val mergedSourceCategoryNames = newSyncData.backupSourceCategories.map { it.name }.toSet()
+            val localSourceCategories = sourceCategoryRepository.getCategoriesAsFlow().first()
+            val sourceCategoriesToDelete = localSourceCategories.filter {
+                it.uid !in mergedSourceCategoryUids && it.name !in mergedSourceCategoryNames
+            }
+            if (sourceCategoriesToDelete.isNotEmpty()) {
+                sourceCategoryRepository.deleteAll(sourceCategoriesToDelete.map { it.id })
+                sourceCategoriesToDelete.forEach { syncPreferences.rememberDeletedSourceCategory(it.uid) }
+            }
+        }
+        // KUN <--
 
         // SY -->
         if (newSyncData.hasNothingToRestore()) {
@@ -890,6 +919,9 @@ class SyncManager(
         syncPreferences.pendingDeletedCategoryUids.set(
             syncPreferences.pendingDeletedCategoryUids.get() - result.pendingDeletedCategories,
         )
+        // KUN -->
+        syncPreferences.forgetDeletedSourceCategories(result.pendingDeletedSourceCategories)
+        // KUN <--
     }
 
     /**
@@ -963,6 +995,9 @@ class SyncManager(
         backupSourcePreferences.isEmpty() &&
         backupExtensionStores.isEmpty() &&
         backupSavedSearches.isEmpty() &&
+        // KUN -->
+        backupSourceCategories.isEmpty() &&
+        // KUN <--
         // KMK -->
         backupFeeds.isEmpty()
     // KMK <--
@@ -1264,6 +1299,9 @@ class SyncManager(
                 categories = syncOptions.categories,
                 extensionStores = syncOptions.extensionStores,
                 savedSearchesFeeds = syncOptions.savedSearchesFeeds,
+                // KUN -->
+                sourceCategories = syncOptions.sourceCategories,
+                // KUN <--
                 tracking = syncOptions.tracking,
                 history = syncOptions.history,
                 customInfo = syncOptions.customInfo,

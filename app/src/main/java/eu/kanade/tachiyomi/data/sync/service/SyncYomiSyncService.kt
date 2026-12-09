@@ -229,6 +229,16 @@ class SyncYomiSyncService(
             emptySet()
         }
         // KUN <--
+        // KUN -->
+        // Source category tombstones ride the same merge request as the library-category ones: the
+        // legacy shape is the header, and a server that does not list the `items` capability only
+        // knows that one.
+        val pendingDeletedSourceCategories = if (syncPreferences.getSyncSettings().sourceCategories) {
+            syncPreferences.pendingSourceCategoryUids()
+        } else {
+            emptySet()
+        }
+        // KUN <--
         val headersBuilder = baseHeaders(apiKey)
             .add("X-Sync-Cursor", syncPreferences.syncCursor.get().toString())
             .add("X-Sync-Full", full.toString())
@@ -236,6 +246,11 @@ class SyncYomiSyncService(
         if (pendingDeleted.isNotEmpty()) {
             headersBuilder.add("X-Sync-Deleted-Categories", pendingDeleted.joinToString(","))
         }
+        // KUN -->
+        if (pendingDeletedSourceCategories.isNotEmpty()) {
+            headersBuilder.add("X-Sync-Deleted-Source-Categories", pendingDeletedSourceCategories.joinToString(","))
+        }
+        // KUN <--
 
         val body = BackupRequestBody(backup, protoBuf, gzip = true)
         val request = POST(
@@ -280,6 +295,9 @@ class SyncYomiSyncService(
             protocolV2 = true,
             cursor = cursor,
             pendingDeletedCategories = pendingDeleted,
+            // KUN -->
+            pendingDeletedSourceCategories = pendingDeletedSourceCategories,
+            // KUN <--
             fullSyncRequested = fullRequested,
         )
         // KUN <--

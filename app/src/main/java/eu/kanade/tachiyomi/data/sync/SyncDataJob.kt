@@ -42,6 +42,7 @@ import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.source.repository.SavedSearchRepository
+import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.sync.repository.SyncRepository
 import java.util.concurrent.TimeUnit
@@ -89,6 +90,8 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
     @Inject private lateinit var sourceManager: SourceManager
 
     @Inject private lateinit var savedSearchRepository: SavedSearchRepository
+
+    @Inject private lateinit var sourceCategoryRepository: SourceCategoryRepository
 
     @Inject private lateinit var pendingTombstones: PendingTombstones
 
@@ -139,6 +142,7 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
                 downloadManager = downloadManager,
                 sourceManager = sourceManager,
                 savedSearchRepository = savedSearchRepository,
+                sourceCategoryRepository = sourceCategoryRepository,
                 pendingTombstones = pendingTombstones,
                 chapterActions = chapterActions,
                 // KUN <--
