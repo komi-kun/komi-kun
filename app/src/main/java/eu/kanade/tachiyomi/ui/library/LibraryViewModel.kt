@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.library
 
+import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.util.fastAny
@@ -26,6 +27,7 @@ import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.domain.sync.SyncStateBumper
 import eu.kanade.presentation.library.components.LibraryToolbarTitle
 import eu.kanade.presentation.manga.DownloadAction
+import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
@@ -37,6 +39,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.all.MergedSource
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
 import eu.kanade.tachiyomi.util.removeCovers
+import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.workManager
 import exh.favorites.FavoritesSyncHelper
 import exh.log.xLogE
@@ -104,6 +107,7 @@ import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.lang.pausedWhileUnsubscribed
 import tachiyomi.core.common.util.lang.withIOContext
+import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.category.model.Category
@@ -139,6 +143,8 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.isLocal
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
 import tachiyomi.domain.source.model.Source as DomainSource
@@ -1105,12 +1111,32 @@ class LibraryViewModel(
     @OptIn(DelicateCoroutinesApi::class)
     fun syncMangaToDex() {
         launchIO {
+            // KMK -->
+            var failure: Throwable? = null
+            // KMK <--
             MdUtil.getEnabledMangaDex(sourcePreferences, sourceManager)?.let { mdex ->
                 state.value.selectedManga.fastFilter { it.source in mangaDexSourceIds }.fastForEach { manga ->
-                    mdex.updateFollowStatus(MdUtil.getMangaId(manga.url), FollowStatus.READING)
+                    // KMK -->
+                    // Nothing caught a failure here (offline, an error from MangaDex, an Error from the extension),
+                    // which crashed the app and skipped the rest of the titles
+                    try {
+                        // KMK <--
+                        mdex.updateFollowStatus(MdUtil.getMangaId(manga.url), FollowStatus.READING)
+                        // KMK -->
+                    } catch (e: Throwable) {
+                        this@LibraryViewModel.xLogE("Failed to add ${manga.title} to the MangaDex follows", e)
+                        failure = e
+                    }
+                    // KMK <--
                 }
             }
             clearSelection()
+            // KMK -->
+            failure?.let { e ->
+                val context = Injekt.get<Application>()
+                withUIContext { context.toast(with(context) { e.formattedMessage }) }
+            }
+            // KMK <--
         }
     }
 

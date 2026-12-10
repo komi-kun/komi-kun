@@ -17,6 +17,7 @@ import eu.kanade.presentation.browse.FeedItemUI
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.util.system.LocaleHelper
+import exh.log.xLogE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -317,7 +318,17 @@ class FeedViewModel(
                         } else {
                             emptyList()
                         }
-                    } catch (_: Exception) {
+                        // KMK -->
+                        // Throwable, not Exception: an Error from an extension (TODO(), a class missing from the app)
+                        // would crash the app. The feed only shows empty, so log the Error's stack trace.
+                    } catch (e: Throwable) {
+                        if (e is Error) {
+                            this@FeedViewModel.xLogE(
+                                "Feed failed in ${itemUI.source?.name} (${itemUI.source?.lang}, ${itemUI.source?.id})",
+                                e,
+                            )
+                        }
+                        // KMK <--
                         emptyList()
                     }
 

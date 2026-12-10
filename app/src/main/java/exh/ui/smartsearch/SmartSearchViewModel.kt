@@ -12,6 +12,7 @@ import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.ui.browse.source.SmartSearchConfig
 import eu.kanade.tachiyomi.ui.browse.source.SourcesScreen
+import exh.log.xLogE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,10 +58,23 @@ class SmartSearchViewModel(
                 } else {
                     SearchResults.NotFound
                 }
-            } catch (e: Exception) {
+                // KMK -->
+                // Throwable, not Exception: an Error from the extension's search (TODO(), a class missing from the app)
+                // would crash the app
+            } catch (e: Throwable) {
+                // KMK <--
                 if (e is CancellationException) {
                     throw e
                 } else {
+                    // KMK -->
+                    // Only a generic error is shown, so log an Error's stack trace
+                    if (e is Error) {
+                        this@SmartSearchViewModel.xLogE(
+                            "Smart search failed in ${source.name} (${source.lang}, ${source.id})",
+                            e,
+                        )
+                    }
+                    // KMK <--
                     SearchResults.Error
                 }
             }

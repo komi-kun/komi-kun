@@ -163,7 +163,11 @@ class UpdateMangaFromRemote(
             }
             val updatedManga = mangaRepository.getMangaById(manga.id)
             Result.success(RemoteMangaUpdate(manga = updatedManga, newChapters = newChapters))
-        } catch (e: Exception) {
+            // KMK -->
+            // Throwable, not Exception: an Error from the extension (TODO(), a class missing from the app) would escape
+            // the Result and crash the callers that only read it, such as adding a title to the library from browse
+        } catch (e: Throwable) {
+            // KMK <--
             logcat(LogPriority.ERROR, e)
             Result.failure(e)
         }

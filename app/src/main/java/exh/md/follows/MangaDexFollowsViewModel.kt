@@ -18,11 +18,9 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.online.all.MangaDex
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
 import exh.metadata.metadata.RaisedSearchMetadata
 import exh.source.ExhPreferences
-import exh.source.getMainSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -122,7 +120,7 @@ class MangaDexFollowsViewModel(
     }
 
     override fun createSourcePagingSource(source: Source, query: String, filters: FilterList): SourcePagingSource {
-        return MangaDexFollowsPagingSource(source.getMainSource() as MangaDex)
+        return MangaDexFollowsPagingSource(/* KMK --> */ source /* KMK <-- */)
     }
 
     override fun Flow<Manga>.combineMetadata(metadata: RaisedSearchMetadata?): Flow<Pair<Manga, RaisedSearchMetadata?>> {

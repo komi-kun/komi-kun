@@ -136,7 +136,21 @@ class AndroidSourceManager(
                     }
                     extensions.forEach { extension ->
                         // KUN -->
-                        extension.sources.filterNotNull().mapNotNull { it.toInternalSource(/* KMK --> */isHentaiEnabled/* KMK <-- */) }.forEach {
+                        extension.sources.filterNotNull().mapNotNull {
+                            // KMK -->
+                            try {
+                                // KMK <--
+                                it.toInternalSource(/* KMK --> */isHentaiEnabled/* KMK <-- */)
+                                // KMK -->
+                            } catch (e: Throwable) {
+                                // Delegating a source builds Komikku's version of it, which reads the extension (its
+                                // client, its headers). A failure there, such as an Error (TODO(), a class missing
+                                // from the app), crashed the app on every start: keep the extension's own source.
+                                this@AndroidSourceManager.xLogE("Failed to delegate source ${it.name} (${it.id})", e)
+                                it
+                            }
+                            // KMK <--
+                        }.forEach {
                             // KUN <--
                             mutableMap[it.id] = it
                             registerStubSource(StubSource.from(it))

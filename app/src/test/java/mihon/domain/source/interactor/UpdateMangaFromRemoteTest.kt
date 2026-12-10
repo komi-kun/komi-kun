@@ -98,6 +98,18 @@ class UpdateMangaFromRemoteTest {
         mangaUpdate.captured.thumbnailUrl shouldBe NEW_SOURCE_URL
     }
 
+    @Test
+    fun `an Error from the extension is returned as the failure instead of thrown`() = runBlocking<Unit> {
+        // Like an extension calling TODO(). Callers such as adding a title to the library from browse only read the
+        // result, so a thrown Error crashed the app.
+        val error = NotImplementedError("manga details")
+        val source = mockk<Source> {
+            coEvery { getMangaUpdate(any(), any(), any(), any()) } throws error
+        }
+
+        updateMangaFromRemote(source, manga, updateDetails = true, updateChapters = true).exceptionOrNull() shouldBe error
+    }
+
     private companion object {
         const val SOURCE_URL = "https://source.example/cover.jpg"
         const val NEW_SOURCE_URL = "https://source.example/cover-v2.jpg"

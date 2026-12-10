@@ -26,6 +26,7 @@ import eu.kanade.presentation.browse.components.bulkSelectionButton
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.BulkSelectionToolbar
 import eu.kanade.presentation.components.SearchToolbar
+import eu.kanade.tachiyomi.source.getHomeUrlOrNull
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.browse.BulkFavoriteViewModel
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
@@ -174,9 +175,13 @@ fun MigrateSourceSearchScreen(
             contentPadding = paddingValues,
             onWebViewClick = {
                 val httpSource = source as? HttpSource ?: return@BrowseSourceContent
+                // KMK -->
+                // An extension that fails to give its URL would crash the app
+                val url = httpSource.getHomeUrlOrNull() ?: return@BrowseSourceContent
+                // KMK <--
                 navigator.push(
                     WebViewRoute(
-                        url = httpSource.getHomeUrl(),
+                        url = url,
                         initialTitle = httpSource.name,
                         sourceId = httpSource.id,
                     ),
