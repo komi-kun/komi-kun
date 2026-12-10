@@ -64,6 +64,7 @@ import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import eu.kanade.domain.manga.model.PagePreview
 import eu.kanade.presentation.browse.RelatedMangaTitle
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
@@ -181,7 +182,7 @@ fun MangaScreen(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
@@ -394,7 +395,7 @@ private fun MangaScreenSmallImpl(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
@@ -849,7 +850,7 @@ private fun MangaScreenLargeImpl(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
