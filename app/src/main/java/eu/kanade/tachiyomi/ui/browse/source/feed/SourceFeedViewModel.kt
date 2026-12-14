@@ -452,6 +452,10 @@ class SourceFeedViewModel(
     fun onSavedSearchReorder(orderedIds: List<Long>) {
         viewModelScope.launch {
             reorderSavedSearch.changeOrder(sourceId, orderedIds)
+            mutableState.update { state ->
+                val byId = state.savedSearches.associateBy { it.id }
+                state.copy(savedSearches = orderedIds.mapNotNull { byId[it] })
+            }
         }
     }
 

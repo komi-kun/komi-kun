@@ -185,11 +185,18 @@ open class BrowseSourceViewModel(
 
     private val filterSerializer = FilterSerializer()
 
-    val savedSearches: StateFlow<List<EXHSavedSearch>> = state.map { it.source }
-        .filterNotNull()
-        .distinctUntilChanged()
-        .flatMapLatest { source -> getExhSavedSearch.subscribe(source.id, source::getFilterList) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), emptyList())
+    private val _savedSearches = MutableStateFlow<List<EXHSavedSearch>>(emptyList())
+    val savedSearches: StateFlow<List<EXHSavedSearch>> = _savedSearches
+
+    init {
+        viewModelScope.launch {
+            state.map { it.source }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .flatMapLatest { source -> getExhSavedSearch.subscribe(source.id, source::getFilterList) }
+                .collect { searches -> _savedSearches.value = searches }
+        }
+    }
     // SY <--
 
     // KMK -->
@@ -791,6 +798,8 @@ open class BrowseSourceViewModel(
     fun onSavedSearchReorder(orderedIds: List<Long>) {
         appScope.launch {
             reorderSavedSearch.changeOrder(sourceId, orderedIds)
+            val byId = savedSearches.value.associateBy { it.id }
+            _savedSearches.value = orderedIds.mapNotNull { byId[it] }
         }
     }
 
