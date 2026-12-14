@@ -139,7 +139,7 @@ class BackupStreamTest {
                         )
                     }
                 },
-                backupSavedSearches = listOf(BackupSavedSearch(name = "Saved", query = "q", filterList = "[]", source = 1L)),
+                backupSavedSearches = listOf(BackupSavedSearch(name = "Saved", query = "q", filterList = "[]", source = 1L, order = 3)),
             )
         }
 

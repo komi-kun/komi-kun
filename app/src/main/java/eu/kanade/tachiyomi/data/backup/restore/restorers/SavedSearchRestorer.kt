@@ -20,7 +20,7 @@ class SavedSearchRestorer(
         val currentSavedSearchesMap = currentSavedSearches.associateBy { it.source to it.name }
         val toInsert = mutableListOf<SavedSearch>()
 
-        backupSavedSearches
+        val incomingSavedSearches = backupSavedSearches
             .map {
                 // KMK -->
                 EXHMigrations.migrateBackupSavedSearch(it)
@@ -37,6 +37,8 @@ class SavedSearchRestorer(
             .associateBy { it.source to it.name }
             .values
             // KUN <--
+
+        incomingSavedSearches
             .forEach { backupSavedSearch ->
                 val key = backupSavedSearch.source to backupSavedSearch.name
                 val existing = currentSavedSearchesMap[key]
@@ -60,6 +62,7 @@ class SavedSearchRestorer(
                             name = backupSavedSearch.name,
                             query = query,
                             filtersJson = filtersJson,
+                            searchOrder = backupSavedSearch.order,
                         ),
                     )
                 }
@@ -68,6 +71,17 @@ class SavedSearchRestorer(
         if (toInsert.isNotEmpty()) {
             savedSearchRepository.insertAll(toInsert)
         }
+
+        // The upsert keeps the order of searches that already exist, so arrange them in the backup's order afterwards.
+        incomingSavedSearches
+            .groupBy { it.source }
+            .forEach { (source, searches) ->
+                val idsByName = savedSearchRepository.getBySourceId(source).associateBy { it.name }
+                val orderedIds = searches
+                    .sortedBy { it.order }
+                    .mapNotNull { idsByName[it.name]?.id }
+                savedSearchRepository.updateAllOrders(orderedIds, source)
+            }
         // KUN <--
     }
 }

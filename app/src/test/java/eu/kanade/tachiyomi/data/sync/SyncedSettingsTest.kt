@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.sync
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue
@@ -62,6 +63,21 @@ class SyncedSettingsTest {
 
         assertTrue(upload.items.preferences.isEmpty())
         assertTrue(upload.sent.isEmpty())
+    }
+
+    @Test
+    fun `a reordered saved search is uploaded as a changed setting`() {
+        val before = SettingsItems(
+            savedSearches = listOf(BackupSavedSearch(name = "Search", query = "q", source = 7, order = 1)),
+        )
+        val reordered = SettingsItems(
+            savedSearches = listOf(BackupSavedSearch(name = "Search", query = "q", source = 7, order = 2)),
+        )
+
+        val upload = settingsUpload(reordered, record = before.fingerprints(ProtoBuf), ProtoBuf)
+
+        assertEquals(reordered.savedSearches, upload.items.savedSearches)
+        assertEquals(reordered.fingerprints(ProtoBuf), upload.sent)
     }
 
     @Test
