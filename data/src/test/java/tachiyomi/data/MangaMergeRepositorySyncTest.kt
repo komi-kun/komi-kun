@@ -144,7 +144,12 @@ class MangaMergeRepositorySyncTest {
                 driver.insertMerge(mergeId = 1L, sortMode = 0)
                 driver.resetManga(version = 5L, lastModifiedAt = 10L)
 
-                repository.updateMergeSettings(mergeId = 1L, chapterSortMode = 2, infoMangaId = null) shouldBe true
+                repository.updateMergeSettings(
+                    mergeId = 1L,
+                    chapterSortMode = 2,
+                    infoMangaId = null,
+                    copyReadState = false,
+                ) shouldBe true
 
                 val parent = database.mangaQueries.getMangaById(1L, MangaMapper::mapManga).awaitAsOne()
                 parent.version shouldBe 6L
@@ -166,7 +171,12 @@ class MangaMergeRepositorySyncTest {
                 driver.resetManga(version = 5L, lastModifiedAt = 10L)
                 val before = database.mangaQueries.getMangaById(1L, MangaMapper::mapManga).awaitAsOne()
 
-                repository.updateMergeSettings(mergeId = 1L, chapterSortMode = 0, infoMangaId = null) shouldBe true
+                repository.updateMergeSettings(
+                    mergeId = 1L,
+                    chapterSortMode = 0,
+                    infoMangaId = null,
+                    copyReadState = false,
+                ) shouldBe true
 
                 val parent = database.mangaQueries.getMangaById(1L, MangaMapper::mapManga).awaitAsOne()
                 parent.version shouldBe before.version

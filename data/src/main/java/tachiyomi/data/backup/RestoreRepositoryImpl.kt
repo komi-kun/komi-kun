@@ -968,6 +968,7 @@ class RestoreRepositoryImpl(
                     mangaId = mergeMangaId,
                     chapterSortMode = settings.chapterSortMode.toLong(),
                     infoMangaId = infoMangaId,
+                    copyReadState = settings.copyReadState,
                 )
             }
         }

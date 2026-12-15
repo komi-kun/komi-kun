@@ -66,6 +66,7 @@ class RestoreRepositoryMergedReferencesTest {
                         chapterSortMode = MergeSettings.CHAPTER_SORT_PRIORITY,
                         infoMangaUrl = "/child/a",
                         infoMangaSourceId = SOURCE,
+                        copyReadState = false,
                     ),
                     entries = listOf(
                         // Existing child, new settings.
@@ -212,6 +213,7 @@ class RestoreRepositoryMergedReferencesTest {
                         chapterSortMode = MergeSettings.CHAPTER_SORT_MOST_CHAPTERS,
                         infoMangaUrl = "/child/a",
                         infoMangaSourceId = SOURCE,
+                        copyReadState = false,
                     ),
                     entries = listOf(
                         entry(mangaUrl = "/child/a", priority = 9),

@@ -63,5 +63,6 @@ data class RestoredMergeSettings(
     val chapterSortMode: Int,
     val infoMangaUrl: String,
     val infoMangaSourceId: Long,
+    val copyReadState: Boolean,
 )
 // SY <--

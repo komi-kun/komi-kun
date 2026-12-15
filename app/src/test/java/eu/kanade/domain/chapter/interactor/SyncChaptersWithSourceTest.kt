@@ -22,8 +22,10 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.download.service.OrphanedDownloadCleaner
+import tachiyomi.domain.history.interactor.UpsertHistory
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.repository.MangaMergeRepository
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 
@@ -43,6 +45,8 @@ class SyncChaptersWithSourceTest {
     private val sourceManager = mockk<SourceManager>(relaxed = true)
     private val updateManga = mockk<UpdateManga>(relaxed = true)
     private val orphanedDownloadCleaner = mockk<OrphanedDownloadCleaner>(relaxed = true)
+    private val mangaMergeRepository = mockk<MangaMergeRepository>(relaxed = true)
+    private val upsertHistory = mockk<UpsertHistory>(relaxed = true)
 
     private val libraryPreferences = LibraryPreferences(InMemoryPreferenceStore())
     private val downloadPreferences = DownloadPreferences(InMemoryPreferenceStore())
@@ -159,6 +163,8 @@ class SyncChaptersWithSourceTest {
         getExcludedScanlators = GetExcludedScanlators(mangaRepository),
         libraryPreferences = libraryPreferences,
         syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
+        mangaMergeRepository = mangaMergeRepository,
+        upsertHistory = upsertHistory,
         orphanedDownloadCleaner = if (withRealCleaner) {
             OrphanedDownloadCleanerImpl(
                 downloadPreferences = downloadPreferences,
