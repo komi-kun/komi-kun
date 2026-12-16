@@ -43,6 +43,14 @@ CREATE INDEX chapter_state_date_fetch_index ON chapter(state_date_fetch);
 CREATE INDEX chapter_unread_state_date_fetch_index ON chapter(state_date_fetch) WHERE user_read = 0;
 
 -- SY -->
+CREATE INDEX chapter_remote_url_index ON chapter(remote_url);
+-- KUN -->
+-- The fork's tachiyomix 1.7 chapter schema names this column `last_modified_at`.
+CREATE INDEX chapter_manga_id_last_modified_at_index ON chapter(manga_id, last_modified_at);
+-- KUN <--
+-- SY <--
+
+-- SY -->
 CREATE TRIGGER update_last_modified_at_chapters
 AFTER UPDATE ON chapter
 FOR EACH ROW
