@@ -1153,7 +1153,7 @@ fun TrackInfoDialog(
     CompositionLocalProvider(LocalNavigator provides sheetNavigator) {
         AdaptiveSheet(
             onDismissRequest = onDismissRequest,
-            enableSwipeDismiss = !sheetNavigator.canPop,
+            enableImplicitDismiss = !sheetNavigator.canPop,
         ) {
             NavigatorDisplay(
                 navigator = sheetNavigator,
