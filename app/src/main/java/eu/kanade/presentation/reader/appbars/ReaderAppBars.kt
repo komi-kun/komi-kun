@@ -242,7 +242,9 @@ fun ReaderAppBars(
                         onFaster = onAutoScrollFaster,
                         onStart = onStartAutoScroll,
                         onSlower = onAutoScrollSlower,
-                        modifier = Modifier.align(AbsoluteAlignment.Right),
+                        modifier = Modifier
+                            .align(AbsoluteAlignment.Right)
+                            .windowInsetsPadding(navigatorInsets.only(WindowInsetsSides.Right)),
                     )
                 }
                 if (chapterNavigatorType.isHorizontal()) {
