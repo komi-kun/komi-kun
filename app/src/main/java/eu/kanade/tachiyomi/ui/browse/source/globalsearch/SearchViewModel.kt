@@ -62,6 +62,11 @@ abstract class SearchViewModel(
     private val coroutineDispatcher = Dispatchers.IO.limitedParallelism(5)
     private var searchJob: Job? = null
 
+    // KMK -->
+    // Numbers the searches, so a batch from one that a newer search replaced is never written into its items
+    private var lastSearchId = 0
+    // KMK <--
+
     private val enabledLanguages = sourcePreferences.enabledLanguages.get()
     private val disabledSources = sourcePreferences.disabledSources.get()
     protected val pinnedSources = sourcePreferences.pinnedSources.get()
@@ -234,12 +239,15 @@ abstract class SearchViewModel(
         // SY <--
 
         searchJob?.cancel()
+        // KMK -->
+        val searchId = ++lastSearchId
+        // KMK <--
 
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             // KMK -->
             // Sources hand their results to a single collector, which adds them to the state in batches
             val results = Channel<Pair<Source, SearchItemResult>>(Channel.UNLIMITED)
-            launch { collectResults(results) }
+            launch { collectResults(results, searchId) }
             // KMK <--
             val sources = getSelectedSources()
 
@@ -250,12 +258,18 @@ abstract class SearchViewModel(
                     sources
                         .associateWith { existingResults[it] ?: SearchItemResult.Loading }
                         .toMap(),
+                    // KMK -->
+                    searchId,
+                    // KMK <--
                 )
             } else {
                 updateItems(
                     sources
                         .associateWith { SearchItemResult.Loading }
                         .toMap(),
+                    // KMK -->
+                    searchId,
+                    // KMK <--
                 )
             }
 
@@ -296,12 +310,20 @@ abstract class SearchViewModel(
         }
     }
 
-    private fun updateItems(items: Map<Source, SearchItemResult>) {
+    private fun updateItems(
+        items: Map<Source, SearchItemResult>,
+        // KMK -->
+        searchId: Int,
+        // KMK <--
+    ) {
         state.update {
             it.copy(
                 items = items
                     .toSortedMap(sortComparator(items))
                     .toMap(),
+                // KMK -->
+                searchId = searchId,
+                // KMK <--
             )
         }
     }
@@ -310,27 +332,31 @@ abstract class SearchViewModel(
     /**
      * Adds each search result from [results] to the state until the channel is closed. Results that
      * arrive together are sorted into the list at once, and the list changes at most once per
-     * [RESULTS_BATCH_INTERVAL].
+     * [RESULTS_BATCH_INTERVAL]. [searchId] is the search the results belong to.
      *
      * Adding and sorting each result in its own `mutableState.update` made hundreds of sources finishing
      * together retry the sort on every IO thread, pinning the CPU, and recomposed the list once per source.
      */
-    private suspend fun collectResults(results: ReceiveChannel<Pair<Source, SearchItemResult>>) {
+    private suspend fun collectResults(results: ReceiveChannel<Pair<Source, SearchItemResult>>, searchId: Int) {
         for ((source, result) in results) {
             val batch = mutableMapOf(source to result)
             while (true) {
                 batch += results.tryReceive().getOrNull() ?: break
             }
-            putItems(batch)
+            putItems(batch, searchId)
             delay(RESULTS_BATCH_INTERVAL)
         }
     }
 
-    private fun putItems(results: Map<Source, SearchItemResult>) {
+    private fun putItems(results: Map<Source, SearchItemResult>, searchId: Int) {
         // Read the items inside update {} so a result is never lost to another update (mihonapp/mihon#4037).
         // The collector is the only writer of the items during a search, so the sort only runs again when
         // another part of the state (the query being typed, a filter) changes at the same moment.
         state.update { currentState ->
+            // A batch from a search that a newer one replaced is dropped instead of being mixed into its results.
+            // Checking the state's search ID inside update {} holds even when the new search wrote items equal to
+            // the ones this batch read, which leaves the compare-and-set nothing to conflict with.
+            if (currentState.searchId != searchId) return@update currentState
             // KUN --> Komikku's state is `state` and `items` is a Map; keys are matched by source ID
             val newResults = results.mapNotNull { (source, result) ->
                 currentState.items.keys.find { it.id == source.id }?.let { it to result }
@@ -370,6 +396,10 @@ abstract class SearchViewModel(
         val categoryFilter: Long? = null,
         val categories: List<SourceCategory> = emptyList(),
         // SY <--
+        // KMK -->
+        // The search the items belong to
+        val searchId: Int = 0,
+        // KMK <--
     ) {
         val progress: Int = items.count { it.value !is SearchItemResult.Loading }
         val total: Int = items.size
