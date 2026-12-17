@@ -181,6 +181,22 @@ class SavedSearchRestorerTest {
     }
 
     @Test
+    fun `a partial delta does not reorder unrelated saved searches`() = withHarness {
+        listOf("A", "B", "C").forEach { savedSearchRepository.upsert(1L, it, null, null) }
+
+        // A v2 delta carries only the searches that changed; its position among the listed ones must
+        // not move the others. Old code renumbered the payload first, turning [A, B, C] into [B, A, C].
+        savedSearchRestorer.restoreSavedSearches(
+            listOf(BackupSavedSearch(name = "B", query = "updated", source = 1L, order = 1)),
+            orderIsComplete = false,
+        )
+
+        val row = savedSearchRepository.getBySourceId(1L).single { it.name == "B" }
+        row.query shouldBe "updated"
+        savedSearchRepository.getBySourceId(1L).map { it.name } shouldBe listOf("A", "B", "C")
+    }
+
+    @Test
     fun `the saved search backup carries the stored order`() = withHarness {
         val ids = listOf("A", "B", "C").map { savedSearchRepository.upsert(1L, it, null, null) }
         savedSearchRepository.updateAllOrders(ids.reversed(), 1L)

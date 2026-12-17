@@ -82,6 +82,7 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
                     options,
                     // KUN -->
                     replacesMangaCategories = inputData.replacesMangaCategories(),
+                    savedSearchOrderComplete = inputData.savedSearchOrderComplete(),
                     // KUN <--
                 )
             }
@@ -130,11 +131,20 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             // KUN -->
             removeMissingChaptersBefore: Long? = null,
             replacesMangaCategories: Boolean = false,
+            savedSearchOrderComplete: Boolean = true,
             // KUN <--
         ) {
             // SY -->
             // KUN -->
-            enqueue(workManager, uri, options, sync, removeMissingChaptersBefore, replacesMangaCategories)
+            enqueue(
+                workManager,
+                uri,
+                options,
+                sync,
+                removeMissingChaptersBefore,
+                replacesMangaCategories,
+                savedSearchOrderComplete,
+            )
             // KUN <--
             // SY <--
         }
@@ -155,6 +165,7 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             // KUN -->
             removeMissingChaptersBefore: Long? = null,
             replacesMangaCategories: Boolean = false,
+            savedSearchOrderComplete: Boolean = true,
             // KUN <--
         ): Boolean {
             // KUN -->
@@ -165,6 +176,7 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
                 sync,
                 removeMissingChaptersBefore,
                 replacesMangaCategories,
+                savedSearchOrderComplete,
             )
             // KUN <--
             val own = context.workManager.getWorkInfoByIdFlow(request.id)
@@ -185,6 +197,7 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
             // KUN -->
             removeMissingChaptersBefore: Long?,
             replacesMangaCategories: Boolean,
+            savedSearchOrderComplete: Boolean,
             // KUN <--
         ): OneTimeWorkRequest {
             // KUN -->
@@ -194,6 +207,7 @@ class BackupRestoreWorker(private val context: Context, workerParams: WorkerPara
                 sync = sync,
                 replacesMangaCategories = replacesMangaCategories,
                 removeMissingChaptersBefore = removeMissingChaptersBefore,
+                savedSearchOrderComplete = savedSearchOrderComplete,
             )
             // KUN <--
             val request = OneTimeWorkRequestBuilder<BackupRestoreWorker>()
@@ -223,6 +237,7 @@ private const val OPTIONS_KEY = "options" // BooleanArray
 // KUN -->
 private const val REPLACES_MANGA_CATEGORIES_KEY = "replaces_manga_categories" // Boolean
 private const val REMOVE_MISSING_CHAPTERS_BEFORE_KEY = "remove_missing_chapters_before" // Long (epoch seconds, 0 = disabled)
+private const val SAVED_SEARCH_ORDER_COMPLETE_KEY = "saved_search_order_complete" // Boolean
 
 internal fun restoreInputData(
     uri: String,
@@ -230,13 +245,16 @@ internal fun restoreInputData(
     sync: Boolean,
     replacesMangaCategories: Boolean,
     removeMissingChaptersBefore: Long? = null,
+    savedSearchOrderComplete: Boolean = true,
 ): Data = workDataOf(
     LOCATION_URI_KEY to uri,
     SYNC_KEY to sync,
     REPLACES_MANGA_CATEGORIES_KEY to replacesMangaCategories,
     OPTIONS_KEY to options.asBooleanArray(),
     REMOVE_MISSING_CHAPTERS_BEFORE_KEY to (removeMissingChaptersBefore ?: 0L),
+    SAVED_SEARCH_ORDER_COMPLETE_KEY to savedSearchOrderComplete,
 )
 
 internal fun Data.replacesMangaCategories(): Boolean = getBoolean(REPLACES_MANGA_CATEGORIES_KEY, false)
+internal fun Data.savedSearchOrderComplete(): Boolean = getBoolean(SAVED_SEARCH_ORDER_COMPLETE_KEY, true)
 // KUN <--

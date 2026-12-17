@@ -5,6 +5,7 @@ import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -99,5 +100,18 @@ class SyncServiceMergeTest {
         val remote = manga(favorite = false, version = 3, favoriteModifiedAt = 100)
 
         mergedManga(local, remote).favorite shouldBe false
+    }
+
+    @Test
+    fun `a merged saved search keeps local content and takes the remote order`() {
+        val local = BackupSavedSearch(name = "Reading", query = "local", filterList = "[]", source = 7L, order = 0)
+        val remote = BackupSavedSearch(name = "Reading", query = "remote", filterList = "[]", source = 7L, order = 3)
+
+        val merged = service.merge(
+            local = Backup(backupSavedSearches = listOf(local)),
+            remote = Backup(backupSavedSearches = listOf(remote)),
+        )
+
+        merged.backup!!.backupSavedSearches.single() shouldBe local.copy(order = 3)
     }
 }

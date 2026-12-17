@@ -122,9 +122,46 @@ WHERE manga_id IN :mangaIds
 ORDER BY manga_id, remote_url;
 
 getChapterSummaryByMangaId:
-SELECT count(*) AS total, max(CAST(remote_number AS REAL)) AS latestChapterNumber
+-- KUN -->
+-- Parses lettered chapter numbers the same way `merged.sq` and ChapterRecognition do: a trailing
+-- a-i without a decimal point counts as tenths (`10a` = 10.1), otherwise CAST to REAL; an
+-- unrecognized number is NULL and excluded by `max`.
+SELECT
+    count(*) AS total,
+    max(
+        CAST(
+            CASE
+                WHEN trim(remote_number) = '' THEN NULL
+                WHEN substr(trim(remote_number), -1) GLOB '[a-z]'
+                    AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) GLOB '[0-9]*'
+                    AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+                    AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*.'
+                    AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+                THEN CAST(substr(trim(remote_number), 1, length(trim(remote_number)) - 1) AS REAL)
+                    + CASE
+                        WHEN substr(trim(remote_number), -1) BETWEEN 'a' AND 'i'
+                            AND instr(trim(remote_number), '.') = 0
+                        THEN (unicode(substr(trim(remote_number), -1)) - unicode('a') + 1) / 10.0
+                        ELSE 0.0
+                    END
+                WHEN trim(remote_number) NOT GLOB '*[^0-9.]*'
+                    AND trim(remote_number) GLOB '[0-9]*'
+                    AND trim(remote_number) NOT GLOB '*.'
+                    AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+                THEN CAST(trim(remote_number) AS REAL)
+                WHEN substr(trim(remote_number), 1, 1) = '-'
+                    AND substr(trim(remote_number), 2) NOT GLOB '*[^0-9.]*'
+                    AND substr(trim(remote_number), 2) GLOB '[0-9]*'
+                    AND substr(trim(remote_number), 2) NOT GLOB '*.'
+                    AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+                THEN CAST(trim(remote_number) AS REAL)
+                ELSE NULL
+            END
+        AS REAL)
+    ) AS latestChapterNumber
 FROM chapter
 WHERE manga_id = :mangaId;
+-- KUN <--
 
 getScanlatorsByMangaId:
 SELECT DISTINCT remote_scanlators

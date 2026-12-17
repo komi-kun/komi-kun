@@ -206,11 +206,10 @@ class MigrateDialogViewModel(
             return stillCurrent
             // KMK -->
         } catch (_: Throwable) {
-            val stillCurrent = state.value.matches(current, target)
-            if (stillCurrent) {
+            if (state.value.matches(current, target)) {
                 state.update { it.copy(isMigrating = false, isMigrated = false) }
             }
-            return stillCurrent
+            return false
             // KMK <--
         }
     }

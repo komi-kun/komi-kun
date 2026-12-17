@@ -18,6 +18,9 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterConfig
+import komikun.titlefilter.TitleFilterPattern
+import komikun.titlefilter.TitleFilterPatternType
 import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -244,6 +247,80 @@ class SearchViewModelTest {
     }
 
     @Test
+    fun `a title derived search filters per source while a manual query is sent verbatim`() = runBlocking<Unit> {
+        val titlePreferences = TitleFilterPreferences(InMemoryPreferenceStore())
+        titlePreferences.setGlobalConfig(
+            TitleFilterConfig(
+                patterns = listOf(TitleFilterPattern(TitleFilterPatternType.PREFIX, "Global ")),
+            ),
+        )
+        titlePreferences.setSourceConfig(
+            1_000L,
+            TitleFilterConfig(
+                patterns = listOf(TitleFilterPattern(TitleFilterPatternType.SUFFIX, " (Local)")),
+            ),
+        )
+        titlePreferences.setSourceOverrideEnabled(1_000L, true)
+
+        val seen = mutableMapOf<Long, String>()
+        val sources = listOf(1_000L, 1_001L).map { id ->
+            FakeSource(
+                id = id,
+                name = "Source $id",
+                lang = "en",
+                fails = false,
+                throwsError = false,
+                paths = listOf("/manga/$id"),
+                pinned = false,
+            ) { query -> seen[id] = query }
+        }
+
+        val titleDerived = TestSearchViewModel(
+            sources = sources,
+            preferences = sourcePreferences(pinnedIds = emptySet()),
+            initialState = SearchViewModel.State(
+                searchQuery = "Global Title (Local)",
+                sourceFilter = SourceFilter.All,
+                titleDerived = true,
+            ),
+            titleFilterPreferences = titlePreferences,
+        )
+        titleDerived.search()
+        withTimeout(10.seconds) { titleDerived.state.first { it.progress == 2 } }
+
+        // Source 1000 has an override (strip the suffix), 1001 falls back to the global prefix rule.
+        seen[1_000L] shouldBe "Global Title"
+        seen[1_001L] shouldBe "Title (Local)"
+
+        val manualSeen = mutableMapOf<Long, String>()
+        val manualSources = listOf(1_000L, 1_001L).map { id ->
+            FakeSource(
+                id = id,
+                name = "Source $id",
+                lang = "en",
+                fails = false,
+                throwsError = false,
+                paths = listOf("/manga/$id"),
+                pinned = false,
+            ) { query -> manualSeen[id] = query }
+        }
+        val manual = TestSearchViewModel(
+            sources = manualSources,
+            preferences = sourcePreferences(pinnedIds = emptySet()),
+            initialState = SearchViewModel.State(
+                searchQuery = "Global Title (Local)",
+                sourceFilter = SourceFilter.All,
+                titleDerived = false,
+            ),
+            titleFilterPreferences = titlePreferences,
+        )
+        manual.search()
+        withTimeout(10.seconds) { manual.state.first { it.progress == 2 } }
+
+        manualSeen.values.toSet() shouldBe setOf("Global Title (Local)")
+    }
+
+    @Test
     fun `disabled sources are left out, and a pinned source counts only while it is enabled`() = runBlocking<Unit> {
         val sources = createSources { _, _ -> }
         val pinned = sources.filter { it.pinned }
@@ -298,7 +375,10 @@ class SearchViewModelTest {
         preferences: SourcePreferences = sourcePreferences(
             pinnedIds = sources.filter { it.pinned }.map { "${it.id}" }.toSet(),
         ),
+        initialState: SearchViewModel.State = SearchViewModel.State(),
+        titleFilterPreferences: TitleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
     ) : SearchViewModel(
+        initialState = initialState,
         sourcePreferences = preferences,
         sourceManager = mockk {
             coEvery { getVisibleSources() } returns sources
@@ -312,7 +392,7 @@ class SearchViewModelTest {
         sourceCategoryRepository = mockk<SourceCategoryRepository> {
             every { getCategoriesAsFlow() } returns emptyFlow()
         },
-        titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
+        titleFilterPreferences = titleFilterPreferences,
     ) {
         val sortCount = AtomicInteger()
 

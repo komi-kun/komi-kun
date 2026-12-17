@@ -2,11 +2,16 @@
 // KUN -->
 package komikun.hitomi
 
+import android.content.Context
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.all.Hitomi
 import exh.metadata.metadata.HitomiSearchMetadata
 import io.kotest.matchers.shouldBe
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import java.io.File
@@ -58,6 +63,20 @@ class HitomiSourceUrlTest {
         Hitomi.delegateGalleryUrl("/manga/not-a-number.html") shouldBe null
 
         HitomiSearchMetadata.canonicalUrl(Hitomi.delegateGalleryUrl(canonical)!!) shouldBe canonical
+    }
+
+    @Test
+    fun `get manga update without details canonicalises the returned manga url`(): Unit = runBlocking {
+        val delegate = mockk<HttpSource>(relaxed = true) {
+            every { versionId } returns 1
+            every { lang } returns "en"
+        }
+        val source = Hitomi(delegate, mockk<Context>(relaxed = true))
+        val manga = SManga.create().apply { url = "/manga/some-slug-123.html" }
+
+        val update = source.getMangaUpdate(manga, emptyList(), fetchDetails = false, fetchChapters = false)
+
+        update.manga().url shouldBe "https://hitomi.la/galleries/123.html"
     }
 
     @Test

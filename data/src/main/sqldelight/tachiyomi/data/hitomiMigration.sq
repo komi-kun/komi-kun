@@ -24,6 +24,106 @@ WHERE id = :dropId;
 mergeMergedChapterFields:
 UPDATE chapter
 SET
+    remote_name = coalesce(
+        nullif(chapter.remote_name, ''),
+        (
+            SELECT nullif(D.remote_name, '') FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        ),
+        chapter.remote_name
+    ),
+    remote_scanlators = coalesce(
+        nullif(nullif(chapter.remote_scanlators, ''), '[]'),
+        (
+            SELECT nullif(nullif(D.remote_scanlators, ''), '[]') FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        ),
+        chapter.remote_scanlators
+    ),
+    remote_volume = coalesce(
+        chapter.remote_volume,
+        (
+            SELECT D.remote_volume FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_number = coalesce(
+        chapter.remote_number,
+        (
+            SELECT D.remote_number FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_order = coalesce(
+        chapter.remote_order,
+        (
+            SELECT D.remote_order FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_memo = coalesce(
+        CASE WHEN CAST(chapter.remote_memo AS TEXT) NOT IN ('', '{}') THEN chapter.remote_memo END,
+        (
+            SELECT CASE WHEN CAST(D.remote_memo AS TEXT) NOT IN ('', '{}') THEN D.remote_memo END
+            FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        ),
+        chapter.remote_memo
+    ),
+    remote_language = coalesce(
+        chapter.remote_language,
+        (
+            SELECT D.remote_language FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_content_access = coalesce(
+        chapter.remote_content_access,
+        (
+            SELECT D.remote_content_access FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_unlock_at = coalesce(
+        chapter.remote_unlock_at,
+        (
+            SELECT D.remote_unlock_at FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_note = coalesce(
+        chapter.remote_note,
+        (
+            SELECT D.remote_note FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_thumbnail = coalesce(
+        chapter.remote_thumbnail,
+        (
+            SELECT D.remote_thumbnail FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        )
+    ),
+    remote_stats = coalesce(
+        CASE WHEN chapter.remote_stats NOT IN ('', '{}') THEN chapter.remote_stats END,
+        (
+            SELECT CASE WHEN D.remote_stats NOT IN ('', '{}') THEN D.remote_stats END
+            FROM chapter D
+            WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+        ),
+        chapter.remote_stats
+    ),
+    remote_has_music = max(
+        chapter.remote_has_music,
+        coalesce(
+            (
+                SELECT D.remote_has_music FROM chapter D
+                WHERE D.manga_id = :dropId AND D.remote_url = chapter.remote_url
+            ),
+            0
+        )
+    ),
     user_read = (
         SELECT C.user_read FROM chapter C
         WHERE (C.manga_id = :keepId OR C.manga_id = :dropId)
@@ -227,6 +327,14 @@ SELECT :keepId, chapter_sort_mode, info_manga_id, copy_read_state
 FROM merge
 WHERE manga_id = :dropId;
 
+mergeKeepMergeInfo:
+UPDATE merge
+SET info_manga_id = coalesce(
+    info_manga_id,
+    (SELECT D.info_manga_id FROM merge D WHERE D.manga_id = :dropId)
+)
+WHERE manga_id = :keepId;
+
 copyDropMergeEntries:
 INSERT OR IGNORE INTO merged_entry(
     merge_id, manga_id, fetch_chapter_updates, download_chapters, chapter_priority
@@ -260,6 +368,102 @@ WHERE manga_id = :dropId;
 mergeMangaUserFields:
 UPDATE manga
 SET
+    remote_title = coalesce(
+        CASE WHEN remote_title != '' THEN remote_title END,
+        (SELECT CASE WHEN D.remote_title != '' THEN D.remote_title END FROM manga D WHERE D.id = :dropId),
+        remote_title,
+        ''
+    ),
+    remote_author = coalesce(remote_author, (SELECT D.remote_author FROM manga D WHERE D.id = :dropId)),
+    remote_artist = coalesce(remote_artist, (SELECT D.remote_artist FROM manga D WHERE D.id = :dropId)),
+    remote_description = coalesce(
+        remote_description,
+        (SELECT D.remote_description FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_genre = coalesce(remote_genre, (SELECT D.remote_genre FROM manga D WHERE D.id = :dropId)),
+    remote_status = coalesce(remote_status, (SELECT D.remote_status FROM manga D WHERE D.id = :dropId)),
+    remote_cover = coalesce(
+        nullif(remote_cover, ''),
+        (SELECT D.remote_cover FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_update_strategy = coalesce(
+        remote_update_strategy,
+        (SELECT D.remote_update_strategy FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_memo = coalesce(
+        CASE WHEN CAST(remote_memo AS TEXT) NOT IN ('', '{}') THEN remote_memo END,
+        (
+            SELECT CASE WHEN CAST(D.remote_memo AS TEXT) NOT IN ('', '{}') THEN D.remote_memo END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_memo
+    ),
+    remote_alt_titles = coalesce(
+        CASE WHEN remote_alt_titles NOT IN ('', '[]') THEN remote_alt_titles END,
+        (
+            SELECT CASE WHEN D.remote_alt_titles NOT IN ('', '[]') THEN D.remote_alt_titles END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_alt_titles,
+        '[]'
+    ),
+    remote_banner = coalesce(remote_banner, (SELECT D.remote_banner FROM manga D WHERE D.id = :dropId)),
+    remote_language = coalesce(remote_language, (SELECT D.remote_language FROM manga D WHERE D.id = :dropId)),
+    remote_original_language = coalesce(
+        remote_original_language,
+        (SELECT D.remote_original_language FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_content_rating = coalesce(
+        remote_content_rating,
+        (SELECT D.remote_content_rating FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_rating = coalesce(remote_rating, (SELECT D.remote_rating FROM manga D WHERE D.id = :dropId)),
+    remote_reading_mode = coalesce(
+        remote_reading_mode,
+        (SELECT D.remote_reading_mode FROM manga D WHERE D.id = :dropId)
+    ),
+    remote_external_links = coalesce(
+        CASE WHEN remote_external_links NOT IN ('', '[]') THEN remote_external_links END,
+        (
+            SELECT CASE WHEN D.remote_external_links NOT IN ('', '[]') THEN D.remote_external_links END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_external_links,
+        '[]'
+    ),
+    remote_extra_info = coalesce(
+        CASE WHEN remote_extra_info NOT IN ('', '[]') THEN remote_extra_info END,
+        (
+            SELECT CASE WHEN D.remote_extra_info NOT IN ('', '[]') THEN D.remote_extra_info END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_extra_info,
+        '[]'
+    ),
+    remote_trackers = coalesce(
+        CASE WHEN remote_trackers NOT IN ('', '{}') THEN remote_trackers END,
+        (
+            SELECT CASE WHEN D.remote_trackers NOT IN ('', '{}') THEN D.remote_trackers END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_trackers,
+        '{}'
+    ),
+    remote_stats = coalesce(
+        CASE WHEN remote_stats NOT IN ('', '{}') THEN remote_stats END,
+        (
+            SELECT CASE WHEN D.remote_stats NOT IN ('', '{}') THEN D.remote_stats END
+            FROM manga D
+            WHERE D.id = :dropId
+        ),
+        remote_stats,
+        '{}'
+    ),
     user_favorite_at = coalesce(
         user_favorite_at,
         (SELECT D.user_favorite_at FROM manga D WHERE D.id = :dropId)
@@ -279,14 +483,27 @@ SET
         WHERE (D.id = :keepId OR D.id = :dropId)
         ORDER BY D.user_chapter_flags DESC LIMIT 1
     ),
+    state_chapter_last_update = (
+        SELECT max(D.state_chapter_last_update) FROM manga D
+        WHERE (D.id = :keepId OR D.id = :dropId)
+    ),
+    state_chapter_next_update = (
+        SELECT max(D.state_chapter_next_update) FROM manga D
+        WHERE (D.id = :keepId OR D.id = :dropId)
+    ),
+    state_chapter_fetch_interval = coalesce(
+        CASE WHEN state_chapter_fetch_interval != 0 THEN state_chapter_fetch_interval END,
+        (SELECT D.state_chapter_fetch_interval FROM manga D WHERE D.id = :dropId),
+        state_chapter_fetch_interval,
+        0
+    ),
     state_cover_last_modified = (
         SELECT D.state_cover_last_modified FROM manga D
         WHERE (D.id = :keepId OR D.id = :dropId)
         ORDER BY D.state_cover_last_modified DESC LIMIT 1
     ),
-    remote_cover = coalesce(
-        nullif(remote_cover, ''),
-        (SELECT D.remote_cover FROM manga D WHERE D.id = :dropId)
+    state_initialized = (
+        SELECT max(D.state_initialized) FROM manga D WHERE (D.id = :keepId OR D.id = :dropId)
     ),
     favorite_modified_at = (
         SELECT max(D.favorite_modified_at) FROM manga D WHERE (D.id = :keepId OR D.id = :dropId)
@@ -315,6 +532,32 @@ SET
     user_genre = coalesce(user_genre, (SELECT D.user_genre FROM manga D WHERE D.id = :dropId)),
     user_status = coalesce(user_status, (SELECT D.user_status FROM manga D WHERE D.id = :dropId))
 WHERE id = :keepId;
+
+getPendingHistoryDeletionsBySources:
+SELECT id, source_id, manga_url, chapter_url, removed_at_ms
+FROM pending_history_deletion
+WHERE source_id IN :sourceIds;
+
+updatePendingHistoryDeletion:
+UPDATE pending_history_deletion
+SET source_id = :sourceId,
+    manga_url = :mangaUrl,
+    removed_at_ms = :removedAtMs
+WHERE id = :id;
+
+deletePendingHistoryDeletionsByIds:
+DELETE FROM pending_history_deletion
+WHERE id IN :ids;
+
+mergeSourceCategoryAssignments:
+INSERT OR IGNORE INTO source_category_assignment(source_id, category_id)
+SELECT :newId, category_id
+FROM source_category_assignment
+WHERE source_id = :oldId;
+
+deleteSourceCategoryAssignments:
+DELETE FROM source_category_assignment
+WHERE source_id = :oldId;
 
 repointCollidedSavedSearchFeeds:
 UPDATE feed_saved_search

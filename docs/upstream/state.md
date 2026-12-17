@@ -131,8 +131,8 @@ after the Renovate filter excludes 15 Renovate-authored commits in the same rang
 komikku 12, including komikku `3c20b27c2e`). All are audited with an `AI checked 2026-12-17` note:
 **41 ported** as 41 upstream picks (each with its `(cherry picked from commit …)` trailer) plus 2
 formatting follow-ups (`59d4f9f988`, `47b79514bc`) on the branch — the branch tip at this update
-has **46** commits over `2d0595bff8` (41 upstream picks, 2 formatting follow-ups, 2 review fixes, 1
-docs commit; 44 at the docs commit before the review fixes) —
+has **47** upstream commits over `2d0595bff8` (41 upstream picks, 2 formatting follow-ups, 2 review
+fixes, 2 docs commits) —
 **24 already present** in the fork, and **3 `X`** (`e432937015`, `01ef70abfd`, `d8119342ea`, §5). No
 new row is `?` or blank, and there are no substantive deferrals.
 

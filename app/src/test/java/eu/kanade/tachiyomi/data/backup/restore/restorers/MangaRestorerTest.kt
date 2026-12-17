@@ -96,6 +96,45 @@ class MangaRestorerTest {
     }
 
     @Test
+    fun `restore forwards replaces categories only for an answer that lists none`() = runTest {
+        val restorer = createRestorer(isSync = true)
+        coEvery { getCategories.await() } returns emptyList()
+        val entriesSlot = slot<List<RestoredManga>>()
+        coEvery {
+            restoreRepository.restoreManga(
+                capture(entriesSlot),
+                isSync = true,
+                restoreCategories = true,
+                update = any(),
+            )
+        } returns Unit
+
+        val empty = BackupManga(url = "/test/1", title = "Test Manga", categories = emptyList())
+        restorer.restore(
+            backupMangas = listOf(empty),
+            backupCategories = emptyList(),
+            replacesCategories = true,
+        )
+        assertEquals(true, entriesSlot.captured.single().replacesCategories)
+
+        restorer.restore(
+            backupMangas = listOf(empty),
+            backupCategories = emptyList(),
+            replacesCategories = false,
+        )
+        assertEquals(false, entriesSlot.captured.single().replacesCategories)
+
+        val withCategory = BackupManga(url = "/test/2", title = "Test Manga", categories = listOf(0L))
+        restorer.restore(
+            backupMangas = listOf(withCategory),
+            backupCategories = emptyList(),
+            replacesCategories = true,
+        )
+        // An answer that names a category must never be taken to say the manga has none.
+        assertEquals(false, entriesSlot.captured.single().replacesCategories)
+    }
+
+    @Test
     fun `restore forwards the chapter pruning snapshot to the repository`() = runTest {
         val restorer = createRestorer(isSync = true)
         restorer.removeMissingChaptersBefore = 1_000L

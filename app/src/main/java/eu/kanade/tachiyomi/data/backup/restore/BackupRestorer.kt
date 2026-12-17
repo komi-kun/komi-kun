@@ -116,6 +116,7 @@ class BackupRestorer(
 
     // KUN -->
     private var replacesMangaCategories = false
+    private var savedSearchOrderComplete = true
     // KUN <--
 
     suspend fun restore(
@@ -123,10 +124,12 @@ class BackupRestorer(
         options: RestoreOptions,
         // KUN -->
         replacesMangaCategories: Boolean = false,
+        savedSearchOrderComplete: Boolean = true,
         // KUN <--
     ) {
         // KUN -->
         this.replacesMangaCategories = restoreReplacesMangaCategories(isSync, options, replacesMangaCategories)
+        this.savedSearchOrderComplete = savedSearchOrderComplete
         // KUN <--
         val startTime = System.currentTimeMillis()
 
@@ -283,7 +286,9 @@ class BackupRestorer(
         // KMK <--
     ) = launch {
         ensureActive()
-        savedSearchRestorer.restoreSavedSearches(backupSavedSearches)
+        // KUN -->
+        savedSearchRestorer.restoreSavedSearches(backupSavedSearches, orderIsComplete = savedSearchOrderComplete)
+        // KUN <--
         // KMK -->
         feedRestorer.restoreFeeds(backupFeeds)
         // KMK <--

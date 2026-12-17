@@ -52,5 +52,26 @@ class RestoreMangaCategoriesTest {
         assertEquals(false, notAsked.replacesMangaCategories())
         assertEquals(false, androidx.work.Data.EMPTY.replacesMangaCategories())
     }
+
+    @Test
+    fun `a partial saved search order is carried to the restore worker and defaults to complete`() {
+        val partial = restoreInputData(
+            "file:///backup",
+            RestoreOptions(),
+            sync = true,
+            replacesMangaCategories = false,
+            savedSearchOrderComplete = false,
+        )
+        val complete = restoreInputData(
+            "file:///backup",
+            RestoreOptions(),
+            sync = true,
+            replacesMangaCategories = false,
+        )
+
+        assertEquals(false, partial.savedSearchOrderComplete())
+        assertEquals(true, complete.savedSearchOrderComplete())
+        assertEquals(true, androidx.work.Data.EMPTY.savedSearchOrderComplete())
+    }
 }
 // KUN <--

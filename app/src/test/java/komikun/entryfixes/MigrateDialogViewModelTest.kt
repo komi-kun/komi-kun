@@ -5,6 +5,7 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -63,6 +64,21 @@ class MigrateDialogViewModelTest {
         viewModel.state.value.selectedFlags shouldBe selectedA
         viewModel.state.value.isMigrated shouldBe false
         viewModel.state.value.visibleFor(currentB, targetB) shouldBe null
+    }
+
+    @Test
+    fun `a failed migration resets state and reports incomplete so the dialog stays open`() = runTest {
+        val viewModel = viewModel()
+        val current = manga(1L)
+        val target = manga(2L)
+        coEvery { migrateManga.invoke(any(), any(), any(), any(), any()) } throws IllegalStateException("boom")
+
+        viewModel.init(current, target)
+        viewModel.migrateManga(current, target, replace = true) shouldBe false
+
+        viewModel.state.value.matches(current, target) shouldBe true
+        viewModel.state.value.isMigrating shouldBe false
+        viewModel.state.value.isMigrated shouldBe false
     }
 
     @Test

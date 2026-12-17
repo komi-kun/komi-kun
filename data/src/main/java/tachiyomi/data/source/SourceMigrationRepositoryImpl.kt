@@ -40,6 +40,17 @@ class SourceMigrationRepositoryImpl(
         val newRows = database.hitomiMigrationQueries
             .getMangaIdentitiesBySource(newId)
             .awaitAsList()
+        val pendingHistoryRows = database.hitomiMigrationQueries
+            .getPendingHistoryDeletionsBySources(listOf(oldId, newId)) { id, sourceId, mangaUrl, chapterUrl, removedAtMs ->
+                PendingHistoryDeletionRow(
+                    id = id,
+                    sourceId = sourceId,
+                    mangaUrl = mangaUrl,
+                    chapterUrl = chapterUrl,
+                    removedAtMs = removedAtMs,
+                )
+            }
+            .awaitAsList()
 
         // Both sources can carry any legacy URL form of the same gallery. Group every row by the
         // canonical gallery URL it will end on and pick the favourite, else the older, row as the
@@ -56,6 +67,13 @@ class SourceMigrationRepositoryImpl(
             if (keep.source_id != newId || keep.remote_url != canonicalUrl) {
                 moves += Triple(keep.id, newId, canonicalUrl)
             }
+        }
+        // Queued SyncYomi v2 history tombstones are keyed on (source_id, manga_url, chapter_url), so
+        // they follow the same canonicalisation and source move; colliding keys collapse to one row
+        // with the latest removal time. A row already under the target source with the canonical
+        // URL keeps its id.
+        val pendingHistoryGroups = pendingHistoryRows.groupBy { row ->
+            Triple(newId, HitomiSearchMetadata.canonicalUrl(row.mangaUrl), row.chapterUrl)
         }
 
         database.transaction {
@@ -76,12 +94,38 @@ class SourceMigrationRepositoryImpl(
                 )
             }
 
+            pendingHistoryGroups.forEach { (target, rows) ->
+                val (targetSourceId, canonicalUrl, _) = target
+                val keep = rows
+                    .firstOrNull { it.sourceId == targetSourceId && it.mangaUrl == canonicalUrl }
+                    ?: rows.minBy { it.id }
+                val removedAtMs = rows.maxOf { it.removedAtMs }
+                if (
+                    keep.sourceId != targetSourceId ||
+                    keep.mangaUrl != canonicalUrl ||
+                    keep.removedAtMs != removedAtMs
+                ) {
+                    queries.updatePendingHistoryDeletion(
+                        sourceId = targetSourceId,
+                        mangaUrl = canonicalUrl,
+                        removedAtMs = removedAtMs,
+                        id = keep.id,
+                    )
+                }
+                val dropIds = rows.filter { it.id != keep.id }.map { it.id }
+                if (dropIds.isNotEmpty()) {
+                    queries.deletePendingHistoryDeletionsByIds(dropIds)
+                }
+            }
+
             // A saved search is also unique on (source, name): move the feeds off a colliding old
             // search before dropping it, then move the remaining searches and every feed source.
             queries.repointCollidedSavedSearchFeeds(newId = newId, oldId = oldId)
             queries.deleteCollidedOldSavedSearches(newId = newId, oldId = oldId)
             queries.moveOldSavedSearches(newId = newId, oldId = oldId)
             queries.moveOldFeedSources(newId = newId, oldId = oldId)
+            queries.mergeSourceCategoryAssignments(newId = newId, oldId = oldId)
+            queries.deleteSourceCategoryAssignments(oldId = oldId)
 
             executeDdl(CREATE_SYNC_TRIGGERS)
         }
@@ -119,6 +163,7 @@ class SourceMigrationRepositoryImpl(
 
         queries.repointMergeInfo(keepId = keepId, dropId = dropId)
         queries.copyDropMergeSettings(keepId = keepId, dropId = dropId)
+        queries.mergeKeepMergeInfo(keepId = keepId, dropId = dropId)
         queries.copyDropMergeEntries(keepId = keepId, dropId = dropId)
         queries.repointMergedEntriesChild(keepId = keepId, dropId = dropId)
         queries.deleteDropMergedEntriesChild(dropId = dropId)
@@ -128,6 +173,14 @@ class SourceMigrationRepositoryImpl(
         queries.mergeMangaUserFields(keepId = keepId, dropId = dropId)
         queries.deleteMergedManga(dropId = dropId)
     }
+
+    private data class PendingHistoryDeletionRow(
+        val id: Long,
+        val sourceId: Long,
+        val mangaUrl: String,
+        val chapterUrl: String,
+        val removedAtMs: Long,
+    )
 
     private companion object {
         // The sync/version triggers dropped around the merge; SQLDelight cannot express their

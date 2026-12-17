@@ -318,7 +318,7 @@ class Hitomi(
                 details.copy(url = HitomiSearchMetadata.canonicalUrl(details.url))
             }
         } else {
-            manga
+            manga.copy(url = HitomiSearchMetadata.canonicalUrl(manga.url))
         }
         return SMangaUpdate(updatedManga, { update.chapters() }, update.related)
     }

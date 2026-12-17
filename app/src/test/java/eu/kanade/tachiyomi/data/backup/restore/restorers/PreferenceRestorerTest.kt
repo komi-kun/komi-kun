@@ -452,6 +452,25 @@ class PreferenceRestorerTest {
         assertEquals(true, restored.isSourceOverrideEnabled(9L))
         assertEquals(source, restored.sourceConfig(9L))
     }
+
+    @Test
+    fun `a title filter key present locally with another type is not overwritten`() = runTest {
+        val key = TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS
+        val original = InMemoryPreferenceStore.InMemoryPreference(key, 3, 0)
+        val target = InMemoryPreferenceStore(sequenceOf(original))
+
+        restorer(target).restorePreferences(
+            listOf(BackupPreference(key, BooleanPreferenceValue(true))),
+            target,
+            backupCategories = null,
+            options = RestoreOptions(),
+            isAppPreferences = true,
+        )
+
+        // The generic type guard governs title-filter keys like every other preference; the key
+        // prefix is not a reason to write a Boolean over a value stored with another type.
+        assertEquals("3", (target.getAll()[key] as InMemoryPreferenceStore.InMemoryPreference<*>).get().toString())
+    }
 }
 
 /**

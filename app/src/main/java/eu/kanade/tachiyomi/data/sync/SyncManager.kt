@@ -907,6 +907,9 @@ class SyncManager(
                     serverFeatures = serverFeatures,
                     serverKnownFieldKinds = serverKnownFieldKinds,
                 ),
+                // A v2 delta only carries the saved searches that changed, so its order values
+                // must not renumber the searches it leaves out.
+                savedSearchOrderComplete = !result.protocolV2 || full,
                 // KUN <--
             )
             // SY <--

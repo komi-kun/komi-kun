@@ -1022,6 +1022,38 @@ class MigrationTest {
     }
     // KUN <--
 
+    // KUN -->
+    /**
+     * Ported SY commits 23cdd4381d and 17fc66c7b8 live in 73.sqm and 74.sqm (renumbered because the
+     * fork's 54.sqm is unrelated). Upgrading past them must add the merge column and the chapter
+     * indexes without depending on a rebuild.
+     */
+    @Test
+    fun `migrations 73 and 74 add the merge column and chapter indexes`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-indexes-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                Database.Schema.migrate(driver, 49L, 73L).await()
+                driver.columnCount("merge", "copy_read_state") shouldBe 0
+                ("merged_entry_manga_id_index" in driver.indexList("merged_entry").map { it.first }) shouldBe false
+                ("chapter_remote_url_index" in driver.indexList("chapter").map { it.first }) shouldBe false
+                ("chapter_manga_id_last_modified_at_index" in driver.indexList("chapter").map { it.first }) shouldBe false
+
+                Database.Schema.migrate(driver, 73L, Database.Schema.version).await()
+
+                driver.columnCount("merge", "copy_read_state") shouldBe 1
+                ("merged_entry_manga_id_index" in driver.indexList("merged_entry").map { it.first }) shouldBe true
+                ("chapter_remote_url_index" in driver.indexList("chapter").map { it.first }) shouldBe true
+                ("chapter_manga_id_last_modified_at_index" in driver.indexList("chapter").map { it.first }) shouldBe true
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",

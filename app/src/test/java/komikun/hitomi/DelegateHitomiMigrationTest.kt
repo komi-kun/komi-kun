@@ -64,6 +64,15 @@ class DelegateHitomiMigrationTest {
                     readerFlags = 4, chapterFlags = 8, coverLastModified = 200,
                     lastModifiedAt = 200, version = 5, remoteCover = "https://drop/cover",
                     userTitle = "Edited",
+                    remoteDescription = "Duplicate description",
+                    remoteMemo = """{"meta":1}""",
+                    remoteAltTitles = """["Alt"]""",
+                    remoteBanner = "https://banner",
+                    remoteLanguage = "ja",
+                    remoteExternalLinks = """[{"url":"e"}]""",
+                    remoteExtraInfo = """["x"]""",
+                    remoteTrackers = """{"t":"1"}""",
+                    remoteStats = """{"views":9}""",
                 )
 
                 // Gallery 222: only the old source has it.
@@ -123,13 +132,16 @@ class DelegateHitomiMigrationTest {
                 driver.execute(
                     null,
                     "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_scanlators, remote_number, remote_content_access, remote_stats, remote_has_music, remote_order, remote_memo, user_read, user_bookmark, user_last_page_read, state_date_fetch, last_modified_at, version, is_syncing) " +
-                        "VALUES (101, 1, '/chapter/collide', 'Chapter', '[]', '1', 0, '{}', 0, 1, CAST('{}' AS BLOB), 0, 0, 0, 100, 0, 1, 0), " +
-                        "(102, 2, '/chapter/collide', 'Chapter', '[]', '1', 0, '{}', 0, 1, CAST('{}' AS BLOB), 1, 1, 3, 0, 0, 2, 0)",
+                        "VALUES (101, 1, '/chapter/collide', 'Keep name', '[]', '1', 0, '{}', 0, 1, CAST('{}' AS BLOB), 0, 0, 0, 100, 0, 1, 0), " +
+                        "(102, 2, '/chapter/collide', 'Drop name', '[\"DropTeam\"]', '1', 1, '{\"p\":5}', 1, 2, CAST('{\"c\":1}' AS BLOB), 1, 1, 3, 0, 0, 2, 0)",
                     0,
                 ).await()
                 driver.execute(
                     null,
-                    "INSERT INTO history(id, manga_id, chapter_id, read_at, read_duration) VALUES (200, 5, 100, 5000, 50)",
+                    "INSERT INTO history(id, manga_id, chapter_id, read_at, read_duration) VALUES " +
+                        "(200, 5, 100, 5000, 50), " +
+                        "(201, 1, 101, 4000, 10), " +
+                        "(202, 2, 102, 6000, 20)",
                     0,
                 ).await()
                 driver.execute(
@@ -145,13 +157,35 @@ class DelegateHitomiMigrationTest {
                 ).await()
                 driver.execute(
                     null,
-                    "INSERT INTO merge(manga_id, chapter_sort_mode, info_manga_id, copy_read_state) VALUES (5, 2, NULL, 1)",
+                    "INSERT INTO merge(manga_id, chapter_sort_mode, info_manga_id, copy_read_state) VALUES (5, 2, 7, 1)",
                     0,
                 ).await()
                 driver.execute(
                     null,
                     "INSERT INTO merged_entry(merge_id, manga_id, fetch_chapter_updates, download_chapters, chapter_priority) " +
                         "VALUES (5, 7, 1, 0, 3)",
+                    0,
+                ).await()
+
+                // Queued history tombstones and source categories keyed on the old source id.
+                driver.execute(
+                    null,
+                    "INSERT INTO pending_history_deletion(source_id, manga_url, chapter_url, removed_at_ms) VALUES " +
+                        "($HITOMI_OLD_ID, '/manga/old-slug-111.html', '/chapter/1', 100), " +
+                        "($delegatedId, '${canonical(111)}', '/chapter/1', 250), " +
+                        "($HITOMI_OLD_ID, '/manga/222.html', '/chapter/8', 300), " +
+                        "($HITOMI_OLD_ID, '/manga/gone-999.html', '/c/999', 50)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO source_category(id, name, `order`) VALUES (1, 'Cat A', 0), (2, 'Cat B', 1)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO source_category_assignment(source_id, category_id) VALUES " +
+                        "($HITOMI_OLD_ID, 1), ($delegatedId, 1), ($HITOMI_OLD_ID, 2)",
                     0,
                 ).await()
 
@@ -213,6 +247,24 @@ class DelegateHitomiMigrationTest {
                 driver.scalarLong("SELECT state_date_fetch FROM chapter WHERE id = 101") shouldBe 100L
                 driver.scalarLong("SELECT user_read FROM chapter WHERE id = 101") shouldBe 1L
                 driver.scalarLong("SELECT count(*) FROM chapter WHERE id = 102") shouldBe 0L
+                driver.scalarString("SELECT remote_name FROM chapter WHERE id = 101") shouldBe "Keep name"
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 101") shouldBe """["DropTeam"]"""
+                driver.scalarLong("SELECT remote_order FROM chapter WHERE id = 101") shouldBe 1L
+                driver.scalarString("SELECT CAST(remote_memo AS TEXT) FROM chapter WHERE id = 101") shouldBe """{"c":1}"""
+                driver.scalarLong("SELECT remote_content_access FROM chapter WHERE id = 101") shouldBe 0L
+                driver.scalarString("SELECT remote_stats FROM chapter WHERE id = 101") shouldBe """{"p":5}"""
+                driver.scalarLong("SELECT remote_has_music FROM chapter WHERE id = 101") shouldBe 1L
+
+                // Duplicate metadata moved to the surviving row.
+                driver.scalarString("SELECT remote_description FROM manga WHERE id = 1") shouldBe "Duplicate description"
+                driver.scalarString("SELECT CAST(remote_memo AS TEXT) FROM manga WHERE id = 1") shouldBe """{"meta":1}"""
+                driver.scalarString("SELECT remote_alt_titles FROM manga WHERE id = 1") shouldBe """["Alt"]"""
+                driver.scalarString("SELECT remote_banner FROM manga WHERE id = 1") shouldBe "https://banner"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 1") shouldBe "ja"
+                driver.scalarString("SELECT remote_external_links FROM manga WHERE id = 1") shouldBe """[{"url":"e"}]"""
+                driver.scalarString("SELECT remote_extra_info FROM manga WHERE id = 1") shouldBe """["x"]"""
+                driver.scalarString("SELECT remote_trackers FROM manga WHERE id = 1") shouldBe """{"t":"1"}"""
+                driver.scalarString("SELECT remote_stats FROM manga WHERE id = 1") shouldBe """{"views":9}"""
 
                 // Gallery 222 moved without a collision.
                 driver.scalarString("SELECT remote_url FROM manga WHERE id = 3") shouldBe canonical(222)
@@ -244,8 +296,39 @@ class DelegateHitomiMigrationTest {
                 driver.scalarLong("SELECT count(*) FROM manga_track WHERE manga_id = 4 AND tracker_id = 1") shouldBe 1L
                 driver.scalarLong("SELECT count(*) FROM merge WHERE manga_id = 4 AND chapter_sort_mode = 2") shouldBe 1L
                 driver.scalarLong("SELECT copy_read_state FROM merge WHERE manga_id = 4") shouldBe 1L
+                driver.scalarLong("SELECT info_manga_id FROM merge WHERE manga_id = 4") shouldBe 7L
                 driver.scalarLong("SELECT count(*) FROM merge WHERE manga_id = 5") shouldBe 0L
                 driver.scalarLong("SELECT count(*) FROM merged_entry WHERE merge_id = 4 AND manga_id = 7") shouldBe 1L
+
+                // A colliding history entry merges the latest read time and sums the durations.
+                driver.scalarLong("SELECT read_at FROM history WHERE id = 201") shouldBe 6000L
+                driver.scalarLong("SELECT read_duration FROM history WHERE id = 201") shouldBe 30L
+                driver.scalarLong("SELECT count(*) FROM history WHERE id = 202") shouldBe 0L
+
+                // Pending history tombstones move to the delegated source, canonicalise the manga URL
+                // and collapse colliding keys with the latest removal time.
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID") shouldBe 0L
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId") shouldBe 3L
+                driver.scalarLong(
+                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
+                        "AND manga_url = '${canonical(111)}' AND chapter_url = '/chapter/1'",
+                ) shouldBe 250L
+                driver.scalarLong(
+                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
+                        "AND manga_url = '${canonical(222)}' AND chapter_url = '/chapter/8'",
+                ) shouldBe 300L
+                driver.scalarLong(
+                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
+                        "AND manga_url = '${canonical(999)}' AND chapter_url = '/c/999'",
+                ) shouldBe 50L
+
+                // Source category assignments move with collision handling.
+                driver.scalarLong("SELECT count(*) FROM source_category_assignment WHERE source_id = $HITOMI_OLD_ID") shouldBe 0L
+                driver.scalarLong("SELECT count(*) FROM source_category_assignment WHERE source_id = $delegatedId") shouldBe 2L
+                driver.scalarLong(
+                    "SELECT count(*) FROM source_category_assignment WHERE source_id = $delegatedId " +
+                        "AND category_id IN (1, 2)",
+                ) shouldBe 2L
 
                 // Saved searches and feeds moved, with the colliding search's feed repointed.
                 driver.scalarLong("SELECT count(*) FROM saved_search WHERE _id = 10") shouldBe 0L
@@ -299,20 +382,36 @@ class DelegateHitomiMigrationTest {
         version: Long,
         remoteCover: String?,
         userTitle: String? = null,
+        remoteDescription: String? = null,
+        remoteMemo: String = "{}",
+        remoteAltTitles: String = "[]",
+        remoteBanner: String? = null,
+        remoteLanguage: String? = null,
+        remoteExternalLinks: String = "[]",
+        remoteExtraInfo: String = "[]",
+        remoteTrackers: String = "{}",
+        remoteStats: String = "{}",
     ) {
         execute(
             null,
             """
             INSERT INTO manga(
-                id, source_id, remote_url, remote_title, remote_status, remote_update_strategy,
-                remote_memo, remote_alt_titles, remote_external_links, remote_extra_info,
-                remote_trackers, remote_stats, user_notes, user_reader_flags, user_chapter_flags,
+                id, source_id, remote_url, remote_title, remote_description, remote_status,
+                remote_update_strategy, remote_memo, remote_alt_titles, remote_banner,
+                remote_language, remote_external_links, remote_extra_info, remote_trackers,
+                remote_stats, user_notes, user_reader_flags, user_chapter_flags,
                 state_chapter_fetch_interval, state_initialized, remote_cover,
                 state_cover_last_modified, last_modified_at, version, is_syncing,
                 user_favorite_at, favorite_modified_at, user_title
             ) VALUES (
-                $id, $sourceId, '${url.replace("'", "''")}', 'Title', 0, 0,
-                CAST('{}' AS BLOB), '[]', '[]', '[]', '{}', '{}',
+                $id, $sourceId, '${url.replace("'", "''")}', 'Title',
+                ${remoteDescription.sql()}, 0, 0, CAST('${remoteMemo.replace("'", "''")}' AS BLOB),
+                '${remoteAltTitles.replace("'", "''")}',
+                ${remoteBanner.sql()}, ${remoteLanguage.sql()},
+                '${remoteExternalLinks.replace("'", "''")}',
+                '${remoteExtraInfo.replace("'", "''")}',
+                '${remoteTrackers.replace("'", "''")}',
+                '${remoteStats.replace("'", "''")}',
                 '${notes.replace("'", "''")}', $readerFlags, $chapterFlags,
                 0, 1, ${remoteCover?.let { "'${it.replace("'", "''")}'" } ?: "NULL"},
                 $coverLastModified, $lastModifiedAt, $version, 0,
@@ -323,6 +422,8 @@ class DelegateHitomiMigrationTest {
             0,
         ).await()
     }
+
+    private fun String?.sql(): String = this?.let { "'${it.replace("'", "''")}'" } ?: "NULL"
 
     private fun SqlDriver.scalarLong(sql: String): Long? =
         executeQuery(
