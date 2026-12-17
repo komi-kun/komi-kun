@@ -73,5 +73,33 @@ class RestoreMangaCategoriesTest {
         assertEquals(true, complete.savedSearchOrderComplete())
         assertEquals(true, androidx.work.Data.EMPTY.savedSearchOrderComplete())
     }
+
+    @Test
+    fun `the worker reads the saved search order flag and the restorer forwards it`() {
+        val worker = java.io.File(
+            "src/main/java/eu/kanade/tachiyomi/data/backup/restore/BackupRestoreWorker.kt",
+        ).readText()
+        val restorer = java.io.File(
+            "src/main/java/eu/kanade/tachiyomi/data/backup/restore/BackupRestorer.kt",
+        ).readText()
+
+        // The worker encodes the flag into its input, decodes it for the restore, and the restorer
+        // forwards it to the saved-search restorer; dropping any hop silently restores a partial
+        // order as complete.
+        assertContains(worker, "savedSearchOrderComplete = savedSearchOrderComplete,")
+        assertContains(worker, "SAVED_SEARCH_ORDER_COMPLETE_KEY to savedSearchOrderComplete")
+        assertContains(worker, "savedSearchOrderComplete = inputData.savedSearchOrderComplete()")
+        assertContains(restorer, "this.savedSearchOrderComplete = savedSearchOrderComplete")
+        assertContains(
+            restorer,
+            "savedSearchRestorer.restoreSavedSearches(backupSavedSearches, orderIsComplete = savedSearchOrderComplete)",
+        )
+    }
+
+    private fun assertContains(source: String, expected: String) {
+        if (!source.contains(expected)) {
+            throw AssertionError("expected source to contain: $expected")
+        }
+    }
 }
 // KUN <--

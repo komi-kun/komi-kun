@@ -909,7 +909,7 @@ class SyncManager(
                 ),
                 // A v2 delta only carries the saved searches that changed, so its order values
                 // must not renumber the searches it leaves out.
-                savedSearchOrderComplete = !result.protocolV2 || full,
+                savedSearchOrderComplete = savedSearchOrderComplete(result.protocolV2, full),
                 // KUN <--
             )
             // SY <--
@@ -1454,6 +1454,13 @@ class SyncManager(
                 replacePinnedSources = syncOptions.syncPinnedSources && protocolV2,
             )
         }
+
+        // KUN -->
+        // Whether a sync answer lists the complete saved-search order of every source it covers:
+        // a non-v2 upload carries everything, and a full v2 answer lists every search, while a v2
+        // delta only carries the searches that changed and must not renumber the rest.
+        internal fun savedSearchOrderComplete(protocolV2: Boolean, full: Boolean): Boolean = !protocolV2 || full
+        // KUN <--
 
         /**
          * App preferences that are safe to upload in a sync. Pinned sources are device-local unless

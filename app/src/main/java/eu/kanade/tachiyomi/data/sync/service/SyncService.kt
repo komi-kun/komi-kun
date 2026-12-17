@@ -829,17 +829,12 @@ abstract class SyncService(
                     remoteSearch
                 }
 
-                localSearch != null && remoteSearch != null -> {
+                else -> {
                     logcat(LogPriority.DEBUG, logTag) {
                         "Both remote and local have the same saved search key: $compositeKey. Keeping local."
                     }
-                    // KUN -->
-                    // Keep the local content but take the remote order so a reorder made on a peer
-                    // converges here instead of being ignored on every merge.
-                    localSearch.copy(order = remoteSearch.order)
-                    // KUN <--
+                    localSearch
                 }
-                else -> null
             }
         }
 

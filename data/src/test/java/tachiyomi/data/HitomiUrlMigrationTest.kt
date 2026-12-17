@@ -332,15 +332,19 @@ class HitomiUrlMigrationTest {
                     favoriteAt = 1000,
                     favoriteModifiedAt = 500,
                     remoteTitle = "Keep title",
-                    remoteDescription = null,
+                    remoteAuthor = "",
+                    remoteArtist = "",
+                    remoteDescription = "",
+                    remoteGenre = "[]",
                     remoteMemo = "{}",
-                    remoteAltTitles = "[]",
+                    remoteAltTitles = """["Keep alt"]""",
                     remoteBanner = null,
                     remoteLanguage = "en",
+                    remoteOriginalLanguage = "keep-original",
                     remoteExternalLinks = "[]",
                     remoteExtraInfo = "[]",
                     remoteTrackers = "{}",
-                    remoteStats = "{}",
+                    remoteStats = """{"keep":1}""",
                     remoteCover = "https://keeper/cover",
                     lastModifiedAt = 100,
                     version = 2,
@@ -352,11 +356,15 @@ class HitomiUrlMigrationTest {
                     favoriteAt = null,
                     favoriteModifiedAt = 300,
                     remoteTitle = "Duplicate title",
+                    remoteAuthor = "Drop author",
+                    remoteArtist = "Drop artist",
                     remoteDescription = "Duplicate description",
+                    remoteGenre = """["Action"]""",
                     remoteMemo = """{"meta":1}""",
                     remoteAltTitles = """["Alt 1"]""",
                     remoteBanner = "https://banner",
                     remoteLanguage = "ja",
+                    remoteOriginalLanguage = "drop-original",
                     remoteExternalLinks = """[{"url":"https://e"}]""",
                     remoteExtraInfo = """["x"]""",
                     remoteTrackers = """{"t":"1"}""",
@@ -386,11 +394,13 @@ class HitomiUrlMigrationTest {
                     version = 0,
                 )
 
-                // The duplicate's merge settings and its child entry follow the survivor.
+                // The duplicate's merge settings and its child entry follow the survivor; the
+                // survivor already has a merge row, so info and copy-read-state fall back to the
+                // duplicate while the survivor's sort mode stays authoritative.
                 driver.execute(
                     null,
                     "INSERT INTO merge(manga_id, chapter_sort_mode, info_manga_id, copy_read_state) " +
-                        "VALUES (20, 2, 30, 1)",
+                        "VALUES (10, 1, NULL, 0), (20, 2, 30, 1)",
                     0,
                 ).await()
                 driver.execute(
@@ -408,9 +418,12 @@ class HitomiUrlMigrationTest {
                     url = "/c/1",
                     name = "Keep name",
                     scanlators = "[]",
-                    number = "1",
+                    volume = "",
+                    number = "",
                     order = 1,
                     memo = "{}",
+                    language = "",
+                    note = "",
                     contentAccess = 0,
                     stats = "{}",
                     hasMusic = 0,
@@ -421,9 +434,12 @@ class HitomiUrlMigrationTest {
                     url = "/c/1",
                     name = "Drop name",
                     scanlators = """["DropTeam"]""",
-                    number = "1",
+                    volume = "2",
+                    number = "7.5",
                     order = 2,
                     memo = """{"c":1}""",
+                    language = "ja",
+                    note = "Drop note",
                     contentAccess = 1,
                     stats = """{"p":5}""",
                     hasMusic = 1,
@@ -447,17 +463,21 @@ class HitomiUrlMigrationTest {
                 driver.scalarLong("SELECT count(*) FROM manga WHERE id = 20") shouldBe 0L
                 driver.scalarString("SELECT remote_title FROM manga WHERE id = 10") shouldBe "Keep title"
                 driver.scalarString("SELECT remote_description FROM manga WHERE id = 10") shouldBe "Duplicate description"
+                driver.scalarString("SELECT remote_author FROM manga WHERE id = 10") shouldBe "Drop author"
+                driver.scalarString("SELECT remote_artist FROM manga WHERE id = 10") shouldBe "Drop artist"
+                driver.scalarString("SELECT remote_genre FROM manga WHERE id = 10") shouldBe """["Action"]"""
                 driver.scalarString("SELECT CAST(remote_memo AS TEXT) FROM manga WHERE id = 10") shouldBe """{"meta":1}"""
-                driver.scalarString("SELECT remote_alt_titles FROM manga WHERE id = 10") shouldBe """["Alt 1"]"""
+                driver.scalarString("SELECT remote_alt_titles FROM manga WHERE id = 10") shouldBe """["Keep alt"]"""
                 driver.scalarString("SELECT remote_banner FROM manga WHERE id = 10") shouldBe "https://banner"
                 driver.scalarString("SELECT remote_language FROM manga WHERE id = 10") shouldBe "en"
+                driver.scalarString("SELECT remote_original_language FROM manga WHERE id = 10") shouldBe "keep-original"
                 driver.scalarString("SELECT remote_external_links FROM manga WHERE id = 10") shouldBe """[{"url":"https://e"}]"""
                 driver.scalarString("SELECT remote_extra_info FROM manga WHERE id = 10") shouldBe """["x"]"""
                 driver.scalarString("SELECT remote_trackers FROM manga WHERE id = 10") shouldBe """{"t":"1"}"""
-                driver.scalarString("SELECT remote_stats FROM manga WHERE id = 10") shouldBe """{"views":9}"""
+                driver.scalarString("SELECT remote_stats FROM manga WHERE id = 10") shouldBe """{"keep":1}"""
                 driver.scalarString("SELECT remote_cover FROM manga WHERE id = 10") shouldBe "https://keeper/cover"
 
-                driver.scalarLong("SELECT chapter_sort_mode FROM merge WHERE manga_id = 10") shouldBe 2L
+                driver.scalarLong("SELECT chapter_sort_mode FROM merge WHERE manga_id = 10") shouldBe 1L
                 driver.scalarLong("SELECT info_manga_id FROM merge WHERE manga_id = 10") shouldBe 30L
                 driver.scalarLong("SELECT copy_read_state FROM merge WHERE manga_id = 10") shouldBe 1L
                 driver.scalarLong("SELECT count(*) FROM merge WHERE manga_id = 20") shouldBe 0L
@@ -467,6 +487,10 @@ class HitomiUrlMigrationTest {
                 driver.scalarLong("SELECT count(*) FROM chapter WHERE id = 101") shouldBe 0L
                 driver.scalarString("SELECT remote_name FROM chapter WHERE id = 100") shouldBe "Keep name"
                 driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 100") shouldBe """["DropTeam"]"""
+                driver.scalarString("SELECT remote_volume FROM chapter WHERE id = 100") shouldBe "2"
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 100") shouldBe "7.5"
+                driver.scalarString("SELECT remote_language FROM chapter WHERE id = 100") shouldBe "ja"
+                driver.scalarString("SELECT remote_note FROM chapter WHERE id = 100") shouldBe "Drop note"
                 driver.scalarLong("SELECT remote_order FROM chapter WHERE id = 100") shouldBe 1L
                 driver.scalarString("SELECT CAST(remote_memo AS TEXT) FROM chapter WHERE id = 100") shouldBe """{"c":1}"""
                 driver.scalarLong("SELECT remote_content_access FROM chapter WHERE id = 100") shouldBe 0L
@@ -519,11 +543,15 @@ class HitomiUrlMigrationTest {
         favoriteAt: Long?,
         favoriteModifiedAt: Long?,
         remoteTitle: String = "Title",
+        remoteAuthor: String? = null,
+        remoteArtist: String? = null,
         remoteDescription: String? = null,
+        remoteGenre: String? = null,
         remoteMemo: String = "{}",
         remoteAltTitles: String = "[]",
         remoteBanner: String? = null,
         remoteLanguage: String? = null,
+        remoteOriginalLanguage: String? = null,
         remoteExternalLinks: String = "[]",
         remoteExtraInfo: String = "[]",
         remoteTrackers: String = "{}",
@@ -536,19 +564,21 @@ class HitomiUrlMigrationTest {
             null,
             """
             INSERT INTO manga(
-                id, source_id, remote_url, remote_title, remote_description, remote_status,
+                id, source_id, remote_url, remote_title, remote_author, remote_artist,
+                remote_description, remote_genre, remote_status,
                 remote_cover, remote_update_strategy, remote_memo, remote_alt_titles, remote_banner,
-                remote_language, remote_external_links, remote_extra_info, remote_trackers,
-                remote_stats, user_favorite_at, user_notes, user_reader_flags, user_chapter_flags,
-                state_chapter_fetch_interval, state_initialized, state_cover_last_modified,
-                last_modified_at, version, is_syncing, favorite_modified_at
+                remote_language, remote_original_language, remote_external_links, remote_extra_info,
+                remote_trackers, remote_stats, user_favorite_at, user_notes, user_reader_flags,
+                user_chapter_flags, state_chapter_fetch_interval, state_initialized,
+                state_cover_last_modified, last_modified_at, version, is_syncing, favorite_modified_at
             ) VALUES (
-                $id, $sourceId, ${url.quote()}, ${remoteTitle.quote()}, ${remoteDescription.sql()}, 0,
+                $id, $sourceId, ${url.quote()}, ${remoteTitle.quote()}, ${remoteAuthor.sql()},
+                ${remoteArtist.sql()}, ${remoteDescription.sql()}, ${remoteGenre.sql()}, 0,
                 ${remoteCover.sql()}, 0, CAST(${remoteMemo.quote()} AS BLOB), ${remoteAltTitles.quote()},
-                ${remoteBanner.sql()}, ${remoteLanguage.sql()}, ${remoteExternalLinks.quote()},
-                ${remoteExtraInfo.quote()}, ${remoteTrackers.quote()}, ${remoteStats.quote()},
-                ${favoriteAt ?: "NULL"}, '', 0, 0,
-                0, 1, 0, $lastModifiedAt, $version, 0, ${favoriteModifiedAt ?: "NULL"}
+                ${remoteBanner.sql()}, ${remoteLanguage.sql()}, ${remoteOriginalLanguage.sql()},
+                ${remoteExternalLinks.quote()}, ${remoteExtraInfo.quote()}, ${remoteTrackers.quote()},
+                ${remoteStats.quote()}, ${favoriteAt ?: "NULL"}, '', 0, 0, 0, 1, 0,
+                $lastModifiedAt, $version, 0, ${favoriteModifiedAt ?: "NULL"}
             )
             """.trimIndent(),
             0,
@@ -561,9 +591,12 @@ class HitomiUrlMigrationTest {
         url: String,
         name: String = "Chapter",
         scanlators: String = "[]",
+        volume: String = "",
         number: String = "1",
         order: Long = 1,
         memo: String = "{}",
+        language: String = "",
+        note: String = "",
         contentAccess: Long = 0,
         stats: String = "{}",
         hasMusic: Long = 0,
@@ -572,13 +605,16 @@ class HitomiUrlMigrationTest {
             null,
             """
             INSERT INTO chapter(
-                id, manga_id, remote_url, remote_name, remote_scanlators, remote_number,
-                remote_order, remote_memo, remote_content_access, remote_stats, remote_has_music,
+                id, manga_id, remote_url, remote_name, remote_scanlators, remote_volume,
+                remote_number, remote_order, remote_memo, remote_language, remote_note,
+                remote_content_access, remote_stats, remote_has_music,
                 user_read, user_bookmark, user_last_page_read, state_date_fetch,
                 last_modified_at, version, is_syncing
             ) VALUES (
-                $id, $mangaId, ${url.quote()}, ${name.quote()}, ${scanlators.quote()}, ${number.quote()},
-                $order, CAST(${memo.quote()} AS BLOB), $contentAccess, ${stats.quote()}, $hasMusic,
+                $id, $mangaId, ${url.quote()}, ${name.quote()}, ${scanlators.quote()},
+                ${volume.quote()}, ${number.quote()},
+                $order, CAST(${memo.quote()} AS BLOB), ${language.quote()}, ${note.quote()},
+                $contentAccess, ${stats.quote()}, $hasMusic,
                 0, 0, 0, 100, 10, 1, 0
             )
             """.trimIndent(),

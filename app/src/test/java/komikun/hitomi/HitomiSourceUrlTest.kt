@@ -12,6 +12,12 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import java.io.File
@@ -77,6 +83,47 @@ class HitomiSourceUrlTest {
         val update = source.getMangaUpdate(manga, emptyList(), fetchDetails = false, fetchChapters = false)
 
         update.manga().url shouldBe "https://hitomi.la/galleries/123.html"
+    }
+
+    @Test
+    fun `get manga update with details canonicalises the returned manga url`(): Unit = runBlocking {
+        val requested = mutableListOf<String>()
+        val fakeClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requested += request.url.toString()
+            val path = request.url.encodedPath
+            val body = when {
+                path == "/common.js" -> "domain2 = 'cdn.test';"
+                path == "/gg.js" -> "var o = 1;"
+                path == "/galleries/123.js" ->
+                    """var galleryinfo = {"id":123,""" +
+                        """"galleryurl":"https://hitomi.la/galleries/123.html","title":"Gallery title",""" +
+                        """"date":"2024-01-02 03:04:05","type":"doujinshi","language":"english",""" +
+                        """"artists":[{"artist":"Artist"}],"files":[{"hash":"abcdef1234567890","name":"1.jpg"}]}"""
+                else -> error("unexpected request: $request")
+            }
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/javascript".toMediaType()))
+                .build()
+        }.build()
+        val delegate = mockk<HttpSource>(relaxed = true) {
+            every { versionId } returns 1
+            every { lang } returns "en"
+            every { client } returns fakeClient
+            every { headers } returns Headers.Builder().build()
+        }
+        val source = Hitomi(delegate, mockk<Context>(relaxed = true))
+        val manga = SManga.create().apply { url = "/manga/some-slug-123.html" }
+
+        val update = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+
+        update.manga().url shouldBe "https://hitomi.la/galleries/123.html"
+        update.manga().title shouldBe "Gallery title"
+        (requested.any { it.endsWith("/galleries/123.js") }) shouldBe true
     }
 
     @Test

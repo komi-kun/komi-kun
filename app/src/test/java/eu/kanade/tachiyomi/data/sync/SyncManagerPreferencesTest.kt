@@ -150,6 +150,17 @@ class SyncManagerPreferencesTest {
     }
 
     @Test
+    fun `saved search order applies to non-v2 and full v2 syncs but not v2 deltas`() {
+        // Manual/Drive/WebDAV/v1 answers (protocolV2 = false) carry the whole saved-search list,
+        // full or not; a full v2 answer does too. A v2 delta lists only changed searches, so its
+        // partial order must not be applied.
+        assertTrue(SyncManager.savedSearchOrderComplete(protocolV2 = false, full = false))
+        assertTrue(SyncManager.savedSearchOrderComplete(protocolV2 = false, full = true))
+        assertTrue(SyncManager.savedSearchOrderComplete(protocolV2 = true, full = true))
+        assertFalse(SyncManager.savedSearchOrderComplete(protocolV2 = true, full = false))
+    }
+
+    @Test
     fun `title filter global and per-source preferences stay in the sync upload`() {
         val keys = listOf(
             TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS,

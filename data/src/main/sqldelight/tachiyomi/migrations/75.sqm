@@ -308,25 +308,26 @@ FROM (
     SELECT
         T.keep_id AS keep_id,
         coalesce(
-            max(CASE WHEN T._id = T.keep_id AND C.remote_name != '' THEN C.remote_name END),
-            max(CASE WHEN C.remote_name != '' THEN C.remote_name END),
+            max(CASE WHEN T._id = T.keep_id AND C.remote_name NOT IN ('', '[]', '{}') THEN C.remote_name END),
+            max(CASE WHEN C.remote_name NOT IN ('', '[]', '{}') THEN C.remote_name END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_name END),
             ''
         ) AS remote_name,
         coalesce(
-            max(
-                CASE WHEN T._id = T.keep_id AND C.remote_scanlators NOT IN ('', '[]')
-                THEN C.remote_scanlators END
-            ),
-            max(CASE WHEN C.remote_scanlators NOT IN ('', '[]') THEN C.remote_scanlators END),
+            max(CASE WHEN T._id = T.keep_id AND C.remote_scanlators NOT IN ('', '[]', '{}') THEN C.remote_scanlators END),
+            max(CASE WHEN C.remote_scanlators NOT IN ('', '[]', '{}') THEN C.remote_scanlators END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_scanlators END),
             '[]'
         ) AS remote_scanlators,
         coalesce(
+            max(CASE WHEN T._id = T.keep_id AND C.remote_volume NOT IN ('', '[]', '{}') THEN C.remote_volume END),
+            max(CASE WHEN C.remote_volume NOT IN ('', '[]', '{}') THEN C.remote_volume END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_volume END),
             max(C.remote_volume)
         ) AS remote_volume,
         coalesce(
+            max(CASE WHEN T._id = T.keep_id AND C.remote_number NOT IN ('', '[]', '{}') THEN C.remote_number END),
+            max(CASE WHEN C.remote_number NOT IN ('', '[]', '{}') THEN C.remote_number END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_number END),
             max(C.remote_number)
         ) AS remote_number,
@@ -335,15 +336,14 @@ FROM (
             max(C.remote_order)
         ) AS remote_order,
         coalesce(
-            max(
-                CASE WHEN T._id = T.keep_id AND CAST(C.remote_memo AS TEXT) NOT IN ('', '{}')
-                THEN C.remote_memo END
-            ),
-            max(CASE WHEN CAST(C.remote_memo AS TEXT) NOT IN ('', '{}') THEN C.remote_memo END),
+            max(CASE WHEN T._id = T.keep_id AND CAST(C.remote_memo AS TEXT) NOT IN ('', '[]', '{}') THEN C.remote_memo END),
+            max(CASE WHEN CAST(C.remote_memo AS TEXT) NOT IN ('', '[]', '{}') THEN C.remote_memo END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_memo END),
             max(C.remote_memo)
         ) AS remote_memo,
         coalesce(
+            max(CASE WHEN T._id = T.keep_id AND C.remote_language NOT IN ('', '[]', '{}') THEN C.remote_language END),
+            max(CASE WHEN C.remote_language NOT IN ('', '[]', '{}') THEN C.remote_language END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_language END),
             max(C.remote_language)
         ) AS remote_language,
@@ -356,19 +356,20 @@ FROM (
             max(C.remote_unlock_at)
         ) AS remote_unlock_at,
         coalesce(
+            max(CASE WHEN T._id = T.keep_id AND C.remote_note NOT IN ('', '[]', '{}') THEN C.remote_note END),
+            max(CASE WHEN C.remote_note NOT IN ('', '[]', '{}') THEN C.remote_note END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_note END),
             max(C.remote_note)
         ) AS remote_note,
         coalesce(
+            max(CASE WHEN T._id = T.keep_id AND C.remote_thumbnail NOT IN ('', '[]', '{}') THEN C.remote_thumbnail END),
+            max(CASE WHEN C.remote_thumbnail NOT IN ('', '[]', '{}') THEN C.remote_thumbnail END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_thumbnail END),
             max(C.remote_thumbnail)
         ) AS remote_thumbnail,
         coalesce(
-            max(
-                CASE WHEN T._id = T.keep_id AND C.remote_stats NOT IN ('', '{}')
-                THEN C.remote_stats END
-            ),
-            max(CASE WHEN C.remote_stats NOT IN ('', '{}') THEN C.remote_stats END),
+            max(CASE WHEN T._id = T.keep_id AND C.remote_stats NOT IN ('', '[]', '{}') THEN C.remote_stats END),
+            max(CASE WHEN C.remote_stats NOT IN ('', '[]', '{}') THEN C.remote_stats END),
             max(CASE WHEN T._id = T.keep_id THEN C.remote_stats END),
             max(C.remote_stats),
             '{}'
@@ -541,18 +542,30 @@ SELECT D.keep_id, MG.chapter_sort_mode, MG.info_manga_id, MG.copy_read_state
 FROM merge MG
 JOIN kun_hitomi_duplicate_mangas D ON D._id = MG.manga_id;
 
--- A surviving merge row whose info entry is unset takes the duplicate's info entry; a value the
--- survivor already holds stays authoritative.
+-- A surviving merge row whose info entry is unset takes the duplicate's info entry, and copy read
+-- state stays enabled when either side enabled it; values the survivor already holds stay
+-- authoritative otherwise.
 UPDATE merge
 SET info_manga_id = coalesce(
-    info_manga_id,
-    (
-        SELECT MG.info_manga_id FROM merge MG
-        JOIN kun_hitomi_duplicate_mangas D ON D._id = MG.manga_id
-        WHERE D.keep_id = merge.manga_id AND MG.info_manga_id IS NOT NULL
-        LIMIT 1
+        info_manga_id,
+        (
+            SELECT MG.info_manga_id FROM merge MG
+            JOIN kun_hitomi_duplicate_mangas D ON D._id = MG.manga_id
+            WHERE D.keep_id = merge.manga_id AND MG.info_manga_id IS NOT NULL
+            LIMIT 1
+        )
+    ),
+    copy_read_state = max(
+        copy_read_state,
+        coalesce(
+            (
+                SELECT max(MG.copy_read_state) FROM merge MG
+                JOIN kun_hitomi_duplicate_mangas D ON D._id = MG.manga_id
+                WHERE D.keep_id = merge.manga_id
+            ),
+            0
+        )
     )
-)
 WHERE manga_id IN (SELECT keep_id FROM kun_hitomi_duplicate_mangas);
 
 INSERT OR IGNORE INTO merged_entry(
@@ -623,23 +636,33 @@ FROM (
     SELECT
         M.keep_id AS keep_id,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_title != '' THEN MG.remote_title END),
-            max(CASE WHEN MG.remote_title != '' THEN MG.remote_title END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_title NOT IN ('', '[]', '{}') THEN MG.remote_title END),
+            max(CASE WHEN MG.remote_title NOT IN ('', '[]', '{}') THEN MG.remote_title END),
+            max(CASE WHEN M._id = M.keep_id THEN MG.remote_title END),
+            max(MG.remote_title),
             ''
         ) AS remote_title,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_author NOT IN ('', '[]', '{}') THEN MG.remote_author END),
+            max(CASE WHEN MG.remote_author NOT IN ('', '[]', '{}') THEN MG.remote_author END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_author END),
             max(MG.remote_author)
         ) AS remote_author,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_artist NOT IN ('', '[]', '{}') THEN MG.remote_artist END),
+            max(CASE WHEN MG.remote_artist NOT IN ('', '[]', '{}') THEN MG.remote_artist END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_artist END),
             max(MG.remote_artist)
         ) AS remote_artist,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_description NOT IN ('', '[]', '{}') THEN MG.remote_description END),
+            max(CASE WHEN MG.remote_description NOT IN ('', '[]', '{}') THEN MG.remote_description END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_description END),
             max(MG.remote_description)
         ) AS remote_description,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_genre NOT IN ('', '[]', '{}') THEN MG.remote_genre END),
+            max(CASE WHEN MG.remote_genre NOT IN ('', '[]', '{}') THEN MG.remote_genre END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_genre END),
             max(MG.remote_genre)
         ) AS remote_genre,
@@ -648,38 +671,43 @@ FROM (
             max(MG.remote_status)
         ) AS remote_status,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_cover != '' THEN MG.remote_cover END),
-            max(CASE WHEN MG.remote_cover != '' THEN MG.remote_cover END)
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_cover NOT IN ('', '[]', '{}') THEN MG.remote_cover END),
+            max(CASE WHEN MG.remote_cover NOT IN ('', '[]', '{}') THEN MG.remote_cover END),
+            max(CASE WHEN M._id = M.keep_id THEN MG.remote_cover END),
+            max(MG.remote_cover)
         ) AS remote_cover,
         coalesce(
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_update_strategy END),
             max(MG.remote_update_strategy)
         ) AS remote_update_strategy,
         coalesce(
-            max(
-                CASE WHEN M._id = M.keep_id AND CAST(MG.remote_memo AS TEXT) NOT IN ('', '{}')
-                THEN MG.remote_memo END
-            ),
-            max(CASE WHEN CAST(MG.remote_memo AS TEXT) NOT IN ('', '{}') THEN MG.remote_memo END),
+            max(CASE WHEN M._id = M.keep_id AND CAST(MG.remote_memo AS TEXT) NOT IN ('', '[]', '{}') THEN MG.remote_memo END),
+            max(CASE WHEN CAST(MG.remote_memo AS TEXT) NOT IN ('', '[]', '{}') THEN MG.remote_memo END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_memo END),
             max(MG.remote_memo)
         ) AS remote_memo,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_alt_titles NOT IN ('', '[]') THEN MG.remote_alt_titles END),
-            max(CASE WHEN MG.remote_alt_titles NOT IN ('', '[]') THEN MG.remote_alt_titles END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_alt_titles NOT IN ('', '[]', '{}') THEN MG.remote_alt_titles END),
+            max(CASE WHEN MG.remote_alt_titles NOT IN ('', '[]', '{}') THEN MG.remote_alt_titles END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_alt_titles END),
             max(MG.remote_alt_titles),
             '[]'
         ) AS remote_alt_titles,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_banner NOT IN ('', '[]', '{}') THEN MG.remote_banner END),
+            max(CASE WHEN MG.remote_banner NOT IN ('', '[]', '{}') THEN MG.remote_banner END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_banner END),
             max(MG.remote_banner)
         ) AS remote_banner,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_language NOT IN ('', '[]', '{}') THEN MG.remote_language END),
+            max(CASE WHEN MG.remote_language NOT IN ('', '[]', '{}') THEN MG.remote_language END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_language END),
             max(MG.remote_language)
         ) AS remote_language,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_original_language NOT IN ('', '[]', '{}') THEN MG.remote_original_language END),
+            max(CASE WHEN MG.remote_original_language NOT IN ('', '[]', '{}') THEN MG.remote_original_language END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_original_language END),
             max(MG.remote_original_language)
         ) AS remote_original_language,
@@ -688,6 +716,8 @@ FROM (
             max(MG.remote_content_rating)
         ) AS remote_content_rating,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_rating NOT IN ('', '[]', '{}') THEN MG.remote_rating END),
+            max(CASE WHEN MG.remote_rating NOT IN ('', '[]', '{}') THEN MG.remote_rating END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_rating END),
             max(MG.remote_rating)
         ) AS remote_rating,
@@ -696,29 +726,29 @@ FROM (
             max(MG.remote_reading_mode)
         ) AS remote_reading_mode,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_external_links NOT IN ('', '[]') THEN MG.remote_external_links END),
-            max(CASE WHEN MG.remote_external_links NOT IN ('', '[]') THEN MG.remote_external_links END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_external_links NOT IN ('', '[]', '{}') THEN MG.remote_external_links END),
+            max(CASE WHEN MG.remote_external_links NOT IN ('', '[]', '{}') THEN MG.remote_external_links END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_external_links END),
             max(MG.remote_external_links),
             '[]'
         ) AS remote_external_links,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_extra_info NOT IN ('', '[]') THEN MG.remote_extra_info END),
-            max(CASE WHEN MG.remote_extra_info NOT IN ('', '[]') THEN MG.remote_extra_info END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_extra_info NOT IN ('', '[]', '{}') THEN MG.remote_extra_info END),
+            max(CASE WHEN MG.remote_extra_info NOT IN ('', '[]', '{}') THEN MG.remote_extra_info END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_extra_info END),
             max(MG.remote_extra_info),
             '[]'
         ) AS remote_extra_info,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_trackers NOT IN ('', '{}') THEN MG.remote_trackers END),
-            max(CASE WHEN MG.remote_trackers NOT IN ('', '{}') THEN MG.remote_trackers END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_trackers NOT IN ('', '[]', '{}') THEN MG.remote_trackers END),
+            max(CASE WHEN MG.remote_trackers NOT IN ('', '[]', '{}') THEN MG.remote_trackers END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_trackers END),
             max(MG.remote_trackers),
             '{}'
         ) AS remote_trackers,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.remote_stats NOT IN ('', '{}') THEN MG.remote_stats END),
-            max(CASE WHEN MG.remote_stats NOT IN ('', '{}') THEN MG.remote_stats END),
+            max(CASE WHEN M._id = M.keep_id AND MG.remote_stats NOT IN ('', '[]', '{}') THEN MG.remote_stats END),
+            max(CASE WHEN MG.remote_stats NOT IN ('', '[]', '{}') THEN MG.remote_stats END),
             max(CASE WHEN M._id = M.keep_id THEN MG.remote_stats END),
             max(MG.remote_stats),
             '{}'
@@ -728,8 +758,9 @@ FROM (
             max(MG.user_favorite_at)
         ) AS user_favorite_at,
         coalesce(
-            max(CASE WHEN M._id = M.keep_id AND MG.user_notes != '' THEN MG.user_notes END),
-            max(NULLIF(MG.user_notes, '')),
+            max(CASE WHEN M._id = M.keep_id AND MG.user_notes NOT IN ('', '[]', '{}') THEN MG.user_notes END),
+            max(CASE WHEN MG.user_notes NOT IN ('', '[]', '{}') THEN MG.user_notes END),
+            max(CASE WHEN M._id = M.keep_id THEN MG.user_notes END),
             ''
         ) AS user_notes,
         max(MG.user_reader_flags) AS user_reader_flags,
@@ -747,26 +778,38 @@ FROM (
         max(MG.last_modified_at) AS last_modified_at,
         max(MG.version) AS version,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_title NOT IN ('', '[]', '{}') THEN MG.user_title END),
+            max(CASE WHEN MG.user_title NOT IN ('', '[]', '{}') THEN MG.user_title END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_title END),
             max(MG.user_title)
         ) AS user_title,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_author NOT IN ('', '[]', '{}') THEN MG.user_author END),
+            max(CASE WHEN MG.user_author NOT IN ('', '[]', '{}') THEN MG.user_author END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_author END),
             max(MG.user_author)
         ) AS user_author,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_artist NOT IN ('', '[]', '{}') THEN MG.user_artist END),
+            max(CASE WHEN MG.user_artist NOT IN ('', '[]', '{}') THEN MG.user_artist END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_artist END),
             max(MG.user_artist)
         ) AS user_artist,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_thumbnail_url NOT IN ('', '[]', '{}') THEN MG.user_thumbnail_url END),
+            max(CASE WHEN MG.user_thumbnail_url NOT IN ('', '[]', '{}') THEN MG.user_thumbnail_url END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_thumbnail_url END),
             max(MG.user_thumbnail_url)
         ) AS user_thumbnail_url,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_description NOT IN ('', '[]', '{}') THEN MG.user_description END),
+            max(CASE WHEN MG.user_description NOT IN ('', '[]', '{}') THEN MG.user_description END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_description END),
             max(MG.user_description)
         ) AS user_description,
         coalesce(
+            max(CASE WHEN M._id = M.keep_id AND MG.user_genre NOT IN ('', '[]', '{}') THEN MG.user_genre END),
+            max(CASE WHEN MG.user_genre NOT IN ('', '[]', '{}') THEN MG.user_genre END),
             max(CASE WHEN M._id = M.keep_id THEN MG.user_genre END),
             max(MG.user_genre)
         ) AS user_genre,

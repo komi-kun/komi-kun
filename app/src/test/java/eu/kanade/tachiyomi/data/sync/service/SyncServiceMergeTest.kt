@@ -103,15 +103,21 @@ class SyncServiceMergeTest {
     }
 
     @Test
-    fun `a merged saved search keeps local content and takes the remote order`() {
-        val local = BackupSavedSearch(name = "Reading", query = "local", filterList = "[]", source = 7L, order = 0)
-        val remote = BackupSavedSearch(name = "Reading", query = "remote", filterList = "[]", source = 7L, order = 3)
+    fun `a merged saved search keeps the local reorder while remote-only searches insert`() {
+        // The local device moved Reading to position 2; the older remote snapshot still has it at 1
+        // with different content. Local order/content must survive, while a search only the remote
+        // carries is inserted with the order the remote sent.
+        val local = BackupSavedSearch(name = "Reading", query = "local", filterList = "[]", source = 7L, order = 2)
+        val remote = BackupSavedSearch(name = "Reading", query = "remote", filterList = "[]", source = 7L, order = 1)
+        val remoteOnly = BackupSavedSearch(name = "Remote only", query = "new", filterList = "[]", source = 7L, order = 4)
 
         val merged = service.merge(
             local = Backup(backupSavedSearches = listOf(local)),
-            remote = Backup(backupSavedSearches = listOf(remote)),
-        )
+            remote = Backup(backupSavedSearches = listOf(remote, remoteOnly)),
+        ).backup!!.backupSavedSearches
 
-        merged.backup!!.backupSavedSearches.single() shouldBe local.copy(order = 3)
+        merged.size shouldBe 2
+        merged.single { it.name == "Reading" } shouldBe local
+        merged.single { it.name == "Remote only" } shouldBe remoteOnly
     }
 }

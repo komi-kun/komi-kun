@@ -1047,6 +1047,36 @@ class MigrationTest {
                 ("merged_entry_manga_id_index" in driver.indexList("merged_entry").map { it.first }) shouldBe true
                 ("chapter_remote_url_index" in driver.indexList("chapter").map { it.first }) shouldBe true
                 ("chapter_manga_id_last_modified_at_index" in driver.indexList("chapter").map { it.first }) shouldBe true
+
+                // The index names alone would pass if an index pointed at the wrong columns; check
+                // their actual column order and compare them with a freshly created schema.
+                val expectedColumns = mapOf(
+                    "merged_entry_manga_id_index" to listOf("manga_id"),
+                    "chapter_remote_url_index" to listOf("remote_url"),
+                    "chapter_manga_id_last_modified_at_index" to listOf("manga_id", "last_modified_at"),
+                )
+                expectedColumns.forEach { (index, columns) ->
+                    driver.indexColumns(index) shouldBe columns
+                    driver.indexSql(index) shouldBe "CREATE INDEX $index ON " +
+                        if (index == "merged_entry_manga_id_index") {
+                            "merged_entry(manga_id)"
+                        } else if (index == "chapter_remote_url_index") {
+                            "chapter(remote_url)"
+                        } else {
+                            "chapter(manga_id, last_modified_at)"
+                        }
+                }
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    expectedColumns.keys.forEach { index ->
+                        driver.indexColumns(index) shouldBe fresh.indexColumns(index)
+                        driver.indexSql(index) shouldBe fresh.indexSql(index)
+                    }
+                } finally {
+                    fresh.close()
+                }
             } finally {
                 driver.close()
             }
@@ -1054,6 +1084,7 @@ class MigrationTest {
     }
     // KUN <--
 
+    // KUN -->
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",
@@ -1080,6 +1111,21 @@ class MigrationTest {
         },
         0,
     ).value
+
+    private fun SqlDriver.indexColumns(index: String): List<String> = executeQuery(
+        null,
+        "SELECT name FROM pragma_index_info('$index') ORDER BY seqno",
+        { cursor ->
+            val columns = mutableListOf<String>()
+            while (cursor.next().value) columns += cursor.getString(0)!!
+            QueryResult.Value<List<String>>(columns.toList())
+        },
+        0,
+    ).value
+
+    private fun SqlDriver.indexSql(index: String): String? = scalarString(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = '$index'",
+    )?.trimEnd(';')
     // KUN <--
 
     private fun populateOldSchema(driver: SqlDriver) = runBlocking {

@@ -185,8 +185,8 @@ class SourceMigrationRepositoryImpl(
     private companion object {
         // The sync/version triggers dropped around the merge; SQLDelight cannot express their
         // creation as a query (it already owns them as schema objects), so the current
-        // definitions from manga.sq, chapter.sq, manga_category.sq and manga_track.sq are repeated
-        // here, exactly as 75.sqm does for the schema migration.
+        // definitions from manga.sq, chapter.sq, manga_category.sq, manga_track.sq and
+        // source_category.sq are repeated here, exactly as 75.sqm does for the schema migration.
         val DROP_SYNC_TRIGGERS = listOf(
             "DROP TRIGGER IF EXISTS update_last_modified_at_mangas",
             "DROP TRIGGER IF EXISTS update_last_favorited_at_mangas",
@@ -198,6 +198,8 @@ class SourceMigrationRepositoryImpl(
             "DROP TRIGGER IF EXISTS insert_manga_track_update_version",
             "DROP TRIGGER IF EXISTS update_manga_track_update_version",
             "DROP TRIGGER IF EXISTS delete_manga_track_update_version",
+            "DROP TRIGGER IF EXISTS insert_source_category_assignment_update_version",
+            "DROP TRIGGER IF EXISTS delete_source_category_assignment_update_version",
         )
 
         val CREATE_SYNC_TRIGGERS = listOf(
@@ -300,6 +302,22 @@ class SourceMigrationRepositoryImpl(
                 UPDATE manga
                 SET version = version + 1
                 WHERE id = old.manga_id AND (SELECT is_syncing FROM manga WHERE id = old.manga_id) = 0;
+            END
+            """.trimIndent(),
+            """
+            CREATE TRIGGER insert_source_category_assignment_update_version AFTER INSERT ON source_category_assignment
+            BEGIN
+                UPDATE source_category
+                SET state_version = state_version + 1
+                WHERE id = new.category_id AND (SELECT state_is_syncing FROM source_category WHERE id = new.category_id) = 0;
+            END
+            """.trimIndent(),
+            """
+            CREATE TRIGGER delete_source_category_assignment_update_version AFTER DELETE ON source_category_assignment
+            BEGIN
+                UPDATE source_category
+                SET state_version = state_version + 1
+                WHERE id = old.category_id AND (SELECT state_is_syncing FROM source_category WHERE id = old.category_id) = 0;
             END
             """.trimIndent(),
         )
