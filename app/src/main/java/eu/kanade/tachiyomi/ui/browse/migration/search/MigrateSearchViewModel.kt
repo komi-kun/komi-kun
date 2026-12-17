@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchItemResult
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchViewModel
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.launch
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
@@ -31,7 +32,13 @@ class MigrateSearchViewModel(
     // SY -->
     sourceCategoryRepository: SourceCategoryRepository,
     // SY <--
+    // KUN -->
+    titleFilterPreferences: TitleFilterPreferences,
+    // KUN <--
 ) : SearchViewModel(
+    // KUN -->
+    initialState = State(titleDerived = true),
+    // KUN <--
     sourcePreferences = sourcePreferences,
     sourceManager = sourceManager,
     extensionManager = extensionManager,
@@ -41,6 +48,9 @@ class MigrateSearchViewModel(
     // SY -->
     sourceCategoryRepository = sourceCategoryRepository,
     // SY <--
+    // KUN -->
+    titleFilterPreferences = titleFilterPreferences,
+    // KUN <--
 ) {
     @AssistedFactory
     @ManualViewModelAssistedFactoryKey

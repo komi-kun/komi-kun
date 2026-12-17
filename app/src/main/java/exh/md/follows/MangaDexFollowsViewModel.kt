@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
 import exh.metadata.metadata.RaisedSearchMetadata
 import exh.source.ExhPreferences
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -76,12 +77,18 @@ class MangaDexFollowsViewModel(
     insertFeedSavedSearch: InsertFeedSavedSearch,
     reorderSavedSearch: ReorderSavedSearch,
     getExhSavedSearch: GetExhSavedSearch,
+    // KUN -->
+    titleFilterPreferences: TitleFilterPreferences,
+    // KUN <--
     @AppCoroutineScope private val appScope: CoroutineScope,
 ) : BrowseSourceViewModel(
     sourceId = sourceId,
     listingQuery = null,
     filtersJson = null,
     savedSearch = null,
+    // KUN -->
+    titleDerived = false,
+    // KUN <--
     appScope = appScope,
     sourceManager = sourceManager,
     sourcePreferences = sourcePreferences,
@@ -110,6 +117,9 @@ class MangaDexFollowsViewModel(
     insertFeedSavedSearch = insertFeedSavedSearch,
     reorderSavedSearch = reorderSavedSearch,
     getExhSavedSearch = getExhSavedSearch,
+    // KUN -->
+    titleFilterPreferences = titleFilterPreferences,
+    // KUN <--
 ) {
 
     @AssistedFactory

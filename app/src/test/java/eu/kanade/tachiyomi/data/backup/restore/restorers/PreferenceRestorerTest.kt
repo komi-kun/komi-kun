@@ -16,6 +16,10 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterConfig
+import komikun.titlefilter.TitleFilterPattern
+import komikun.titlefilter.TitleFilterPatternType
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -383,6 +387,71 @@ class PreferenceRestorerTest {
     }
 
     // endregion
+
+    @Test
+    fun `title filter preferences restore into an initially empty store`() = runTest {
+        val payloadSource = InMemoryPreferenceStore()
+        val payloadPreferences = TitleFilterPreferences(payloadSource)
+        val global = TitleFilterConfig(
+            stripLeadingBrackets = true,
+            stripTrailingBrackets = false,
+            patterns = listOf(TitleFilterPattern(TitleFilterPatternType.PREFIX, "[x]")),
+        )
+        val source = TitleFilterConfig(
+            stripLeadingBrackets = false,
+            stripTrailingBrackets = true,
+            patterns = listOf(TitleFilterPattern(TitleFilterPatternType.REGEX, "\\s+\\d+$")),
+        )
+        payloadPreferences.setGlobalConfig(global)
+        payloadPreferences.setSourceConfig(9L, source)
+        payloadPreferences.setSourceOverrideEnabled(9L, true)
+        val payload = listOf(
+            BackupPreference(
+                TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS,
+                BooleanPreferenceValue(global.stripLeadingBrackets),
+            ),
+            BackupPreference(
+                TitleFilterPreferences.KEY_STRIP_TRAILING_BRACKETS,
+                BooleanPreferenceValue(global.stripTrailingBrackets),
+            ),
+            BackupPreference(
+                TitleFilterPreferences.KEY_PATTERNS,
+                StringPreferenceValue(payloadSource.getString(TitleFilterPreferences.KEY_PATTERNS, "[]").get()),
+            ),
+            BackupPreference(
+                TitleFilterPreferences.sourceEnabledKey(9L),
+                BooleanPreferenceValue(true),
+            ),
+            BackupPreference(
+                TitleFilterPreferences.sourceConfigKey(9L),
+                StringPreferenceValue(payloadSource.getString(TitleFilterPreferences.sourceConfigKey(9L), "").get()),
+            ),
+        )
+        val target = InMemoryPreferenceStore()
+
+        restorer(target).restorePreferences(
+            payload,
+            target,
+            backupCategories = null,
+            options = RestoreOptions(),
+            isAppPreferences = true,
+        )
+
+        val restored = TitleFilterPreferences(target)
+        assertEquals(
+            setOf(
+                TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS,
+                TitleFilterPreferences.KEY_STRIP_TRAILING_BRACKETS,
+                TitleFilterPreferences.KEY_PATTERNS,
+                TitleFilterPreferences.sourceEnabledKey(9L),
+                TitleFilterPreferences.sourceConfigKey(9L),
+            ),
+            target.getAll().keys,
+        )
+        assertEquals(global, restored.globalConfig())
+        assertEquals(true, restored.isSourceOverrideEnabled(9L))
+        assertEquals(source, restored.sourceConfig(9L))
+    }
 }
 
 /**

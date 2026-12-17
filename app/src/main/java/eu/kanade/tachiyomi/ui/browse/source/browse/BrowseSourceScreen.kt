@@ -100,6 +100,9 @@ fun BrowseSourceScreen(
      * which was previously opened from `SmartSearchScreen` */
     smartSearchConfig: SmartSearchConfig? = null,
     // SY <--
+    // KUN -->
+    titleDerived: Boolean = false,
+    // KUN <--
 ) {
     val viewModel =
         assistedMetroViewModel<BrowseSourceViewModel, BrowseSourceViewModel.Factory> {
@@ -110,6 +113,9 @@ fun BrowseSourceScreen(
                 filtersJson = filtersJson,
                 savedSearch = savedSearch,
                 // SY <--
+                // KUN -->
+                titleDerived = titleDerived,
+                // KUN <--
             )
         }
     val state by viewModel.state.collectAsState()
@@ -416,7 +422,11 @@ fun BrowseSourceScreen(
                 onDismissRequest = onDismissRequest,
                 filters = state.filters,
                 onReset = viewModel::resetFilters,
-                onFilter = { viewModel.search(filters = state.filters) },
+                // KUN -->
+                onFilter = {
+                    viewModel.search(filters = state.filters, titleDerived = state.titleDerived)
+                },
+                // KUN <--
                 onUpdate = viewModel::setFilters,
                 // SY -->
                 startExpanded = viewModel.startExpanded,
@@ -442,6 +452,9 @@ fun BrowseSourceScreen(
                 openMangaDexRandom = if (/* KMK --> */ isMangaDex /* KMK <-- */) {
                     {
                         viewModel.onMangaDexRandom {
+                            // KUN -->
+                            onDismissRequest()
+                            // KUN <--
                             navigator.replace(
                                 BrowseSourceRoute(
                                     sourceId,
@@ -457,6 +470,9 @@ fun BrowseSourceScreen(
                     {
                         // KMK -->
                         // navigator.replace(MangaDexFollowsRoute(sourceId))
+                        // KUN -->
+                        onDismissRequest()
+                        // KUN <--
                         navigator.push(MangaDexFollowsRoute(sourceId))
                         // KMK <--
                     }
@@ -471,10 +487,18 @@ fun BrowseSourceScreen(
                 duplicates = dialog.duplicates,
                 onDismissRequest = onDismissRequest,
                 onConfirm = { viewModel.addFavorite(dialog.manga) },
-                onOpenManga = { navigator.push(MangaRoute(it.id)) },
+                // KUN -->
+                onOpenManga = {
+                    onDismissRequest()
+                    navigator.push(MangaRoute(it.id))
+                },
+                // KUN <--
                 onMigrate = { viewModel.setDialog(BrowseSourceViewModel.Dialog.Migrate(dialog.manga, it)) },
                 // KMK -->
                 targetManga = dialog.manga,
+                // KUN -->
+                onRemoveFromLibrary = viewModel::removeDuplicateFromLibrary,
+                // KUN <--
                 // KMK <--
             )
         }
@@ -555,8 +579,20 @@ fun BrowseSourceScreen(
     // KMK <--
 
     ResultEffect<BrowseSearchEvent> {
-        if (it.genre) viewModel.searchGenre(it.query) else viewModel.search(it.query)
+        // KUN -->
+        if (it.genre) {
+            viewModel.searchGenre(it.query)
+        } else {
+            viewModel.search(it.query, titleDerived = it.titleDerived)
+        }
+        // KUN <--
     }
 }
 
-data class BrowseSearchEvent(val query: String, val genre: Boolean = false)
+data class BrowseSearchEvent(
+    val query: String,
+    val genre: Boolean = false,
+    // KUN -->
+    val titleDerived: Boolean = false,
+    // KUN <--
+)

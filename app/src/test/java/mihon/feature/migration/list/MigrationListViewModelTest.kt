@@ -15,6 +15,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -30,6 +31,7 @@ import mihon.feature.migration.list.models.MigratingManga.SearchResult
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.InMemoryPreferenceStore.InMemoryPreference
 import tachiyomi.domain.chapter.interactor.GetChapterSummaryByMangaId
 import tachiyomi.domain.chapter.model.ChapterSummary
@@ -162,6 +164,7 @@ class MigrationListViewModelTest {
         getChapterSummaryByMangaId = getChapterSummaryByMangaId,
         migrateManga = mockk<MigrateMangaUseCase>(),
         updateMangaFromRemote = updateMangaFromRemote,
+        titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
     )
 
     private suspend fun migratingManga(model: MigrationListViewModel): MigratingManga = withTimeout(10.seconds) {

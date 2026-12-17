@@ -184,10 +184,18 @@ class MangaRestorer(
     private fun resolveMergeSettings(backupManga: BackupManga): RestoredMergeSettings? {
         val settings = backupManga.mergeSettings
         if (settings != null) {
+            // KUN -->
+            val (infoSourceId, infoUrl) = EXHMigrations.migrateHitomiSourceAndUrl(
+                settings.infoMangaSourceId,
+                settings.infoMangaUrl,
+            )
+            // KUN <--
             return RestoredMergeSettings(
                 chapterSortMode = settings.chapterSortMode,
-                infoMangaUrl = settings.infoMangaUrl,
-                infoMangaSourceId = settings.infoMangaSourceId,
+                // KUN -->
+                infoMangaUrl = infoUrl,
+                infoMangaSourceId = infoSourceId,
+                // KUN <--
                 copyReadState = settings.copyReadState,
             )
         }
@@ -199,12 +207,18 @@ class MangaRestorer(
         // first row would silently reset the merge to "no dedupe".
         val sortMode = (refs.firstOrNull { it.mangaSourceId == MERGED_SOURCE_ID } ?: refs.firstOrNull())
             ?.chapterSortMode ?: 0
-        // KUN <--
         val infoRef = refs.firstOrNull { it.isInfoManga }
+        val (infoSourceId, infoUrl) = EXHMigrations.migrateHitomiSourceAndUrl(
+            infoRef?.mangaSourceId ?: 0L,
+            infoRef?.mangaUrl.orEmpty(),
+        )
+        // KUN <--
         return RestoredMergeSettings(
             chapterSortMode = sortMode,
-            infoMangaUrl = infoRef?.mangaUrl.orEmpty(),
-            infoMangaSourceId = infoRef?.mangaSourceId ?: 0L,
+            // KUN -->
+            infoMangaUrl = infoUrl,
+            infoMangaSourceId = infoSourceId,
+            // KUN <--
             copyReadState = false,
         )
     }

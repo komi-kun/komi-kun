@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.source.sourcePreferences
 import exh.EXHMigrations
 import exh.log.xLogE
 import komikun.download.FilteredDownloadCleanupWorker
+import komikun.titlefilter.TitleFilterPreferences
 import mihon.app.di.appGraph
 import tachiyomi.core.common.preference.AndroidPreferenceStore
 import tachiyomi.core.common.preference.Preference
@@ -119,6 +120,10 @@ class PreferenceRestorer(
             // them from an older or hand-edited payload. Source preferences are namespaced
             // separately and keep whatever keys their source uses.
             if (isAppPreferences && Preference.isAppState(key)) return@forEach
+            // Title-filter keys are plain preferences (so backups include them), but per-source keys
+            // are dynamic and a fresh device has no local value for them; they still carry the
+            // user's choice and must restore even when absent from `getAll()`.
+            val isTitleFilterKey = TitleFilterPreferences.isTitleFilterPreferenceKey(key)
             // KUN <--
             try {
                 when (value) {
@@ -145,8 +150,8 @@ class PreferenceRestorer(
                         }
                     }
                     is StringPreferenceValue -> {
-                        if (prefs[key] is String?) {
-                            // KUN -->
+                        // KUN -->
+                        if (prefs[key] is String? || isTitleFilterKey) {
                             val restored = restoreCommaJoinedCategoriesPreference(
                                 key,
                                 value.value,
@@ -157,13 +162,15 @@ class PreferenceRestorer(
                             if (!restored) {
                                 preferenceStore.getString(key).set(value.value)
                             }
-                            // KUN <--
                         }
+                        // KUN <--
                     }
                     is BooleanPreferenceValue -> {
-                        if (prefs[key] is Boolean?) {
+                        // KUN -->
+                        if (prefs[key] is Boolean? || isTitleFilterKey) {
                             preferenceStore.getBoolean(key).set(value.value)
                         }
+                        // KUN <--
                     }
                     is StringSetPreferenceValue -> {
                         if (prefs[key] is Set<*>?) {

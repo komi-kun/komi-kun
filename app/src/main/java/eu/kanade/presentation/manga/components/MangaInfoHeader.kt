@@ -75,6 +75,7 @@ import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import komikun.titlefilter.TitleFilterUi
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
 import mihon.app.di.appGraph
@@ -108,6 +109,7 @@ import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.source.model.legacyLang
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kun.KUNMR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.TextButton
@@ -136,7 +138,9 @@ fun MangaInfoBox(
     isSourceIncognito: Boolean,
     // KMK <--
     onCoverClick: () -> Unit,
-    doSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    doSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
     modifier: Modifier = Modifier,
     // KMK -->
     librarySearch: (query: String) -> Unit,
@@ -372,7 +376,9 @@ fun ExpandableMangaDescription(
     onEditNotes: () -> Unit,
     // SY -->
     searchMetadataChips: SearchMetadataChips?,
-    doSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    doSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
     hideEmptyDescription: Boolean = false,
     // SY <--
     modifier: Modifier = Modifier,
@@ -436,7 +442,9 @@ fun ExpandableMangaDescription(
                     DropdownMenuItem(
                         text = { Text(text = stringResource(MR.strings.action_global_search)) },
                         onClick = {
-                            doSearch(tagSelected, true)
+                            // KUN -->
+                            doSearch(tagSelected, true, false)
+                            // KUN <--
                             showMenu = false
                         },
                     )
@@ -521,7 +529,9 @@ private fun MangaAndSourceTitlesLarge(
     isSourceIncognito: Boolean,
     // KMK <--
     onCoverClick: () -> Unit,
-    doSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    doSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
     // KMK -->
     librarySearch: (query: String) -> Unit,
     onSourceClick: () -> Unit,
@@ -610,7 +620,9 @@ private fun MangaAndSourceTitlesSmall(
     isSourceIncognito: Boolean,
     // KMK <--
     onCoverClick: () -> Unit,
-    doSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    doSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
     // KMK -->
     librarySearch: (query: String) -> Unit,
     onSourceClick: () -> Unit,
@@ -713,7 +725,9 @@ private fun ColumnScope.MangaContentInfo(
     // KMK -->
     isSourceIncognito: Boolean,
     // KMK <--
-    doSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    doSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
     textAlign: TextAlign? = LocalTextStyle.current.textAlign,
     // KMK -->
     librarySearch: (query: String) -> Unit,
@@ -725,6 +739,10 @@ private fun ColumnScope.MangaContentInfo(
     var showMenu by remember { mutableStateOf(false) }
     var tagSelected by remember { mutableStateOf("") }
     var searchSelected by remember { mutableStateOf("") }
+    // KUN -->
+    var filteredTitle by remember { mutableStateOf("") }
+    val copyableFilteredTitle = TitleFilterUi.copyableFilteredTitle(title, filteredTitle)
+    // KUN <--
     DropdownMenu(
         expanded = showMenu,
         onDismissRequest = { showMenu = false },
@@ -739,7 +757,9 @@ private fun ColumnScope.MangaContentInfo(
         DropdownMenuItem(
             text = { Text(text = stringResource(MR.strings.action_global_search)) },
             onClick = {
-                doSearch(searchSelected, true)
+                // KUN -->
+                doSearch(searchSelected, true, searchSelected == title)
+                // KUN <--
                 showMenu = false
             },
         )
@@ -753,6 +773,20 @@ private fun ColumnScope.MangaContentInfo(
                 showMenu = false
             },
         )
+        // KUN -->
+        if (tagSelected == title && copyableFilteredTitle != null) {
+            DropdownMenuItem(
+                text = { Text(text = stringResource(KUNMR.strings.action_copy_filtered_title)) },
+                onClick = {
+                    context.copyToClipboard(
+                        copyableFilteredTitle,
+                        copyableFilteredTitle,
+                    )
+                    showMenu = false
+                },
+            )
+        }
+        // KUN <--
     }
     // KMK <--
     Text(
@@ -764,11 +798,16 @@ private fun ColumnScope.MangaContentInfo(
                     // KMK -->
                     tagSelected = title
                     searchSelected = title
+                    // KUN -->
+                    filteredTitle = context.appGraph.titleFilterPreferences.filter(title, source.id)
+                    // KUN <--
                     showMenu = true
                     // KMK <--
                 }
             },
-            onClick = { if (title.isNotBlank()) doSearch(title, true) },
+            // KUN -->
+            onClick = { if (title.isNotBlank()) doSearch(title, true, true) },
+            // KUN <--
         ),
         textAlign = textAlign,
     )
@@ -800,7 +839,9 @@ private fun ColumnScope.MangaContentInfo(
                             // KMK <--
                         }
                     },
-                    onClick = { if (!author.isNullOrBlank()) doSearch(author, true) },
+                    // KUN -->
+                    onClick = { if (!author.isNullOrBlank()) doSearch(author, true, false) },
+                    // KUN <--
                 ),
             textAlign = textAlign,
         )
@@ -829,7 +870,9 @@ private fun ColumnScope.MangaContentInfo(
                             showMenu = true
                             // KMK <--
                         },
-                        onClick = { doSearch(artist, true) },
+                        // KUN -->
+                        onClick = { doSearch(artist, true, false) },
+                        // KUN <--
                     ),
                 textAlign = textAlign,
             )

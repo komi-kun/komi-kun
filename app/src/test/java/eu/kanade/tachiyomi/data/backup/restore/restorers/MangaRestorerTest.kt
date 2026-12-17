@@ -4,12 +4,15 @@ package eu.kanade.tachiyomi.data.backup.restore.restorers
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupFlatMetadata
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupMergeSettings
 import eu.kanade.tachiyomi.data.backup.models.BackupMergedEntry
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchMetadata
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTag
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTitle
+import eu.kanade.tachiyomi.source.online.all.Hitomi
 import exh.metadata.metadata.syMetadata
 import exh.metadata.metadata.withSyMetadata
+import exh.source.HITOMI_OLD_ID
 import exh.source.MERGED_SOURCE_ID
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -478,6 +481,62 @@ class MangaRestorerTest {
         val restored = entriesSlot.captured.single()
         assertEquals(listOf("/child/a", "/child/b"), restored.mergedEntries.map { it.mangaUrl })
         assertEquals(listOf(SOURCE, SOURCE), restored.mergedEntries.map { it.mangaSourceId })
+    }
+
+    @Test
+    fun `hitomi merge references and settings restore canonical urls and the delegated source`() = runTest {
+        val restorer = createRestorer(isSync = false)
+        coEvery { getCategories.await() } returns emptyList()
+
+        val entriesSlot = slot<List<RestoredManga>>()
+        coEvery {
+            restoreRepository.restoreManga(
+                capture(entriesSlot),
+                isSync = false,
+                restoreCategories = true,
+                update = any(),
+            )
+        } returns Unit
+
+        val delegated = Hitomi.HITOMI_SOURCE_IDS.first()
+        restorer.restore(
+            backupMangas = listOf(
+                BackupManga(
+                    url = "/merge/hitomi",
+                    title = "Hitomi merge",
+                    mergedEntries = listOf(
+                        BackupMergedEntry(
+                            mangaUrl = "/manga/some-slug-123.html",
+                            mangaSourceId = HITOMI_OLD_ID,
+                            chapterPriority = 1,
+                            isInfoManga = true,
+                        ),
+                    ),
+                ),
+                BackupManga(
+                    url = "/merge/hitomi-settings",
+                    title = "Hitomi merge settings",
+                    mergeSettings = BackupMergeSettings(
+                        chapterSortMode = MergeSettings.CHAPTER_SORT_PRIORITY,
+                        infoMangaUrl = "/manga/legacy-slug-456.html",
+                        infoMangaSourceId = HITOMI_OLD_ID,
+                    ),
+                ),
+            ),
+            backupCategories = emptyList(),
+        )
+
+        val restored = entriesSlot.captured
+        val ref = restored[0].mergedEntries.single()
+        assertEquals("https://hitomi.la/galleries/123.html", ref.mangaUrl)
+        assertEquals(delegated, ref.mangaSourceId)
+        val settings = restored[0].mergeSettings!!
+        assertEquals("https://hitomi.la/galleries/123.html", settings.infoMangaUrl)
+        assertEquals(delegated, settings.infoMangaSourceId)
+
+        val newSettings = restored[1].mergeSettings!!
+        assertEquals("https://hitomi.la/galleries/456.html", newSettings.infoMangaUrl)
+        assertEquals(delegated, newSettings.infoMangaSourceId)
     }
 
     private fun preSplitMerge() = BackupManga(

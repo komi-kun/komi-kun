@@ -18,6 +18,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
@@ -310,6 +312,7 @@ class SearchViewModelTest {
         sourceCategoryRepository = mockk<SourceCategoryRepository> {
             every { getCategoriesAsFlow() } returns emptyFlow()
         },
+        titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
     ) {
         val sortCount = AtomicInteger()
 

@@ -11,6 +11,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import kotlin.time.Duration.Companion.seconds
 
 class SmartSearchViewModelTest {
@@ -57,6 +59,7 @@ class SmartSearchViewModelTest {
             config = SmartSearchConfig("Some title"),
             networkToLocalManga = mockk(),
             sourceManager = mockk { coEvery { getOrStub(SOURCE_ID) } returns source },
+            titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
         )
 
         withTimeout(10.seconds) { model.state.first { it != null } } shouldBe

@@ -163,7 +163,9 @@ fun MangaScreen(
     onFilterButtonClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -376,7 +378,9 @@ private fun MangaScreenSmallImpl(
     onFilterClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -672,7 +676,9 @@ private fun MangaScreenSmallImpl(
                                 state,
                                 onMetadataViewerClicked,
                             ) {
-                                onSearch(it, false)
+                                // KUN -->
+                                onSearch(it, false, false)
+                                // KUN <--
                             }
                         }
                     }
@@ -831,7 +837,9 @@ private fun MangaScreenLargeImpl(
     onFilterButtonClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -1104,7 +1112,9 @@ private fun MangaScreenLargeImpl(
                             state,
                             onMetadataViewerClicked,
                         ) {
-                            onSearch(it, false)
+                            // KUN -->
+                            onSearch(it, false, false)
+                            // KUN <--
                         }
                         // SY <--
                         ExpandableMangaDescription(
