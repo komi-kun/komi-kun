@@ -48,6 +48,8 @@ data class GlobalSearchRoute(
     // KUN -->
     /** True when [searchQuery] was derived from an entry title, so the title filter applies. */
     val titleDerived: Boolean = false,
+    /** The entry source the title filter applies to, or null for the global filter. */
+    val titleFilterSourceId: Long? = null,
     // KUN <--
 ) : NavKey
 
@@ -87,10 +89,6 @@ data class MigrateSourceSearchRoute(
     val currentMangaId: Long,
     val sourceId: Long,
     val query: String?,
-    // KUN -->
-    /** True when [query] was derived from an entry title, so the title filter applies. */
-    val titleDerived: Boolean = false,
-    // KUN <--
 ) : NavKey
 
 @Serializable

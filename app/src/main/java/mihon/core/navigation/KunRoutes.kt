@@ -129,8 +129,4 @@ data object SavedSearchesRoute : NavKey
 /** Custom title-filter patterns; the global list when [sourceId] is null. */
 @Serializable
 data class TitleFilterPatternsRoute(val sourceId: Long? = null) : NavKey
-
-/** Per-source title-filter overrides, opened from the browse settings. */
-@Serializable
-data object TitleFilterSourceOverridesRoute : NavKey
 // KUN <--

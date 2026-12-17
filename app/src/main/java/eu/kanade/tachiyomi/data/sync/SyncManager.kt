@@ -7,6 +7,7 @@ import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.create.BackupCreator
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
+import eu.kanade.tachiyomi.data.backup.create.filterAppPreferencesBySections
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
@@ -686,8 +687,16 @@ class SyncManager(
             // KUN -->
             // The server may still carry the device-local pinned-source key from when it was
             // synced; drop it when the set is not synced so the comparison below converges.
+            // App preferences of a settings section this device does not sync are dropped from
+            // the restore view and the change comparison too.
             backupPreferences = withoutDeviceLocalPinnedSources(
-                remoteBackup.backupPreferences,
+                // KUN -->
+                filterAppPreferencesBySections(
+                    remoteBackup.backupPreferences,
+                    syncOptions.appSettings,
+                    syncOptions.sourceSettings,
+                ),
+                // KUN <--
                 syncOptions.syncPinnedSources,
             ),
             // KUN <--
@@ -760,6 +769,10 @@ class SyncManager(
             remotePreferences = remoteBackup.backupPreferences,
             uploadedPreferences = localSettings.preferences,
             syncPinnedSources = syncPinnedSources,
+            // KUN -->
+            appSettings = syncOptions.appSettings,
+            sourceSettings = syncOptions.sourceSettings,
+            // KUN <--
         )
         // KUN <--
         val hasSourcePreferenceChanges = remoteBackup.backupSourcePreferences.isNotEmpty() &&
@@ -1363,7 +1376,15 @@ class SyncManager(
         suspend fun settle(remoteBackup: Backup, restored: Boolean, answerIsFull: Boolean) {
             if (!asDelta) return
             // Only an applied restore made the answer's settings the device's own.
-            val answeredItems = if (restored) remoteBackup.settingsItems().forServerMerge() else SettingsItems()
+            val answeredItems = if (restored) {
+                remoteBackup.settingsItems().forServerMerge()
+                    // KUN -->
+                    // Keys of a disabled settings section are not settled from the answer.
+                    .withEnabledSectionPreferences(syncOptions.appSettings, syncOptions.sourceSettings)
+                // KUN <--
+            } else {
+                SettingsItems()
+            }
             val answered = answeredItems.fingerprints(ProtoBuf)
             val before = localBefore.fingerprints(ProtoBuf)
             val after = if (answered.isEmpty()) {
@@ -1500,9 +1521,19 @@ class SyncManager(
             remotePreferences: List<BackupPreference>,
             uploadedPreferences: List<BackupPreference>,
             syncPinnedSources: Boolean,
+            // KUN -->
+            appSettings: Boolean = true,
+            sourceSettings: Boolean = true,
+            // KUN <--
         ): Boolean {
-            val remote = withoutDeviceLocalPinnedSources(remotePreferences, syncPinnedSources)
-            return remote.isNotEmpty() && remote != uploadedPreferences
+            // KUN -->
+            val remote = withoutDeviceLocalPinnedSources(
+                filterAppPreferencesBySections(remotePreferences, appSettings, sourceSettings),
+                syncPinnedSources,
+            )
+            val uploaded = filterAppPreferencesBySections(uploadedPreferences, appSettings, sourceSettings)
+            return remote.isNotEmpty() && remote != uploaded
+            // KUN <--
         }
     }
     // KUN <--

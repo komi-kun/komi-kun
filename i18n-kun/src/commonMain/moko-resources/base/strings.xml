@@ -378,8 +378,6 @@
     <string name="pref_title_filter_strip_trailing_brackets_summary">Remove bracketed groups at the end of search titles, such as (2023)</string>
     <string name="pref_title_filter_patterns">Custom patterns</string>
     <string name="pref_title_filter_patterns_summary">Strip prefixes, suffixes or regex matches (%1$d)</string>
-    <string name="pref_title_filter_source_overrides">Per-source overrides</string>
-    <string name="pref_title_filter_source_overrides_summary">Use a different title filter for individual sources</string>
     <string name="title_filter_patterns_title">Title filter patterns</string>
     <string name="title_filter_patterns_empty">No custom patterns yet</string>
     <string name="title_filter_pattern_add">Add pattern</string>
@@ -392,9 +390,6 @@
     <string name="title_filter_pattern_remove">Remove pattern</string>
     <string name="title_filter_pattern_move_up">Move up</string>
     <string name="title_filter_pattern_move_down">Move down</string>
-    <string name="title_filter_source_overrides_title">Source overrides</string>
-    <string name="title_filter_source_overrides_search">Search sources</string>
-    <string name="title_filter_source_overrides_empty">No sources loaded</string>
     <string name="title_filter_source_override_enabled">Override title filter</string>
     <string name="title_filter_source_override_enabled_summary">Use separate title filter settings for this source</string>
     <string name="title_filter_source_using_global">Using the global title filter</string>

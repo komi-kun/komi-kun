@@ -15,6 +15,9 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import komikun.titlefilter.TitleFilterConfig
+import komikun.titlefilter.TitleFilterPattern
+import komikun.titlefilter.TitleFilterPatternType
 import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +46,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektScope
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.registry.default.DefaultRegistrar
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 class MigrationListViewModelTest {
@@ -153,7 +157,56 @@ class MigrationListViewModelTest {
         migrating.searchResult.value shouldBe SearchResult.NotFound
     }
 
-    private fun screenModel(runManually: Boolean = false) = MigrationListViewModel(
+    // KUN -->
+    @Test
+    fun `automatic migration searches each target source with its filtered title`() = runBlocking<Unit> {
+        val titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore())
+        titleFilterPreferences.setGlobalConfig(
+            TitleFilterConfig(
+                stripLeadingBrackets = true,
+                patterns = listOf(TitleFilterPattern(TitleFilterPatternType.PREFIX, "P")),
+            ),
+        )
+        titleFilterPreferences.setSourceConfig(
+            TARGET_SOURCE_ID,
+            TitleFilterConfig(
+                patterns = listOf(TitleFilterPattern(TitleFilterPatternType.SUFFIX, " Title")),
+            ),
+        )
+        titleFilterPreferences.setSourceOverrideEnabled(TARGET_SOURCE_ID, true)
+
+        val seen = ConcurrentHashMap<Long, String>()
+        coEvery { targetSource.getSearchManga(any(), any(), any()) } answers {
+            seen[TARGET_SOURCE_ID] = secondArg<String>()
+            MangasPage(emptyList(), false)
+        }
+        val fallbackSource = source(FALLBACK_TARGET_SOURCE_ID)
+        coEvery { fallbackSource.getSearchManga(any(), any(), any()) } answers {
+            seen[FALLBACK_TARGET_SOURCE_ID] = secondArg<String>()
+            MangasPage(emptyList(), false)
+        }
+        every { sourcePreferences.migrationSources } returns
+            InMemoryPreference("sources", null, listOf(TARGET_SOURCE_ID, FALLBACK_TARGET_SOURCE_ID))
+        coEvery { sourceManager.get(FALLBACK_TARGET_SOURCE_ID) } returns fallbackSource
+        coEvery { getManga.await(current.id) } returns current.copy(ogTitle = "P [X] Title")
+
+        val migrating = migratingManga(screenModel(titleFilterPreferences = titleFilterPreferences))
+        withTimeout(10.seconds) { migrating.searchResult.first { it != SearchResult.Searching } } shouldBe
+            SearchResult.NotFound
+
+        // The override strips the suffix from the raw title; the fallback strips once with the global rules
+        // (a second global pass would turn "[X] Title" into "Title").
+        seen[TARGET_SOURCE_ID] shouldBe "P [X]"
+        seen[FALLBACK_TARGET_SOURCE_ID] shouldBe "[X] Title"
+    }
+    // KUN <--
+
+    private fun screenModel(
+        runManually: Boolean = false,
+        // KUN -->
+        titleFilterPreferences: TitleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
+        // KUN <--
+    ) = MigrationListViewModel(
         mangaIds = listOf(current.id),
         extraSearchQuery = null,
         runManually = runManually,
@@ -164,7 +217,9 @@ class MigrationListViewModelTest {
         getChapterSummaryByMangaId = getChapterSummaryByMangaId,
         migrateManga = mockk<MigrateMangaUseCase>(),
         updateMangaFromRemote = updateMangaFromRemote,
-        titleFilterPreferences = TitleFilterPreferences(InMemoryPreferenceStore()),
+        // KUN -->
+        titleFilterPreferences = titleFilterPreferences,
+        // KUN <--
     )
 
     private suspend fun migratingManga(model: MigrationListViewModel): MigratingManga = withTimeout(10.seconds) {
@@ -181,6 +236,9 @@ class MigrationListViewModelTest {
     private companion object {
         const val CURRENT_SOURCE_ID = 10L
         const val TARGET_SOURCE_ID = 20L
+        // KUN -->
+        const val FALLBACK_TARGET_SOURCE_ID = 30L
+        // KUN <--
         const val TITLE = "Some title"
     }
 }

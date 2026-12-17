@@ -27,6 +27,7 @@ class GlobalSearchViewModel(
     // SY <--
     // KUN -->
     @Assisted titleDerived: Boolean,
+    @Assisted titleFilterSourceId: Long?,
     // KUN <--
     sourcePreferences: SourcePreferences,
     sourceManager: SourceManager,
@@ -43,11 +44,14 @@ class GlobalSearchViewModel(
 ) : SearchViewModel(
     // SY -->
     initialState = State(
-        searchQuery = initialQuery,
-        categoryFilter = initialCategoryId,
         // KUN -->
-        titleDerived = titleDerived,
+        searchQuery = if (titleDerived) {
+            titleFilterPreferences.filter(initialQuery, titleFilterSourceId)
+        } else {
+            initialQuery
+        },
         // KUN <--
+        categoryFilter = initialCategoryId,
     ),
     // SY <--
     sourcePreferences = sourcePreferences,
@@ -59,9 +63,6 @@ class GlobalSearchViewModel(
     // SY -->
     sourceCategoryRepository = sourceCategoryRepository,
     // SY <--
-    // KUN -->
-    titleFilterPreferences = titleFilterPreferences,
-    // KUN <--
 ) {
 
     @AssistedFactory
@@ -75,6 +76,7 @@ class GlobalSearchViewModel(
             initialCategoryId: Long?,
             // KUN -->
             titleDerived: Boolean,
+            titleFilterSourceId: Long?,
             // KUN <--
         ): GlobalSearchViewModel
         // SY <--

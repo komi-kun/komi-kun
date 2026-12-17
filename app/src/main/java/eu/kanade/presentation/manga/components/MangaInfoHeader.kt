@@ -750,7 +750,15 @@ private fun ColumnScope.MangaContentInfo(
         DropdownMenuItem(
             text = { Text(text = stringResource(KMR.strings.action_library_search)) },
             onClick = {
-                librarySearch(searchSelected)
+                // KUN -->
+                librarySearch(
+                    if (searchSelected == title) {
+                        context.appGraph.titleFilterPreferences.filter(searchSelected, source.id)
+                    } else {
+                        searchSelected
+                    },
+                )
+                // KUN <--
                 showMenu = false
             },
         )

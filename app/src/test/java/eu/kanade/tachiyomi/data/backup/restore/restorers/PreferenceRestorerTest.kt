@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.Preference
@@ -451,6 +452,120 @@ class PreferenceRestorerTest {
         assertEquals(global, restored.globalConfig())
         assertEquals(true, restored.isSourceOverrideEnabled(9L))
         assertEquals(source, restored.sourceConfig(9L))
+    }
+
+    private fun titleFilterPayload(): List<BackupPreference> = listOf(
+        BackupPreference(
+            TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS,
+            BooleanPreferenceValue(true),
+        ),
+        BackupPreference(
+            TitleFilterPreferences.KEY_STRIP_TRAILING_BRACKETS,
+            BooleanPreferenceValue(true),
+        ),
+        BackupPreference(
+            TitleFilterPreferences.KEY_PATTERNS,
+            StringPreferenceValue("[]"),
+        ),
+        BackupPreference(
+            TitleFilterPreferences.sourceEnabledKey(9L),
+            BooleanPreferenceValue(true),
+        ),
+        BackupPreference(
+            TitleFilterPreferences.sourceConfigKey(9L),
+            StringPreferenceValue("{\"stripTrailingBrackets\":true}"),
+        ),
+        BackupPreference(
+            "some_other_app_preference",
+            StringPreferenceValue("remote"),
+        ),
+    )
+
+    private suspend fun targetForRestore(
+        payload: List<BackupPreference>,
+        options: RestoreOptions,
+    ): InMemoryPreferenceStore {
+        val target = InMemoryPreferenceStore()
+        restorer(target).restorePreferences(
+            payload,
+            target,
+            backupCategories = null,
+            options = options,
+            isAppPreferences = true,
+        )
+        return target
+    }
+
+    @Test
+    fun `app settings off and source settings on restore only per-source title filters`() = runTest {
+        val target = targetForRestore(
+            titleFilterPayload(),
+            RestoreOptions(appSettings = false, sourceSettings = true),
+        )
+
+        assertEquals(
+            setOf(
+                TitleFilterPreferences.sourceEnabledKey(9L),
+                TitleFilterPreferences.sourceConfigKey(9L),
+            ),
+            target.getAll().keys,
+        )
+        assertTrue(TitleFilterPreferences(target).isSourceOverrideEnabled(9L))
+    }
+
+    @Test
+    fun `app settings on and source settings off restore global title filters and other app preferences`() = runTest {
+        val target = targetForRestore(
+            titleFilterPayload(),
+            RestoreOptions(appSettings = true, sourceSettings = false),
+        )
+
+        assertEquals(
+            setOf(
+                TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS,
+                TitleFilterPreferences.KEY_STRIP_TRAILING_BRACKETS,
+                TitleFilterPreferences.KEY_PATTERNS,
+                "some_other_app_preference",
+            ),
+            target.getAll().keys,
+        )
+    }
+
+    @Test
+    fun `both app and source settings off restore no title filter preferences`() = runTest {
+        val target = targetForRestore(
+            titleFilterPayload(),
+            RestoreOptions(appSettings = false, sourceSettings = false),
+        )
+
+        assertTrue(target.getAll().isEmpty())
+    }
+
+    @Test
+    fun `restoreSourceTitleFilters restores only per-source title filters from an app payload`() = runTest {
+        val target = InMemoryPreferenceStore()
+
+        restorer(target).restoreSourceTitleFilters(titleFilterPayload())
+
+        assertEquals(
+            setOf(
+                TitleFilterPreferences.sourceEnabledKey(9L),
+                TitleFilterPreferences.sourceConfigKey(9L),
+            ),
+            target.getAll().keys,
+        )
+    }
+
+    @Test
+    fun `restoreSourceTitleFilters restores nothing when source settings are off`() = runTest {
+        val target = InMemoryPreferenceStore()
+
+        restorer(target).restoreSourceTitleFilters(
+            titleFilterPayload(),
+            RestoreOptions(appSettings = false, sourceSettings = false),
+        )
+
+        assertTrue(target.getAll().isEmpty())
     }
 
     @Test

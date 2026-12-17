@@ -941,7 +941,9 @@ fun TrackerSearchScreen(
 
     val state by viewModel.state.collectAsState()
 
-    val textFieldState = rememberTextFieldState(initialQuery)
+    // KUN -->
+    val textFieldState = rememberTextFieldState(viewModel.initialSearchQuery)
+    // KUN <--
     TrackerSearch(
         state = textFieldState,
         onDispatchQuery = { viewModel.trackingSearch(textFieldState.text.toString()) },
@@ -999,11 +1001,17 @@ class TrackerSearchViewModel(
 
     val supportsPrivateTracking = tracker.supportsPrivateTracking
 
+    // KUN -->
+    val initialSearchQuery: String = TrackerSearchQueryFilter.filter(initialQuery, titleFilterPreferences, sourceId)
+    // KUN <--
+
     init {
         // Run search on first launch
+        // KUN -->
         if (initialQuery.isNotBlank()) {
-            trackingSearch(initialQuery)
+            trackingSearch(initialSearchQuery)
         }
+        // KUN <--
     }
 
     fun trackingSearch(query: String) {
@@ -1014,10 +1022,7 @@ class TrackerSearchViewModel(
 
             val result = withContext(Dispatchers.IO) {
                 try {
-                    // KUN -->
-                    val filteredQuery = TrackerSearchQueryFilter.filter(query, titleFilterPreferences, sourceId)
-                    val results = tracker.search(filteredQuery.sanitize()).distinctBy { it.remote_id }
-                    // KUN <--
+                    val results = tracker.search(query.sanitize()).distinctBy { it.remote_id }
                     Result.success(results)
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e

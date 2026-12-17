@@ -88,7 +88,6 @@ import exh.ui.batchadd.BatchAddScreen
 import exh.ui.metadata.MetadataViewScreen
 import exh.ui.smartsearch.SmartSearchScreen
 import komikun.titlefilter.ui.TitleFilterPatternsScreen
-import komikun.titlefilter.ui.TitleFilterSourceOverridesScreen
 import mihon.feature.migration.config.MigrationConfigScreen
 import mihon.feature.migration.list.MigrationListScreen
 import mihon.feature.upcoming.UpcomingScreen
@@ -141,6 +140,7 @@ fun EntryProviderScope<NavKey>.appEntries() {
             /* SY <-- */
             // KUN -->
             titleDerived = route.titleDerived,
+            titleFilterSourceId = route.titleFilterSourceId,
             // KUN <--
         )
     }
@@ -178,14 +178,7 @@ fun EntryProviderScope<NavKey>.appEntries() {
         MigrateSearchScreen(route.mangaId)
     }
     entry<MigrateSourceSearchRoute> { route ->
-        // KUN -->
-        MigrateSourceSearchScreen(
-            route.currentMangaId,
-            route.sourceId,
-            route.query,
-            titleDerived = route.titleDerived,
-        )
-        // KUN <--
+        MigrateSourceSearchScreen(route.currentMangaId, route.sourceId, route.query)
     }
     entry<MigrationConfigRoute> { route ->
         MigrationConfigScreen(route.mangaIds)
@@ -327,9 +320,6 @@ fun EntryProviderScope<NavKey>.appEntries() {
     }
     entry<TitleFilterPatternsRoute> { route ->
         TitleFilterPatternsScreen(sourceId = route.sourceId)
-    }
-    entry<TitleFilterSourceOverridesRoute> {
-        TitleFilterSourceOverridesScreen()
     }
     entry<SettingsDebugRoute> {
         SettingsDebugScreen()

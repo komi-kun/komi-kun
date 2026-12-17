@@ -33,12 +33,9 @@ class MigrateSearchViewModel(
     sourceCategoryRepository: SourceCategoryRepository,
     // SY <--
     // KUN -->
-    titleFilterPreferences: TitleFilterPreferences,
+    private val titleFilterPreferences: TitleFilterPreferences,
     // KUN <--
 ) : SearchViewModel(
-    // KUN -->
-    initialState = State(titleDerived = true),
-    // KUN <--
     sourcePreferences = sourcePreferences,
     sourceManager = sourceManager,
     extensionManager = extensionManager,
@@ -48,9 +45,6 @@ class MigrateSearchViewModel(
     // SY -->
     sourceCategoryRepository = sourceCategoryRepository,
     // SY <--
-    // KUN -->
-    titleFilterPreferences = titleFilterPreferences,
-    // KUN <--
 ) {
     @AssistedFactory
     @ManualViewModelAssistedFactoryKey
@@ -83,7 +77,9 @@ class MigrateSearchViewModel(
             updateState {
                 it.copy(
                     from = manga,
-                    searchQuery = manga.title,
+                    // KUN -->
+                    searchQuery = titleFilterPreferences.filter(manga.title, manga.source),
+                    // KUN <--
                 )
             }
             search()

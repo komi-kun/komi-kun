@@ -5,21 +5,30 @@ import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
+import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore.InMemoryPreference
 
 class SyncServiceMergeTest {
 
+    // KUN -->
+    private var syncSettings = SyncSettings()
+    // KUN <--
+
     private val syncPreferences = mockk<SyncPreferences>(relaxed = true) {
         every { uniqueDeviceID() } returns "device"
         // KUN --> this fork's merge reads the sync settings, whose defaults sync everything
-        every { getSyncSettings() } returns SyncSettings()
+        every { getSyncSettings() } answers { syncSettings }
         every { lastSyncTimestamp } returns InMemoryPreference("last_sync_timestamp", null, 0L)
         // KUN <--
     }
@@ -101,6 +110,135 @@ class SyncServiceMergeTest {
 
         mergedManga(local, remote).favorite shouldBe false
     }
+
+    // KUN -->
+    private fun pref(key: String, value: String) = BackupPreference(key, StringPreferenceValue(value))
+
+    private fun mergedPreferences(
+        local: List<BackupPreference>,
+        remote: List<BackupPreference>,
+    ): Map<String, BackupPreference> {
+        return service.merge(
+            local = Backup(backupPreferences = local),
+            remote = Backup(backupPreferences = remote),
+        ).backup!!.backupPreferences.associateBy { it.key }
+    }
+
+    @Test
+    fun `merge keeps local per-source title filters and app preferences when both sections are on`() {
+        syncSettings = SyncSettings(appSettings = true, sourceSettings = true)
+        val merged = mergedPreferences(
+            local = listOf(
+                pref("pref_title_filter_patterns", "[]"),
+                pref("pref_title_filter_source_42", "{\"local\":true}"),
+                pref("other_app_preference", "local"),
+            ),
+            remote = listOf(pref("pref_title_filter_patterns", "[\"remote\"]")),
+        )
+
+        assertEquals(
+            setOf(
+                "pref_title_filter_patterns",
+                "pref_title_filter_source_42",
+                "other_app_preference",
+            ),
+            merged.keys,
+        )
+        assertEquals("[\"remote\"]", (merged.getValue("pref_title_filter_patterns").value as StringPreferenceValue).value)
+    }
+
+    @Test
+    fun `merge drops local per-source title filters when source settings are off`() {
+        syncSettings = SyncSettings(appSettings = true, sourceSettings = false)
+        val merged = mergedPreferences(
+            local = listOf(
+                pref("pref_title_filter_patterns", "[]"),
+                pref("pref_title_filter_source_42", "{\"local\":true}"),
+                pref("other_local_preference", "local"),
+            ),
+            remote = listOf(
+                pref("pref_title_filter_patterns", "[\"remote\"]"),
+                pref("remote_app_preference", "remote"),
+            ),
+        )
+
+        assertFalse("pref_title_filter_source_42" in merged)
+        assertEquals(
+            setOf("pref_title_filter_patterns", "other_local_preference", "remote_app_preference"),
+            merged.keys,
+        )
+        assertEquals("remote", (merged.getValue("remote_app_preference").value as StringPreferenceValue).value)
+    }
+
+    @Test
+    fun `merge keeps local per-source title filters when only source settings are on`() {
+        syncSettings = SyncSettings(appSettings = false, sourceSettings = true)
+        val merged = mergedPreferences(
+            local = listOf(
+                pref("pref_title_filter_patterns", "[]"),
+                pref("pref_title_filter_source_42", "{\"local\":true}"),
+                pref("other_local_preference", "local"),
+            ),
+            remote = listOf(
+                pref("remote_app_preference", "remote"),
+            ),
+        )
+
+        assertEquals(
+            setOf("pref_title_filter_source_42", "remote_app_preference"),
+            merged.keys,
+        )
+        assertEquals("remote", (merged.getValue("remote_app_preference").value as StringPreferenceValue).value)
+    }
+
+    @Test
+    fun `merge returns remote app preferences unchanged when both app and source sections are off`() {
+        syncSettings = SyncSettings(appSettings = false, sourceSettings = false)
+        val remote = listOf(
+            pref("pref_title_filter_patterns", "[\"remote\"]"),
+            pref("pref_title_filter_source_42", "{\"remote\":true}"),
+        )
+        val merged = mergedPreferences(
+            local = listOf(
+                pref("pref_title_filter_patterns", "[]"),
+                pref("pref_title_filter_source_42", "{\"local\":true}"),
+            ),
+            remote = remote,
+        )
+
+        assertEquals(remote.associateBy { it.key }, merged)
+    }
+
+    @Test
+    fun `source preference branch is unchanged when source settings are off`() {
+        val local = Backup(
+            backupSourcePreferences = listOf(
+                BackupSourcePreferences(
+                    sourceKey = "1",
+                    prefs = listOf(pref("a", "local"), pref("b", "local")),
+                ),
+            ),
+        )
+        val remote = Backup(
+            backupSourcePreferences = listOf(
+                BackupSourcePreferences(
+                    sourceKey = "1",
+                    prefs = listOf(pref("a", "remote")),
+                ),
+            ),
+        )
+        syncSettings = SyncSettings(appSettings = false, sourceSettings = false)
+
+        val off = service.merge(local, remote).backup!!.backupSourcePreferences
+
+        off shouldBe remote.backupSourcePreferences
+
+        syncSettings = SyncSettings(appSettings = false, sourceSettings = true)
+        val on = service.merge(local, remote).backup!!.backupSourcePreferences
+        val mergedPrefs = on.single().prefs.associate { it.key to (it.value as StringPreferenceValue).value }
+        mergedPrefs shouldBe mapOf("a" to "remote", "b" to "local")
+    }
+    // KUN <--
 
     @Test
     fun `a merged saved search keeps the local reorder while remote-only searches insert`() {

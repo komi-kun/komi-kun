@@ -55,11 +55,9 @@ import eu.kanade.presentation.manga.components.DeleteChaptersDialog
 import eu.kanade.presentation.manga.components.MangaCoverDialog
 import eu.kanade.presentation.manga.components.ScanlatorFilterDialog
 import eu.kanade.presentation.manga.components.SetIntervalDialog
-import eu.kanade.presentation.more.settings.screen.SettingsEhScreen
 import eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
 import eu.kanade.presentation.more.settings.screen.openSettings
 import eu.kanade.presentation.theme.TachiyomiTheme
-import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import eu.kanade.tachiyomi.source.getOrStubOrNull
@@ -91,10 +89,10 @@ import exh.recs.RecommendsArgs
 import exh.recs.RecommendsRoute
 import exh.recs.RecommendsScreen
 import exh.source.MERGED_SOURCE_ID
-import exh.source.anyIs
 import exh.source.getMainSource
-import exh.source.isEhBasedSource
 import exh.ui.metadata.MetadataViewScreen
+import komikun.titlefilter.TitleFilterPreferences
+import komikun.titlefilter.TitleFilterSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -304,10 +302,6 @@ fun MangaDetailContent(
     val coverRatio = remember { mutableFloatStateOf(1f) }
     val hazeState = remember { HazeState() }
     val fullCoverBackground = MaterialTheme.colorScheme.surfaceTint.blend(MaterialTheme.colorScheme.surface)
-
-    val isHentaiEnabled: Boolean = LocalContext.current.appGraph.exhPreferences.isHentaiEnabled.get()
-    val isConfigurableSource = successState.source.anyIs<ConfigurableSource>() ||
-        (successState.source.isEhBasedSource() && isHentaiEnabled)
     // KMK <--
 
     MangaScreen(
@@ -384,13 +378,31 @@ fun MangaDetailContent(
                 )
             }
         },
-        onTagSearch = { performGenreSearch(navigator, resultEventBus, it, viewModel.source!!) },
+        // KUN -->
+        onTagSearch = {
+            performGenreSearch(
+                navigator,
+                resultEventBus,
+                it,
+                viewModel.source!!,
+                context.appGraph.titleFilterPreferences,
+            )
+        },
+        // KUN <--
         onFilterButtonClicked = viewModel::showSettingsDialog,
         onRefresh = viewModel::fetchAllFromSource,
         onContinueReading = { continueReading(context, viewModel.getNextUnreadChapter()) },
         // KUN -->
         onSearch = { query, global, titleDerived ->
-            performSearch(navigator, resultEventBus, query, global, titleDerived = titleDerived)
+            performSearch(
+                navigator,
+                resultEventBus,
+                query,
+                global,
+                titleFilterSourceId = successState.source.id,
+                titleFilterPreferences = context.appGraph.titleFilterPreferences,
+                titleDerived = titleDerived,
+            )
         },
         // KUN <--
         // KMK -->
@@ -470,15 +482,11 @@ fun MangaDetailContent(
         onInvertSelection = viewModel::invertSelection,
         // KMK -->
         getMangaState = { viewModel.getManga(initialManga = it) },
+        // KUN -->
         onClickSourceSettingsClicked = {
-            when {
-                successState.source.isEhBasedSource() && isHentaiEnabled ->
-                    navigator.push(SettingsEhScreen)
-                successState.source.anyIs<ConfigurableSource>() ->
-                    navigator.push(SourcePreferencesRoute(successState.source.id))
-                else -> {}
-            }
-        }.takeIf { isConfigurableSource },
+            navigator.push(SourcePreferencesRoute(successState.source.id))
+        },
+        // KUN <--
         onClearManga = { viewModel.showClearMangaDialog() },
         onOpenMangaFolder = {
             if (successState.mergedData == null) {
@@ -825,12 +833,20 @@ private fun performSearch(
     query: String,
     global: Boolean,
     // KUN -->
+    titleFilterSourceId: Long?,
+    titleFilterPreferences: TitleFilterPreferences,
     titleDerived: Boolean = false,
     // KUN <--
 ) {
     if (global) {
         // KUN -->
-        navigator.push(GlobalSearchRoute(query, titleDerived = titleDerived))
+        navigator.push(
+            GlobalSearchRoute(
+                query,
+                titleDerived = titleDerived,
+                titleFilterSourceId = titleFilterSourceId,
+            ),
+        )
         // KUN <--
         return
     }
@@ -838,12 +854,34 @@ private fun performSearch(
     when (val previous = navigator.previous) {
         is HomeRoute -> {
             navigator.pop()
-            resultEventBus.sendResult<TabEvent>(TabEvent.Library(query = query))
+            // KUN -->
+            val libraryQuery = if (titleDerived) {
+                TitleFilterSearch.filterSourceQuery(
+                    query = query,
+                    sourceId = titleFilterSourceId,
+                    titleDerived = true,
+                    preferences = titleFilterPreferences,
+                ) ?: query
+            } else {
+                query
+            }
+            resultEventBus.sendResult<TabEvent>(TabEvent.Library(query = libraryQuery))
+            // KUN <--
         }
         is BrowseSourceRoute -> {
             navigator.pop()
             // KUN -->
-            resultEventBus.sendResult(BrowseSearchEvent(query, titleDerived = titleDerived))
+            val browseQuery = if (titleDerived) {
+                TitleFilterSearch.filterSourceQuery(
+                    query = query,
+                    sourceId = previous.sourceId,
+                    titleDerived = true,
+                    preferences = titleFilterPreferences,
+                ) ?: query
+            } else {
+                query
+            }
+            resultEventBus.sendResult(BrowseSearchEvent(browseQuery))
             // KUN <--
         }
         // SY -->
@@ -866,6 +904,9 @@ private fun performGenreSearch(
     resultEventBus: ResultEventBus,
     genreName: String,
     source: Source,
+    // KUN -->
+    titleFilterPreferences: TitleFilterPreferences,
+    // KUN <--
 ) {
     val previous = navigator.previous
     if (previous is BrowseSourceRoute && source is HttpSource) {
@@ -877,7 +918,16 @@ private fun performGenreSearch(
         navigator.push(BrowseSourceRoute(previous.sourceId, genreName))
         // SY <--
     } else {
-        performSearch(navigator, resultEventBus, genreName, global = false)
+        // KUN -->
+        performSearch(
+            navigator,
+            resultEventBus,
+            genreName,
+            global = false,
+            titleFilterSourceId = null,
+            titleFilterPreferences = titleFilterPreferences,
+        )
+        // KUN <--
     }
 }
 

@@ -2,11 +2,13 @@
 // KUN -->
 // **Search-path wiring guards — mostly source-level, not behavioural tests.**
 //
-// The pure query rule is exercised behaviourally in `domain` (`TitleFilterSearchTest`), and the
-// smart-search engine's filter ordering is behavioural in `SmartSourceSearchEngineTitleFilterTest`.
-// The ViewModels and the Android navigation entries need a Metro graph/Android runtime, so what no
-// JVM test here can prove is that they still pass `titleDerived` around; the source guards pin the
-// call sites instead, and the route/event defaults are constructed directly below.
+// The single-root title filtering contract is: routes carry one-shot flags that filter the initial
+// query once (GlobalSearch/BrowseSource init, MigrateSearch init, MangaScreen origins, tracker
+// initial query), state holds the visible query without origin flags, and every downstream call
+// sends that visible query verbatim. Automatic migration/smart search keep SmartSourceSearchEngine
+// as their per-target chokepoint. The ViewModels and Android navigation entries need a Metro
+// graph/Android runtime, so the source guards below pin the call sites and the route/event defaults
+// are constructed directly.
 // KUN <--
 package komikun.titlefilter
 
@@ -27,130 +29,167 @@ class TitleFilterSearchWiringTest {
         File("../core/navigation/src/main/kotlin/mihon/core/navigation/$path").readText()
 
     @Test
-    fun `search routes and events default titleDerived to false`() {
+    fun `search routes keep the one-shot title flags and drop removed state flags`() {
         GlobalSearchRoute("query").titleDerived shouldBe false
+        GlobalSearchRoute("query").titleFilterSourceId shouldBe null
         GlobalSearchRoute("query", titleDerived = true).titleDerived shouldBe true
+        GlobalSearchRoute("query", titleDerived = true, titleFilterSourceId = 42L).titleFilterSourceId shouldBe 42L
         BrowseSourceRoute(1L, "query").titleDerived shouldBe false
         BrowseSourceRoute(1L, "query", titleDerived = true).titleDerived shouldBe true
-        MigrateSourceSearchRoute(1L, 2L, "query").titleDerived shouldBe false
-        MigrateSourceSearchRoute(1L, 2L, "query", titleDerived = true).titleDerived shouldBe true
-        BrowseSearchEvent("query").titleDerived shouldBe false
-        BrowseSearchEvent("query", titleDerived = true).titleDerived shouldBe true
+        MigrateSourceSearchRoute(1L, 2L, "query").query shouldBe "query"
+        BrowseSearchEvent("query").query shouldBe "query"
 
         val routes = navigation("AppRoutes.kt")
         declarationBlock(routes, "data class GlobalSearchRoute(") shouldContainSource
             """val\s+titleDerived\s*:\s*Boolean\s*=\s*false"""
+        declarationBlock(routes, "data class GlobalSearchRoute(") shouldContainSource
+            """val\s+titleFilterSourceId\s*:\s*Long\?\s*=\s*null"""
         declarationBlock(routes, "data class BrowseSourceRoute(") shouldContainSource
             """val\s+titleDerived\s*:\s*Boolean\s*=\s*false"""
-        declarationBlock(routes, "data class MigrateSourceSearchRoute(") shouldContainSource
-            """val\s+titleDerived\s*:\s*Boolean\s*=\s*false"""
+        declarationBlock(routes, "data class MigrateSourceSearchRoute(") shouldNotContainSource
+            """titleDerived"""
     }
 
     @Test
-    fun `app nav graph forwards titleDerived to the search screens`() {
+    fun `app nav graph forwards one-shot title flags`() {
         val graph = app("mihon/core/navigation/AppNavGraph.kt")
 
         entryBlock(graph, "entry<GlobalSearchRoute>") shouldContainSource
             """titleDerived\s*=\s*route\.titleDerived"""
+        entryBlock(graph, "entry<GlobalSearchRoute>") shouldContainSource
+            """titleFilterSourceId\s*=\s*route\.titleFilterSourceId"""
         entryBlock(graph, "entry<BrowseSourceRoute>") shouldContainSource
             """titleDerived\s*=\s*route\.titleDerived"""
-        entryBlock(graph, "entry<MigrateSourceSearchRoute>") shouldContainSource
-            """titleDerived\s*=\s*route\.titleDerived"""
+        val migrateEntry = entryBlock(graph, "entry<MigrateSourceSearchRoute>")
+        migrateEntry shouldContainSource
+            """MigrateSourceSearchScreen\(route\.currentMangaId,\s*route\.sourceId,\s*route\.query\)"""
+        migrateEntry shouldNotContainSource """titleDerived"""
     }
 
     @Test
-    fun `global search screen and view model wire titleDerived`() {
+    fun `global search screen and view model filter once at init and send the visible query`() {
         val screen = app("eu/kanade/tachiyomi/ui/browse/source/globalsearch/GlobalSearchScreen.kt")
         screen shouldContainSource """titleDerived\s*:\s*Boolean\s*=\s*false"""
+        screen shouldContainSource """titleFilterSourceId\s*:\s*Long\?\s*=\s*null"""
         screen shouldContainSource """create\([\s\S]*?titleDerived\s*=\s*titleDerived"""
-        screen shouldContainSource """BrowseSourceRoute\([\s\S]*?titleDerived\s*=\s*state\.titleDerived"""
+        screen shouldContainSource """create\([\s\S]*?titleFilterSourceId\s*=\s*titleFilterSourceId"""
+        screen shouldContainSource """BrowseSourceRoute\(it\.id,\s*state\.searchQuery\)"""
+        screen shouldNotContainSource """BrowseSourceRoute\(it\.id,\s*state\.searchQuery,\s*titleDerived"""
+        screen shouldNotContainSource """titleOriginQuery"""
+        screen shouldNotContainSource """state\.titleDerived"""
 
         val viewModel = app("eu/kanade/tachiyomi/ui/browse/source/globalsearch/GlobalSearchViewModel.kt")
         viewModel shouldContainSource """@Assisted\s+titleDerived\s*:\s*Boolean"""
-        viewModel shouldContainSource """initialState\s*=\s*State\([\s\S]*?titleDerived\s*=\s*titleDerived"""
+        viewModel shouldContainSource """@Assisted\s+titleFilterSourceId\s*:\s*Long\?"""
         viewModel shouldContainSource """fun\s+create\([\s\S]*?titleDerived\s*:\s*Boolean"""
+        viewModel shouldContainSource """fun\s+create\([\s\S]*?titleFilterSourceId\s*:\s*Long\?"""
         viewModel shouldContainSource """titleFilterPreferences\s*:\s*TitleFilterPreferences"""
-        viewModel shouldContainSource """titleFilterPreferences\s*=\s*titleFilterPreferences"""
+        viewModel shouldContainSource
+            """searchQuery\s*=\s*if\s*\(titleDerived\)\s*\{\s*titleFilterPreferences\.filter\(initialQuery,\s*titleFilterSourceId\)\s*\}\s*else\s*\{\s*initialQuery\s*\}"""
+        viewModel shouldNotContainSource """titleOriginQuery"""
+        viewModel shouldNotContainSource """titleDerived\s*=\s*titleDerived"""
+        viewModel shouldNotContainSource """titleFilterPreferences\s*=\s*titleFilterPreferences"""
     }
 
     @Test
-    fun `search view model filters per source only for title derived queries`() {
+    fun `search view model sends the visible query verbatim to every source`() {
         val search = app("eu/kanade/tachiyomi/ui/browse/source/globalsearch/SearchViewModel.kt")
 
-        declarationBlock(search, "data class State(") shouldContainSource
-            """val\s+titleDerived\s*:\s*Boolean\s*=\s*false"""
-        search shouldContainSource """titleFilterPreferences\s*:\s*TitleFilterPreferences"""
+        declarationBlock(search, "data class State(") shouldNotContainSource """titleDerived"""
+        declarationBlock(search, "data class State(") shouldNotContainSource """titleOriginQuery"""
+        declarationBlock(search, "abstract class SearchViewModel(") shouldNotContainSource
+            """titleFilterPreferences"""
+        search shouldNotContainSource """titleDerived"""
+        search shouldNotContainSource """titleOriginQuery"""
+        search shouldNotContainSource """lastTitleDerived"""
+        search shouldNotContainSource """TitleFilterSearch"""
+        search shouldNotContainSource """TitleFilterPreferences"""
+        search shouldNotContainSource """filterSourceQuery"""
 
         val updateQuery = functionBody(search, "fun updateSearchQuery(")
         updateQuery shouldContainSource
-            """searchQuery\s*=\s*query,\s*titleDerived\s*=\s*TitleFilterSearch\.titleDerivedAfterQueryEdit\("""
-        updateQuery shouldContainSource
-            """currentQuery\s*=\s*it\.searchQuery,\s*newQuery\s*=\s*query,\s*currentTitleDerived\s*=\s*it\.titleDerived"""
-        updateQuery shouldNotContainSource """titleDerived\s*=\s*false"""
+            """state\.update\s*\{\s*it\.copy\(searchQuery\s*=\s*query\)\s*\}"""
+        updateQuery shouldNotContainSource """titleDerived|titleOriginQuery|TitleFilterSearch"""
 
         val searchBody = functionBody(search, "fun search()")
-        searchBody shouldContainSource """val\s+titleDerived\s*=\s*state\.value\.titleDerived"""
-        searchBody shouldContainSource """lastTitleDerived\s*==\s*titleDerived"""
-        searchBody.shouldContainSource(
-            """TitleFilterSearch\.filterSourceQuery\([\s\S]*?sourceId\s*=\s*source\.id[\s\S]*?""" +
-                """titleDerived\s*=\s*titleDerived[\s\S]*?preferences\s*=\s*titleFilterPreferences""",
-        )
+        searchBody shouldContainSource """val\s+query\s*=\s*state\.value\.searchQuery"""
+        searchBody shouldContainSource """val\s+sameQuery\s*=\s*this\.lastQuery\s*==\s*query"""
         searchBody shouldContainSource
-            """source\.getSearchManga\(1,\s*sourceQuery\.sanitize\(\),\s*source\.getFilterList\(\)\)"""
-        searchBody shouldNotContainSource """source\.getSearchManga\(1,\s*query\.sanitize\(\)"""
+            """source\.getSearchManga\(1,\s*query\.sanitize\(\),\s*source\.getFilterList\(\)\)"""
+        searchBody shouldNotContainSource
+            """filterSourceQuery|titleFilterPreferences|titleDerived|sourceQuery|lastTitleDerived"""
     }
 
     @Test
-    fun `migrate search starts title derived and forwards it`() {
+    fun `migrate search filters the root query once and forwards it verbatim`() {
         val viewModel = app("eu/kanade/tachiyomi/ui/browse/migration/search/MigrateSearchViewModel.kt")
-        viewModel shouldContainSource """initialState\s*=\s*State\(\s*titleDerived\s*=\s*true\s*\)"""
-        viewModel shouldContainSource """titleFilterPreferences\s*=\s*titleFilterPreferences"""
+        viewModel shouldContainSource
+            """searchQuery\s*=\s*titleFilterPreferences\.filter\(manga\.title,\s*manga\.source\)"""
+        viewModel shouldNotContainSource """titleDerived"""
+        viewModel shouldNotContainSource """titleOriginQuery"""
+        viewModel shouldNotContainSource """filterSourceQuery"""
+        viewModel shouldNotContainSource """titleFilterPreferences\s*=\s*titleFilterPreferences"""
 
-        app("eu/kanade/tachiyomi/ui/browse/migration/search/MigrateSearchScreen.kt") shouldContainSource
-            """MigrateSourceSearchRoute\([\s\S]*?titleDerived\s*=\s*state\.titleDerived"""
+        val migrationScreen = app("eu/kanade/tachiyomi/ui/browse/migration/search/MigrateSearchScreen.kt")
+        migrationScreen shouldContainSource
+            """MigrateSourceSearchRoute\(\s*state\.from!!\.id,\s*it\.id,\s*state\.searchQuery,?\s*\)"""
+        migrationScreen shouldNotContainSource """titleDerived"""
+        migrationScreen shouldNotContainSource """titleOriginQuery"""
 
         val sourceScreen = app("eu/kanade/tachiyomi/ui/browse/migration/search/MigrateSourceSearchScreen.kt")
-        sourceScreen shouldContainSource
-            """fun\s+MigrateSourceSearchScreen\([\s\S]*?titleDerived\s*:\s*Boolean\s*=\s*false"""
-        sourceScreen shouldContainSource """create\([\s\S]*?titleDerived\s*=\s*titleDerived"""
-        sourceScreen shouldContainSource
-            """viewModel\.search\(filters\s*=\s*state\.filters,\s*titleDerived\s*=\s*state\.titleDerived\)"""
+        declarationBlock(sourceScreen, "fun MigrateSourceSearchScreen(") shouldNotContainSource
+            """titleDerived"""
+        sourceScreen shouldContainSource """create\([\s\S]*?titleDerived\s*=\s*false"""
+        sourceScreen shouldNotContainSource """titleDerived\s*=\s*true"""
+        sourceScreen shouldContainSource """viewModel\.search\(filters\s*=\s*state\.filters\)"""
+        sourceScreen shouldNotContainSource
+            """state\.titleDerived|titleDerived\s*=\s*state\.titleDerived"""
     }
 
     @Test
-    fun `browse source view model filters only title derived listing queries`() {
+    fun `browse source view model filters only at init and paging sends the query verbatim`() {
         val viewModel = app("eu/kanade/tachiyomi/ui/browse/source/browse/BrowseSourceViewModel.kt")
         viewModel shouldContainSource """@Assisted\s+private\s+val\s+titleDerived\s*:\s*Boolean"""
         viewModel shouldContainSource """fun\s+create\([\s\S]*?titleDerived\s*:\s*Boolean"""
         viewModel shouldContainSource """titleFilterPreferences\s*:\s*TitleFilterPreferences"""
-        viewModel shouldContainSource """fun\s+search\([\s\S]*?titleDerived\s*:\s*Boolean\s*=\s*false"""
-        viewModel shouldContainSource """Triple\(it\.source,\s*it\.listing,\s*it\.titleDerived\)"""
+        declarationBlock(viewModel, "data class State(") shouldNotContainSource """titleDerived"""
+        declarationBlock(viewModel, "data class State(") shouldNotContainSource """titleOriginQuery"""
+        viewModel shouldContainSource
+            """query\s*=\s*TitleFilterSearch\.filterSourceQuery\(\s*query\s*=\s*listing\.query,\s*sourceId\s*=\s*source\.id,\s*titleDerived\s*=\s*titleDerived,\s*preferences\s*=\s*titleFilterPreferences,\s*\)\s*\?:\s*listing\.query"""
+        viewModel shouldContainSource """listing\s*=\s*Listing\.Search\(query,"""
+        viewModel shouldContainSource """toolbarQuery\s*=\s*query,"""
+        viewModel shouldContainSource """state\.map\s*\{\s*it\.source\s+to\s+it\.listing\s*\}"""
+        viewModel shouldNotContainSource """Triple\("""
+        viewModel shouldNotContainSource """displayedQuery"""
+        viewModel shouldContainSource """search\(filters\s*=\s*filters\)"""
 
         val paging = functionBody(viewModel, "open fun createSourcePagingSource(")
-        paging.shouldContainSource(
-            """TitleFilterSearch\.filterSourceQuery\([\s\S]*?sourceId\s*=\s*source\.id[\s\S]*?""" +
-                """titleDerived\s*=\s*state\.value\.titleDerived[\s\S]*?preferences\s*=\s*titleFilterPreferences""",
-        )
-        paging shouldContainSource """getRemoteManga\(sourceId,\s*filteredQuery,\s*filters\)"""
-        paging shouldNotContainSource """getRemoteManga\(sourceId,\s*query,\s*filters\)"""
+        paging shouldContainSource """return\s+getRemoteManga\(sourceId,\s*query,\s*filters\)"""
+        paging shouldNotContainSource
+            """filterSourceQuery|filteredQuery|titleDerived|titleFilterPreferences"""
 
-        functionBody(viewModel, "fun search(") shouldContainSource """titleDerived\s*=\s*titleDerived"""
-        functionBody(viewModel, "fun setListing(") shouldContainSource """titleDerived\s*=\s*false"""
-        functionBody(viewModel, "fun searchGenre(") shouldContainSource """titleDerived\s*=\s*false"""
-        functionBody(viewModel, "fun onSavedSearch(") shouldContainSource """titleDerived\s*=\s*false"""
-
-        viewModel shouldContainSource
-            """search\(filters\s*=\s*filters,\s*titleDerived\s*=\s*state\.value\.titleDerived\)"""
+        declarationBlock(viewModel, "fun search(") shouldNotContainSource """titleDerived"""
+        val searchBody = functionBody(viewModel, "fun search(")
+        searchBody shouldContainSource """val\s+rawQuery\s*=\s*query\s*\?:\s*input\.query"""
+        searchBody shouldContainSource """query\s*=\s*rawQuery"""
+        searchBody shouldContainSource """toolbarQuery\s*=\s*rawQuery"""
+        searchBody shouldNotContainSource """titleDerived|filterSourceQuery|displayedQuery"""
+        functionBody(viewModel, "fun setListing(") shouldNotContainSource """titleDerived"""
+        functionBody(viewModel, "fun searchGenre(") shouldNotContainSource """titleDerived"""
+        functionBody(viewModel, "fun onSavedSearch(") shouldNotContainSource """titleDerived"""
 
         val screen = app("eu/kanade/tachiyomi/ui/browse/source/browse/BrowseSourceScreen.kt")
         screen shouldContainSource
             """fun\s+BrowseSourceScreen\([\s\S]*?titleDerived\s*:\s*Boolean\s*=\s*false"""
         screen shouldContainSource """create\([\s\S]*?titleDerived\s*=\s*titleDerived"""
-        screen shouldContainSource """viewModel\.search\(it\.query,\s*titleDerived\s*=\s*it\.titleDerived\)"""
-        screen shouldContainSource
-            """viewModel\.search\(filters\s*=\s*state\.filters,\s*titleDerived\s*=\s*state\.titleDerived\)"""
-        screen shouldContainSource
-            """data\s+class\s+BrowseSearchEvent\([\s\S]*?val\s+titleDerived\s*:\s*Boolean\s*=\s*false"""
+        screen shouldContainSource """viewModel\.search\(filters\s*=\s*state\.filters\)"""
+        screen shouldContainSource """viewModel\.search\(it\.query\)"""
+        screen shouldNotContainSource """state\.titleDerived|it\.titleDerived|titleOriginQuery"""
+        screen shouldNotContainSource
+            """viewModel\.search\(filters\s*=\s*state\.filters,\s*titleDerived"""
+        screen shouldNotContainSource """viewModel\.search\(it\.query,\s*titleDerived"""
+        declarationBlock(screen, "data class BrowseSearchEvent(") shouldNotContainSource
+            """titleDerived"""
 
         app("exh/recs/BrowseRecommendsViewModel.kt") shouldContainSource """titleDerived\s*=\s*false"""
         app("exh/md/follows/MangaDexFollowsViewModel.kt") shouldContainSource """titleDerived\s*=\s*false"""
@@ -160,13 +199,17 @@ class TitleFilterSearchWiringTest {
     fun `entry title click marks header searches title derived but genre search not`() {
         val manga = app("eu/kanade/tachiyomi/ui/manga/MangaScreen.kt")
         manga shouldContainSource
-            """onSearch\s*=\s*\{\s*query,\s*global,\s*titleDerived\s*->[\s\S]*?performSearch\([\s\S]*?titleDerived\s*=\s*titleDerived\s*\)"""
+            """onSearch\s*=\s*\{\s*query,\s*global,\s*titleDerived\s*->[\s\S]*?performSearch\([\s\S]*?titleFilterSourceId\s*=\s*successState\.source\.id[\s\S]*?titleFilterPreferences\s*=\s*context\.appGraph\.titleFilterPreferences[\s\S]*?titleDerived\s*=\s*titleDerived,?\s*\)"""
         manga shouldContainSource
-            """private\s+fun\s+performSearch\([\s\S]*?titleDerived\s*:\s*Boolean\s*=\s*false"""
+            """private\s+fun\s+performSearch\([\s\S]*?titleFilterSourceId\s*:\s*Long\?,\s*titleFilterPreferences\s*:\s*TitleFilterPreferences,\s*titleDerived\s*:\s*Boolean\s*=\s*false"""
 
         val perform = functionBody(manga, "private fun performSearch(")
-        perform shouldContainSource """GlobalSearchRoute\(query,\s*titleDerived\s*=\s*titleDerived\)"""
-        perform shouldContainSource """BrowseSearchEvent\(query,\s*titleDerived\s*=\s*titleDerived\)"""
+        perform shouldContainSource
+            """GlobalSearchRoute\(\s*query,\s*titleDerived\s*=\s*titleDerived,\s*titleFilterSourceId\s*=\s*titleFilterSourceId,?\s*\)"""
+        perform shouldContainSource
+            """TitleFilterSearch\.filterSourceQuery\([\s\S]*?query\s*=\s*query,\s*sourceId\s*=\s*previous\.sourceId,\s*titleDerived\s*=\s*true,\s*preferences\s*=\s*titleFilterPreferences,\s*\)\s*\?:\s*query"""
+        perform shouldContainSource """resultEventBus\.sendResult\(BrowseSearchEvent\(browseQuery\)\)"""
+        perform shouldNotContainSource """BrowseSearchEvent\([^)]*titleDerived"""
         perform shouldContainSource
             """BrowseSourceRoute\(previous\.sourceId,\s*query,\s*titleDerived\s*=\s*titleDerived\)"""
 
@@ -184,6 +227,25 @@ class TitleFilterSearchWiringTest {
 
         val genre = functionBody(manga, "private fun performGenreSearch(")
         genre shouldNotContainSource """titleDerived\s*=\s*true"""
+        genre shouldContainSource """titleFilterPreferences\s*=\s*titleFilterPreferences"""
+    }
+
+    @Test
+    fun `library title search filters only the title query for the entry source`() {
+        val header = app("eu/kanade/presentation/manga/components/MangaInfoHeader.kt")
+        header shouldContainSource
+            """librarySearch\(\s*if\s*\(searchSelected\s*==\s*title\)\s*\{\s*context\.appGraph\.titleFilterPreferences\.filter\(searchSelected,\s*source\.id\)\s*\}\s*else\s*\{\s*searchSelected\s*\},?\s*\)"""
+        header shouldContainSource """doSearch\(searchSelected,\s*true,\s*searchSelected\s*==\s*title\)"""
+
+        val manga = app("eu/kanade/tachiyomi/ui/manga/MangaScreen.kt")
+        val perform = functionBody(manga, "private fun performSearch(")
+        perform shouldContainSource """is\s+HomeRoute\s*->"""
+        perform shouldContainSource
+            """val\s+libraryQuery\s*=\s*if\s*\(titleDerived\)\s*\{\s*TitleFilterSearch\.filterSourceQuery\(\s*query\s*=\s*query,\s*sourceId\s*=\s*titleFilterSourceId,\s*titleDerived\s*=\s*true,\s*preferences\s*=\s*titleFilterPreferences,\s*\)\s*\?:\s*query\s*\}\s*else\s*\{\s*query\s*\}"""
+        perform shouldContainSource
+            """TitleFilterSearch\.filterSourceQuery\([\s\S]*?sourceId\s*=\s*titleFilterSourceId[\s\S]*?preferences\s*=\s*titleFilterPreferences"""
+        perform shouldContainSource """resultEventBus\.sendResult<TabEvent>\(TabEvent\.Library\(query\s*=\s*libraryQuery\)\)"""
+        perform shouldNotContainSource """TabEvent\.Library\(query\s*=\s*query\)"""
     }
 
     @Test
@@ -202,7 +264,8 @@ class TitleFilterSearchWiringTest {
         val related = app("eu/kanade/tachiyomi/ui/manga/RelatedMangasScreen.kt")
         related shouldContainSource
             """BrowseSourceRoute\(successState\.source\.id,\s*query,\s*titleDerived\s*=\s*true\)"""
-        related shouldContainSource """GlobalSearchRoute\(query,\s*titleDerived\s*=\s*true\)"""
+        related shouldContainSource
+            """GlobalSearchRoute\(\s*query,\s*titleDerived\s*=\s*true,\s*titleFilterSourceId\s*=\s*successState\.source\.id,?\s*\)"""
 
         app("exh/ui/smartsearch/SmartSearchScreen.kt") shouldContainSource
             """BrowseSourceRoute\([\s\S]*?listingQuery\s*=\s*smartSearchConfig\.origTitle[\s\S]*?titleDerived\s*=\s*true"""

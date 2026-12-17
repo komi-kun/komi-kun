@@ -24,6 +24,7 @@ import mihon.core.navigation.GlobalSearchRoute
 import mihon.core.navigation.LocalNavigator
 import mihon.core.navigation.SmartSearchSourceRoute
 import mihon.core.navigation.SourceFeedRoute
+import mihon.core.navigation.SourcePreferencesRoute
 import mihon.core.navigation.SourcesFilterRoute
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.`18UpRating`
@@ -147,6 +148,12 @@ fun sourcesTab(
                             viewModel.closeDialog()
                         },
                         // KMK <--
+                        // KUN -->
+                        onClickSourceSettings = {
+                            navigator.push(SourcePreferencesRoute(source.id))
+                            viewModel.closeDialog()
+                        },
+                        // KUN <--
                     )
                 }
                 is SourcesViewModel.Dialog.SourceCategories -> {
