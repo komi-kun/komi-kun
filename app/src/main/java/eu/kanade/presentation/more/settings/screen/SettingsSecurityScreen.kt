@@ -356,9 +356,11 @@ data object SettingsSecurityScreen : SearchableSettings {
                         ) {
                             Icon(
                                 imageVector = if (passwordVisibility) {
-                                    MaterialSymbols.RoundedFilled.Visibility
-                                } else {
+                                    // KMK -->
                                     MaterialSymbols.RoundedFilled.VisibilityOff
+                                } else {
+                                    MaterialSymbols.RoundedFilled.Visibility
+                                    // KMK <--
                                 },
                                 contentDescription = null,
                             )
