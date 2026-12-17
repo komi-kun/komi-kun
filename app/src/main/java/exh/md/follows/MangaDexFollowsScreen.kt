@@ -151,10 +151,18 @@ fun MangaDexFollowsScreen(sourceId: Long) {
                 duplicates = dialog.duplicates,
                 onDismissRequest = onDismissRequest,
                 onConfirm = { viewModel.addFavorite(dialog.manga) },
-                onOpenManga = { navigator.push(MangaRoute(it.id)) },
+                // KUN -->
+                onOpenManga = {
+                    onDismissRequest()
+                    navigator.push(MangaRoute(it.id))
+                },
+                // KUN <--
                 // KMK -->
                 targetManga = dialog.manga,
                 onMigrate = { viewModel.setDialog(BrowseSourceViewModel.Dialog.Migrate(dialog.manga, it)) },
+                // KUN -->
+                onRemoveFromLibrary = viewModel::removeDuplicateFromLibrary,
+                // KUN <--
                 // KMK <--
             )
         }

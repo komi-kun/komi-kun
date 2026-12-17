@@ -94,6 +94,8 @@ import exh.source.isEhBasedManga
 import exh.source.mangaDexSourceIds
 import exh.util.nullIfEmpty
 import exh.util.trimOrNull
+import komikun.entryfixes.DuplicateEntryFixes
+import komikun.entryfixes.DuplicateRemovalContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1938,6 +1940,36 @@ class MangaViewModel(
         val manga = successState?.manga ?: return
         dialog.value = Dialog.Migrate(target = manga, current = duplicate)
     }
+
+    // KUN -->
+    fun removeDuplicateFromLibrary(manga: Manga) {
+        viewModelScope.launch {
+            val currentDialog = dialog.value as? Dialog.DuplicateManga ?: return@launch
+            val result = DuplicateEntryFixes.removeDuplicate(
+                duplicates = currentDialog.duplicates,
+                target = currentDialog.manga,
+                candidate = manga,
+                unfavorite = { candidate ->
+                    if (updateManga.awaitUpdateFavorite(candidate.id, false)) {
+                        candidate.removeCovers(coverCache)
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            if (!result.removed) return@launch
+            val stillCurrent = dialog.value as? Dialog.DuplicateManga ?: return@launch
+            if (stillCurrent.manga.id != currentDialog.manga.id) return@launch
+            val remaining = DuplicateEntryFixes.withoutDuplicate(stillCurrent.duplicates, stillCurrent.manga, manga)
+            when (DuplicateEntryFixes.continuation(remaining, bulk = false)) {
+                DuplicateRemovalContinuation.Stay -> dialog.value = stillCurrent.copy(duplicates = remaining)
+                DuplicateRemovalContinuation.Dismiss -> dialog.value = null
+                is DuplicateRemovalContinuation.ContinueBulk -> dialog.value = null
+            }
+        }
+    }
+    // KUN <--
 
     fun setExcludedScanlators(excludedScanlators: Set<String>) {
         viewModelScope.launch {

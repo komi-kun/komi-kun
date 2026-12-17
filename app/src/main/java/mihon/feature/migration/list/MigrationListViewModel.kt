@@ -15,6 +15,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import exh.source.MERGED_SOURCE_ID
 import exh.util.ThrottleManager
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +61,9 @@ class MigrationListViewModel(
     private val getChapterSummaryByMangaId: GetChapterSummaryByMangaId,
     private val migrateManga: MigrateMangaUseCase,
     private val updateMangaFromRemote: UpdateMangaFromRemote,
+    // KUN -->
+    private val titleFilterPreferences: TitleFilterPreferences,
+    // KUN <--
 ) : ViewModel() {
 
     val state: StateFlow<MigrationListViewModel.State>
@@ -72,7 +76,12 @@ class MigrationListViewModel(
         fun create(mangaIds: Collection<Long>, extraSearchQuery: String?, runManually: Boolean): MigrationListViewModel
     }
 
-    private val smartSearchEngine = SmartSourceSearchEngine(extraSearchQuery)
+    // KUN -->
+    private val smartSearchEngine = SmartSourceSearchEngine(
+        extraSearchQuery,
+        titleFilter = { sourceId, title -> titleFilterPreferences.filter(title, sourceId) },
+    )
+    // KUN <--
 
     // SY -->
     private val throttleManager = ThrottleManager()

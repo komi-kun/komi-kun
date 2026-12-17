@@ -4,8 +4,10 @@ import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
+import eu.kanade.tachiyomi.data.backup.models.BooleanPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -186,4 +188,22 @@ class SyncedSettingsTest {
 
         assertEquals(mapOf(appPreferenceItemId("theme") to "x"), decodeSyncedSettings(entries))
     }
+
+    // KUN -->
+    @Test
+    fun `title filter preferences are not treated as device specific settings`() {
+        val preferences = listOf(
+            BackupPreference(TitleFilterPreferences.KEY_STRIP_LEADING_BRACKETS, BooleanPreferenceValue(true)),
+            BackupPreference(TitleFilterPreferences.KEY_STRIP_TRAILING_BRACKETS, BooleanPreferenceValue(true)),
+            BackupPreference(TitleFilterPreferences.KEY_PATTERNS, StringPreferenceValue("[]")),
+            BackupPreference(TitleFilterPreferences.sourceEnabledKey(42L), BooleanPreferenceValue(true)),
+            BackupPreference(TitleFilterPreferences.sourceConfigKey(42L), StringPreferenceValue("{}")),
+        )
+        val local = items(preferences = preferences)
+        val keys = preferences.map { it.key }
+
+        assertEquals(keys, local.forServerMerge().preferences.map { it.key })
+        assertEquals(keys, local.withoutDeviceSpecific().preferences.map { it.key })
+    }
+    // KUN <--
 }

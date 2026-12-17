@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,8 +33,10 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +101,9 @@ fun DuplicateMangaDialog(
     onSkipAllDuplicate: () -> Unit = {},
     onSkipDuplicate: () -> Unit = {},
     stopRunning: () -> Unit = {},
+    // KUN -->
+    onRemoveFromLibrary: (manga: Manga) -> Unit = {},
+    // KUN <--
     // KMK <--
 ) {
     val context = LocalContext.current
@@ -157,12 +164,20 @@ fun DuplicateMangaDialog(
                     items = duplicates,
                     key = { _, it -> it.manga.id },
                 ) { index, it ->
+                    // KUN -->
                     DuplicateMangaListItem(
                         duplicate = it,
                         getSource = { sourceManager.getOrStub(it.manga.source) },
+                        onDismissRequest = onDismissRequest,
                         onMigrate = { onMigrate(it.manga) },
                         onOpenManga = { onOpenManga(it.manga) },
+                        onRemoveFromLibrary = {
+                            if (it.manga.id != targetManga.id) {
+                                onRemoveFromLibrary(it.manga)
+                            }
+                        },
                     )
+                    // KUN <--
 
                     // KMK -->
                     if (index != duplicates.lastIndex) {
@@ -231,6 +246,9 @@ fun DuplicateMangaDialog(
                         FlowColumn {
                             TextButton(
                                 onClick = {
+                                    // KUN -->
+                                    onDismissRequest()
+                                    // KUN <--
                                     onOpenManga(bulkFavoriteManga)
                                 },
                                 Modifier.align(Alignment.CenterHorizontally),
@@ -290,148 +308,188 @@ fun DuplicateMangaDialog(
 private fun DuplicateMangaListItem(
     duplicate: MangaWithChapterCount,
     getSource: suspend () -> Source,
+    // KUN -->
+    onDismissRequest: () -> Unit,
+    // KUN <--
     onOpenManga: () -> Unit,
     onMigrate: () -> Unit,
+    // KUN -->
+    onRemoveFromLibrary: () -> Unit,
+    // KUN <--
 ) {
     // KMK -->
     val usePanoramaCover by LocalContext.current.appGraph.uiPreferences.usePanoramaCoverAlways.collectAsState()
     val coverRatio = remember { mutableFloatStateOf(1f) }
     val coverIsWide = coverRatio.floatValue <= RatioSwitchToPanorama
+    // KUN -->
+    var menuExpanded by remember { mutableStateOf(false) }
+    // KUN <--
     // KMK <--
 
     val source by produceState<Source?>(initialValue = null) { value = getSource() }
     val manga = duplicate.manga
-    Column(
-        modifier = Modifier
+    // KUN -->
+    Box {
+        // KUN <--
+        Column(
+            modifier = Modifier
+                // KMK -->
+                .then(
+                    if (usePanoramaCover && coverIsWide) {
+                        Modifier.width(MangaCardPanoramaWidth)
+                    } else {
+                        Modifier.width(MangaCardWidth)
+                    },
+                )
+                // KMK <--
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surface)
+                .combinedClickable(
+                    // KUN -->
+                    onLongClick = { menuExpanded = true },
+                    onClick = {
+                        onDismissRequest()
+                        onMigrate()
+                    },
+                    // KUN <--
+                )
+                .padding(MaterialTheme.padding.small),
+        ) {
             // KMK -->
-            .then(
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(),
+            ) {
                 if (usePanoramaCover && coverIsWide) {
-                    Modifier.width(MangaCardPanoramaWidth)
+                    MangaCover.Panorama(
+                        modifier = Modifier
+                            .align(Alignment.Center),
+                        data = manga,
+                        onCoverLoaded = { _, result ->
+                            val image = result.result.image
+                            coverRatio.floatValue = image.height.toFloat() / image.width
+                        },
+                    )
                 } else {
-                    Modifier.width(MangaCardWidth)
+                    MangaCover.Book(
+                        modifier = Modifier
+                            .align(Alignment.Center),
+                        data = manga,
+                        onCoverLoaded = { _, result ->
+                            val image = result.result.image
+                            coverRatio.floatValue = image.height.toFloat() / image.width
+                        },
+                    )
+                }
+                BadgeGroup(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .align(Alignment.TopStart),
+                ) {
+                    Badge(
+                        color = MaterialTheme.colorScheme.secondary,
+                        textColor = MaterialTheme.colorScheme.onSecondary,
+                        text = pluralStringResource(
+                            MR.plurals.manga_num_chapters,
+                            duplicate.chapterCount.toInt(),
+                            duplicate.chapterCount,
+                        ),
+                    )
+                }
+            }
+            // KMK <--
+
+            Spacer(modifier = Modifier.height(MaterialTheme.padding.extraSmall))
+
+            Text(
+                text = manga.title,
+                style = MaterialTheme.typography.titleSmall,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = 2,
+            )
+
+            if (!manga.author.isNullOrBlank()) {
+                MangaDetailRow(
+                    text = manga.author!!,
+                    iconImageVector = MaterialSymbols.Rounded.Person,
+                    maxLines = 2,
+                )
+            }
+
+            if (!manga.artist.isNullOrBlank() && manga.author != manga.artist) {
+                MangaDetailRow(
+                    text = manga.artist!!,
+                    iconImageVector = MaterialSymbols.RoundedFilled.Brush,
+                    maxLines = 2,
+                )
+            }
+
+            MangaDetailRow(
+                text = when (manga.status) {
+                    SManga.ONGOING.toLong() -> stringResource(MR.strings.ongoing)
+                    SManga.COMPLETED.toLong() -> stringResource(MR.strings.completed)
+                    SManga.LICENSED.toLong() -> stringResource(MR.strings.licensed)
+                    SManga.PUBLISHING_FINISHED.toLong() -> stringResource(MR.strings.publishing_finished)
+                    SManga.CANCELLED.toLong() -> stringResource(MR.strings.cancelled)
+                    SManga.ON_HIATUS.toLong() -> stringResource(MR.strings.on_hiatus)
+                    else -> stringResource(MR.strings.unknown)
+                },
+                iconImageVector = when (manga.status) {
+                    SManga.ONGOING.toLong() -> MaterialSymbols.Rounded.Schedule
+                    SManga.COMPLETED.toLong() -> MaterialSymbols.Rounded.DoneAll
+                    SManga.LICENSED.toLong() -> MaterialSymbols.Rounded.AttachMoney
+                    SManga.PUBLISHING_FINISHED.toLong() -> MaterialSymbols.Rounded.Check
+                    SManga.CANCELLED.toLong() -> MaterialSymbols.Rounded.Close
+                    SManga.ON_HIATUS.toLong() -> MaterialSymbols.RoundedFilled.Pause
+                    else -> MaterialSymbols.Rounded.Block
                 },
             )
-            // KMK <--
-            .clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(
-                onLongClick = { onOpenManga() },
-                onClick = { onMigrate() },
-            )
-            .padding(MaterialTheme.padding.small),
-    ) {
-        // KMK -->
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(),
-        ) {
-            if (usePanoramaCover && coverIsWide) {
-                MangaCover.Panorama(
-                    modifier = Modifier
-                        .align(Alignment.Center),
-                    data = manga,
-                    onCoverLoaded = { _, result ->
-                        val image = result.result.image
-                        coverRatio.floatValue = image.height.toFloat() / image.width
-                    },
-                )
-            } else {
-                MangaCover.Book(
-                    modifier = Modifier
-                        .align(Alignment.Center),
-                    data = manga,
-                    onCoverLoaded = { _, result ->
-                        val image = result.result.image
-                        coverRatio.floatValue = image.height.toFloat() / image.width
-                    },
-                )
-            }
-            BadgeGroup(
-                modifier = Modifier
-                    .padding(4.dp)
-                    .align(Alignment.TopStart),
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Badge(
-                    color = MaterialTheme.colorScheme.secondary,
-                    textColor = MaterialTheme.colorScheme.onSecondary,
-                    text = pluralStringResource(
-                        MR.plurals.manga_num_chapters,
-                        duplicate.chapterCount.toInt(),
-                        duplicate.chapterCount,
-                    ),
+                if (source is StubSource) {
+                    Icon(
+                        imageVector = MaterialSymbols.RoundedFilled.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    text = source?.name.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
                 )
             }
         }
-        // KMK <--
-
-        Spacer(modifier = Modifier.height(MaterialTheme.padding.extraSmall))
-
-        Text(
-            text = manga.title,
-            style = MaterialTheme.typography.titleSmall,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = 2,
-        )
-
-        if (!manga.author.isNullOrBlank()) {
-            MangaDetailRow(
-                text = manga.author!!,
-                iconImageVector = MaterialSymbols.Rounded.Person,
-                maxLines = 2,
-            )
-        }
-
-        if (!manga.artist.isNullOrBlank() && manga.author != manga.artist) {
-            MangaDetailRow(
-                text = manga.artist!!,
-                iconImageVector = MaterialSymbols.RoundedFilled.Brush,
-                maxLines = 2,
-            )
-        }
-
-        MangaDetailRow(
-            text = when (manga.status) {
-                SManga.ONGOING.toLong() -> stringResource(MR.strings.ongoing)
-                SManga.COMPLETED.toLong() -> stringResource(MR.strings.completed)
-                SManga.LICENSED.toLong() -> stringResource(MR.strings.licensed)
-                SManga.PUBLISHING_FINISHED.toLong() -> stringResource(MR.strings.publishing_finished)
-                SManga.CANCELLED.toLong() -> stringResource(MR.strings.cancelled)
-                SManga.ON_HIATUS.toLong() -> stringResource(MR.strings.on_hiatus)
-                else -> stringResource(MR.strings.unknown)
-            },
-            iconImageVector = when (manga.status) {
-                SManga.ONGOING.toLong() -> MaterialSymbols.Rounded.Schedule
-                SManga.COMPLETED.toLong() -> MaterialSymbols.Rounded.DoneAll
-                SManga.LICENSED.toLong() -> MaterialSymbols.Rounded.AttachMoney
-                SManga.PUBLISHING_FINISHED.toLong() -> MaterialSymbols.Rounded.Check
-                SManga.CANCELLED.toLong() -> MaterialSymbols.Rounded.Close
-                SManga.ON_HIATUS.toLong() -> MaterialSymbols.RoundedFilled.Pause
-                else -> MaterialSymbols.Rounded.Block
-            },
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
+        // KUN -->
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
         ) {
-            if (source is StubSource) {
-                Icon(
-                    imageVector = MaterialSymbols.RoundedFilled.Warning,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            }
-            Text(
-                text = source?.name.orEmpty(),
-                style = MaterialTheme.typography.labelSmall,
-                overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
+            DropdownMenuItem(
+                text = { Text(text = stringResource(MR.strings.action_show_manga)) },
+                onClick = {
+                    menuExpanded = false
+                    onDismissRequest()
+                    onOpenManga()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(text = stringResource(MR.strings.remove_from_library)) },
+                onClick = {
+                    menuExpanded = false
+                    onRemoveFromLibrary()
+                },
             )
         }
     }
+    // KUN <--
 }
 
 @Composable

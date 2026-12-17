@@ -99,10 +99,18 @@ fun HistoryTab() {
                 duplicates = dialog.duplicates,
                 onDismissRequest = onDismissRequest,
                 onConfirm = { viewModel.addFavorite(dialog.manga) },
-                onOpenManga = { navigator.push(MangaRoute(it.id)) },
+                // KUN -->
+                onOpenManga = {
+                    onDismissRequest()
+                    navigator.push(MangaRoute(it.id))
+                },
+                // KUN <--
                 onMigrate = { viewModel.showMigrateDialog(dialog.manga, it) },
                 // KMK -->
                 targetManga = dialog.manga,
+                // KUN -->
+                onRemoveFromLibrary = viewModel::removeDuplicateFromLibrary,
+                // KUN <--
                 // KMK <--
             )
         }

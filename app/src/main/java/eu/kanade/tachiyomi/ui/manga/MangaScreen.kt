@@ -386,7 +386,11 @@ fun MangaDetailContent(
         onFilterButtonClicked = viewModel::showSettingsDialog,
         onRefresh = viewModel::fetchAllFromSource,
         onContinueReading = { continueReading(context, viewModel.getNextUnreadChapter()) },
-        onSearch = { query, global -> performSearch(navigator, resultEventBus, query, global) },
+        // KUN -->
+        onSearch = { query, global, titleDerived ->
+            performSearch(navigator, resultEventBus, query, global, titleDerived = titleDerived)
+        },
+        // KUN <--
         // KMK -->
         // Search the library instead of the source: the same request `performSearch` sends when the
         // previous route is Home.
@@ -585,10 +589,18 @@ fun MangaDetailContent(
                 duplicates = dialog.duplicates,
                 onDismissRequest = onDismissRequest,
                 onConfirm = { viewModel.toggleFavorite(onRemoved = {}, checkDuplicate = false) },
-                onOpenManga = { navigator.push(MangaRoute(it.id)) },
+                // KUN -->
+                onOpenManga = {
+                    onDismissRequest()
+                    navigator.push(MangaRoute(it.id))
+                },
+                // KUN <--
                 onMigrate = { viewModel.showMigrateDialog(it) },
                 // KMK -->
                 targetManga = dialog.manga,
+                // KUN -->
+                onRemoveFromLibrary = viewModel::removeDuplicateFromLibrary,
+                // KUN <--
                 // KMK <--
             )
         }
@@ -716,7 +728,14 @@ fun MangaDetailContent(
                 }
             EditMergedSettingsDialog(
                 viewModel = mergedVM,
-                onMangaClick = { navigator.push(MangaRoute(it.mangaId ?: return@EditMergedSettingsDialog)) },
+                // KUN -->
+                onMangaClick = {
+                    val mangaId = it.mangaId ?: return@EditMergedSettingsDialog
+                    mergedVM.markStale()
+                    viewModel.dismissDialog()
+                    navigator.push(MangaRoute(mangaId))
+                },
+                // KUN <--
                 onDismissRequest = viewModel::dismissDialog,
                 // KUN -->
                 // Opening an entry from the settings sheet is upstream's `onMangaClick` now;
@@ -795,9 +814,14 @@ private fun performSearch(
     resultEventBus: ResultEventBus,
     query: String,
     global: Boolean,
+    // KUN -->
+    titleDerived: Boolean = false,
+    // KUN <--
 ) {
     if (global) {
-        navigator.push(GlobalSearchRoute(query))
+        // KUN -->
+        navigator.push(GlobalSearchRoute(query, titleDerived = titleDerived))
+        // KUN <--
         return
     }
 
@@ -808,11 +832,15 @@ private fun performSearch(
         }
         is BrowseSourceRoute -> {
             navigator.pop()
-            resultEventBus.sendResult(BrowseSearchEvent(query))
+            // KUN -->
+            resultEventBus.sendResult(BrowseSearchEvent(query, titleDerived = titleDerived))
+            // KUN <--
         }
         // SY -->
         is SourceFeedRoute -> {
-            navigator.push(BrowseSourceRoute(previous.sourceId, query))
+            // KUN -->
+            navigator.push(BrowseSourceRoute(previous.sourceId, query, titleDerived = titleDerived))
+            // KUN <--
         }
         // SY <--
     }

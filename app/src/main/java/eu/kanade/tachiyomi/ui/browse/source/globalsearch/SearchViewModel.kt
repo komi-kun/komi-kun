@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.Source
+import komikun.titlefilter.TitleFilterPreferences
+import komikun.titlefilter.TitleFilterSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -42,6 +44,9 @@ abstract class SearchViewModel(
     // SY -->
     private val sourceCategoryRepository: SourceCategoryRepository,
     // SY <--
+    // KUN -->
+    private val titleFilterPreferences: TitleFilterPreferences,
+    // KUN <--
 ) : ViewModel() {
 
     val state: StateFlow<State>
@@ -62,6 +67,9 @@ abstract class SearchViewModel(
 
     private var lastQuery: String? = null
     private var lastSourceFilter: SourceFilter? = null
+    // KUN -->
+    private var lastTitleDerived: Boolean? = null
+    // KUN <--
 
     // SY -->
     private var lastCategoryFilter: Long? = null
@@ -161,7 +169,18 @@ abstract class SearchViewModel(
     }
 
     fun updateSearchQuery(query: String?) {
-        state.update { it.copy(searchQuery = query) }
+        // KUN -->
+        state.update {
+            it.copy(
+                searchQuery = query,
+                titleDerived = TitleFilterSearch.titleDerivedAfterQueryEdit(
+                    currentQuery = it.searchQuery,
+                    newQuery = query,
+                    currentTitleDerived = it.titleDerived,
+                ),
+            )
+        }
+        // KUN <--
     }
 
     fun setSourceFilter(filter: SourceFilter) {
@@ -196,16 +215,24 @@ abstract class SearchViewModel(
         // SY -->
         val categoryFilter = state.value.categoryFilter
         // SY <--
+        // KUN -->
+        val titleDerived = state.value.titleDerived
+        // KUN <--
 
         if (query.isNullOrBlank()) return
 
-        val sameQuery = this.lastQuery == query
+        // KUN -->
+        val sameQuery = this.lastQuery == query && this.lastTitleDerived == titleDerived
+        // KUN <--
         // SY -->
         if (sameQuery && this.lastSourceFilter == sourceFilter && this.lastCategoryFilter == categoryFilter) return
         // SY <--
 
         this.lastQuery = query
         this.lastSourceFilter = sourceFilter
+        // KUN -->
+        this.lastTitleDerived = titleDerived
+        // KUN <--
         // SY -->
         this.lastCategoryFilter = categoryFilter
         // SY <--
@@ -239,7 +266,15 @@ abstract class SearchViewModel(
 
                     try {
                         val page = withContext(coroutineDispatcher) {
-                            source.getSearchManga(1, query.sanitize(), source.getFilterList())
+                            // KUN -->
+                            val sourceQuery = TitleFilterSearch.filterSourceQuery(
+                                query = query,
+                                sourceId = source.id,
+                                titleDerived = titleDerived,
+                                preferences = titleFilterPreferences,
+                            ) ?: query
+                            source.getSearchManga(1, sourceQuery.sanitize(), source.getFilterList())
+                            // KUN <--
                         }
 
                         val titles = page.mangas
@@ -306,6 +341,9 @@ abstract class SearchViewModel(
         val categoryFilter: Long? = null,
         val categories: List<SourceCategory> = emptyList(),
         // SY <--
+        // KUN -->
+        val titleDerived: Boolean = false,
+        // KUN <--
     ) {
         val progress: Int = items.count { it.value !is SearchItemResult.Loading }
         val total: Int = items.size
