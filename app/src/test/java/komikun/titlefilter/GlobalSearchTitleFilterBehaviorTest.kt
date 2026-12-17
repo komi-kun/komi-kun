@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
+import eu.kanade.tachiyomi.ui.browse.source.SmartSearchConfig
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchViewModel
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SourceFilter
 import io.kotest.matchers.shouldBe
@@ -127,6 +128,56 @@ class GlobalSearchTitleFilterBehaviorTest {
         seen[42L] shouldBe "P [X]"
         seen[43L] shouldBe "P [X]"
     }
+
+    @Test
+    fun `smart search global search filters with the entry source override not the global filter`() =
+        runBlocking<Unit> {
+            val titlePreferences = TitleFilterPreferences(InMemoryPreferenceStore())
+            titlePreferences.setGlobalConfig(
+                TitleFilterConfig(
+                    stripLeadingBrackets = true,
+                    patterns = listOf(TitleFilterPattern(TitleFilterPatternType.PREFIX, "P")),
+                ),
+            )
+            titlePreferences.setSourceConfig(
+                42L,
+                TitleFilterConfig(
+                    patterns = listOf(TitleFilterPattern(TitleFilterPatternType.SUFFIX, " Title")),
+                ),
+            )
+            titlePreferences.setSourceOverrideEnabled(42L, true)
+
+            val config = SmartSearchConfig(
+                origTitle = "P [X] Title",
+                origMangaId = 100L,
+                origSourceId = 42L,
+            )
+            val route = SmartSearchTitleFilter.globalSearchRoute(config)
+            route.searchQuery shouldBe "P [X] Title"
+            route.titleDerived shouldBe true
+            route.titleFilterSourceId shouldBe 42L
+
+            val seen = ConcurrentHashMap<Long, String>()
+            val sources = listOf(42L, 43L).map { id ->
+                RecordingSource(id) { query -> seen[id] = query }
+            }
+            val model = globalViewModel(
+                initialQuery = route.searchQuery,
+                titleDerived = route.titleDerived,
+                titleFilterSourceId = route.titleFilterSourceId,
+                sources = sources,
+                titlePreferences = titlePreferences,
+            )
+
+            // Source 42's override strips the suffix; the global rules would have stripped "P".
+            model.state.value.searchQuery shouldBe "P [X]"
+
+            withTimeout(10.seconds) {
+                model.state.first { it.items.size == 2 && it.progress == 2 }
+            }
+            seen[42L] shouldBe "P [X]"
+            seen[43L] shouldBe "P [X]"
+        }
 
     @Test
     fun `a manual global search sends the raw query unchanged`() = runBlocking<Unit> {

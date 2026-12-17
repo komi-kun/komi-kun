@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // KUN -->
-// **Source-settings title-filter wiring guards — mostly source-level, not behavioural tests.**
+// **Source-settings title-filter wiring guards and pure UI-state tests.**
 //
 // The reactive title-filter flows are exercised behaviourally in `domain`
-// (`TitleFilterPreferencesTest`); what no JVM test here can prove is that the Compose screens and
-// Android navigation still wire the per-source title-filter section, the removed standalone
-// overrides screen, and the source-settings entry points; the source guards pin those call sites
-// instead, and the route defaults are constructed directly below.
+// (`TitleFilterPreferencesTest`); the visible section state and the EH shortcut gate are tested
+// behaviourally here, while source-level guards pin the Compose call sites and the removed
+// standalone overrides surface that no JVM test composes.
 // KUN <--
 package komikun.titlefilter
 
+import exh.source.EH_SOURCE_ID
+import exh.source.EXH_SOURCE_ID
 import io.kotest.matchers.shouldBe
+import komikun.titlefilter.ui.SourcePreferencesUiPolicy
+import komikun.titlefilter.ui.TitleFilterSourceSectionState
 import mihon.core.navigation.SourcePreferencesRoute
 import mihon.core.navigation.TitleFilterPatternsRoute
 import org.junit.jupiter.api.Test
@@ -31,23 +34,95 @@ class SourcePreferencesTitleFilterWiringTest {
     }
 
     @Test
-    fun `source preferences screen embeds the title filter section and eh shortcut`() {
-        val screen = app("eu/kanade/tachiyomi/ui/browse/extension/details/SourcePreferencesScreen.kt")
+    fun `eh settings shortcut is gated on the hentai feature while title filter section is unconditional`() {
+        SourcePreferencesUiPolicy.showEhSettings(EH_SOURCE_ID, isHentaiEnabled = false) shouldBe false
+        SourcePreferencesUiPolicy.showEhSettings(EXH_SOURCE_ID, isHentaiEnabled = false) shouldBe false
+        SourcePreferencesUiPolicy.showEhSettings(EH_SOURCE_ID, isHentaiEnabled = true) shouldBe true
+        SourcePreferencesUiPolicy.showEhSettings(EXH_SOURCE_ID, isHentaiEnabled = true) shouldBe true
+        SourcePreferencesUiPolicy.showEhSettings(7L, isHentaiEnabled = true) shouldBe false
+        SourcePreferencesUiPolicy.showEhSettings(7L, isHentaiEnabled = false) shouldBe false
 
+        val policy = app("komikun/titlefilter/ui/SourcePreferencesUiPolicy.kt")
+        policy shouldContainSource """sourceId\s+in\s+eHentaiSourceIds\s*&&\s*isHentaiEnabled"""
+
+        val screen = app("eu/kanade/tachiyomi/ui/browse/extension/details/SourcePreferencesScreen.kt")
+        screen shouldNotContainSource """eHentaiSourceIds"""
         screen shouldContainSource """appGraph\.titleFilterPreferences"""
-        screen shouldContainSource """import\s+exh\.source\.eHentaiSourceIds"""
+        screen shouldContainSource
+            """isHentaiEnabled\s*=\s*remember\(context\)\s*\{\s*context\.appGraph\.exhPreferences\.isHentaiEnabled\.get\(\)\s*\}"""
+        screen shouldContainSource """import\s+komikun\.titlefilter\.ui\.SourcePreferencesUiPolicy"""
         screen shouldContainSource """import\s+eu\.kanade\.presentation\.more\.settings\.screen\.SettingsEhScreen"""
         screen shouldContainSource """import\s+komikun\.titlefilter\.ui\.TitleFilterSourceSection"""
         screen shouldContainSource """import\s+mihon\.core\.navigation\.TitleFilterPatternsRoute"""
 
         val screenBody = blockAfter(screen, "fun SourcePreferencesScreen(")
-        val ehBlock = blockAfter(screenBody, "if (sourceId in eHentaiSourceIds)")
+        screenBody shouldNotContainSource """if\s*\(sourceId in eHentaiSourceIds\)"""
+        val ehBlock = blockAfter(
+            screenBody,
+            "if (SourcePreferencesUiPolicy.showEhSettings(sourceId, isHentaiEnabled))",
+        )
         ehBlock shouldContainSource """SYMR\.strings\.pref_category_eh"""
         ehBlock shouldContainSource """navigator\.push\(SettingsEhScreen\)"""
-        screenBody shouldContainSource
+
+        val lazyBlock = blockAfter(screenBody, "ScrollbarLazyColumn(contentPadding = contentPadding)")
+        val ehItemIndex = lazyBlock.indexOf("item(key = \"eh-settings\")")
+        val titleItemIndex = lazyBlock.indexOf("item(key = \"title-filter\")")
+        (ehItemIndex in 0 until titleItemIndex) shouldBe true
+        // The EH shortcut sits inside its conditional block; the title-filter item is a direct
+        // child of the lazy column, so no ConfigurableSource/stub/empty-preferences gate wraps it.
+        depthAt(lazyBlock, ehItemIndex) shouldBe 2
+        depthAt(lazyBlock, titleItemIndex) shouldBe 1
+
+        val titleBlock = blockAfter(lazyBlock, "item(key = \"title-filter\")")
+        titleBlock shouldContainSource
             """TitleFilterSourceSection\(\s*sourceId\s*=\s*sourceId,\s*preferences\s*=\s*preferences,\s*onOpenPatterns\s*=\s*\{\s*navigator\.push\(TitleFilterPatternsRoute\(sourceId\s*=\s*sourceId\)\)\s*\},?\s*\)"""
-        screenBody shouldContainSource """TitleFilterPatternsRoute\(sourceId\s*=\s*sourceId\)"""
-        (screenBody.indexOf("items(items)") in 0 until screenBody.indexOf("TitleFilterSourceSection(")) shouldBe true
+        titleBlock shouldContainSource """TitleFilterPatternsRoute\(sourceId\s*=\s*sourceId\)"""
+        titleBlock shouldNotContainSource """sourcePreferences|ConfigurableSource|preferenceScreen|isHentaiEnabled|items\(items\)"""
+        (lazyBlock.indexOf("items(items)") in 0 until lazyBlock.indexOf("TitleFilterSourceSection(")) shouldBe true
+    }
+
+    @Test
+    fun `source override section shows its controls only when enabled`() {
+        val config = TitleFilterConfig(
+            stripLeadingBrackets = true,
+            stripTrailingBrackets = false,
+            patterns = listOf(
+                TitleFilterPattern(TitleFilterPatternType.PREFIX, "a"),
+                TitleFilterPattern(TitleFilterPatternType.SUFFIX, "b"),
+            ),
+        )
+        val enabled = TitleFilterSourceSectionState(overrideEnabled = true, config = config)
+        enabled.showOverrideControls shouldBe true
+        enabled.showGlobalFallback shouldBe false
+        enabled.leadingBracketsChecked shouldBe true
+        enabled.trailingBracketsChecked shouldBe false
+        enabled.patternCount shouldBe 2
+
+        val disabled = TitleFilterSourceSectionState(overrideEnabled = false, config = config)
+        disabled.showOverrideControls shouldBe false
+        disabled.showGlobalFallback shouldBe true
+        disabled.leadingBracketsChecked shouldBe false
+        disabled.trailingBracketsChecked shouldBe false
+
+        val section = app("komikun/titlefilter/ui/TitleFilterSourceSection.kt")
+        section shouldContainSource
+            """val\s+state\s*=\s*TitleFilterSourceSectionState\(overrideEnabled\s*=\s*enabled,\s*config\s*=\s*config\)"""
+        val controls = blockAfter(section, "if (state.showOverrideControls)")
+        controls shouldContainSource """checked\s*=\s*state\.leadingBracketsChecked"""
+        controls shouldContainSource """checked\s*=\s*state\.trailingBracketsChecked"""
+        controls shouldContainSource """state\.patternCount"""
+        controls shouldContainSource """KUNMR\.strings\.pref_title_filter_strip_leading_brackets"""
+        controls shouldContainSource """KUNMR\.strings\.pref_title_filter_strip_trailing_brackets"""
+        controls shouldContainSource """KUNMR\.strings\.title_filter_source_patterns"""
+        controls shouldContainSource """onPreferenceClick\s*=\s*onOpenPatterns"""
+        (Regex("SwitchPreferenceWidget").findAll(controls).count() == 2) shouldBe true
+        (Regex("TextPreferenceWidget").findAll(controls).count() == 1) shouldBe true
+        controls shouldNotContainSource """title_filter_source_using_global"""
+
+        val fallback = elseBlockAfter(section, "if (state.showOverrideControls)")
+        fallback shouldContainSource """KUNMR\.strings\.title_filter_source_using_global"""
+        fallback shouldNotContainSource
+            """SwitchPreferenceWidget|pref_title_filter_strip_leading_brackets|pref_title_filter_strip_trailing_brackets|title_filter_source_patterns|onPreferenceClick"""
     }
 
     @Test
@@ -89,6 +164,22 @@ class SourcePreferencesTitleFilterWiringTest {
             """entry<TitleFilterPatternsRoute>\s*\{\s*route\s*->\s*TitleFilterPatternsScreen\(sourceId\s*=\s*route\.sourceId\)\s*\}"""
 
         File("src/main/java/komikun/titlefilter/ui/TitleFilterSourceOverridesScreen.kt").exists() shouldBe false
+
+        val forbidden = listOf(
+            "TitleFilterSourceOverrides",
+            "pref_title_filter_source_overrides",
+            "title_filter_source_overrides_",
+        )
+        File("src/main/java").walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val text = file.readText()
+                forbidden.forEach { token ->
+                    if (text.contains(token)) {
+                        fail("${file.path} still references removed $token")
+                    }
+                }
+            }
     }
 
     @Test
@@ -213,6 +304,30 @@ class SourcePreferencesTitleFilterWiringTest {
         val open = source.indexOf('{', start)
         check(open > start) { "no block for: $marker" }
         return balanced(source, open)
+    }
+
+    private fun elseBlockAfter(source: String, marker: String): String {
+        val start = source.indexOf(marker)
+        check(start >= 0) { "missing marker: $marker" }
+        val open = source.indexOf('{', start)
+        check(open > start) { "no block for: $marker" }
+        val afterBlock = open + balanced(source, open).length
+        val elseStart = source.indexOf("else", afterBlock)
+        check(elseStart >= 0) { "no else after: $marker" }
+        val elseOpen = source.indexOf('{', elseStart)
+        check(elseOpen > elseStart) { "no else block for: $marker" }
+        return balanced(source, elseOpen)
+    }
+
+    private fun depthAt(source: String, index: Int): Int {
+        var depth = 0
+        for (i in 0 until index) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+        }
+        return depth
     }
 
     private fun balanced(source: String, open: Int): String {

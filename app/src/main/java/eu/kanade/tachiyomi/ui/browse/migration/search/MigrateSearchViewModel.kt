@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchItemResult
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchViewModel
 import komikun.titlefilter.TitleFilterPreferences
+import komikun.titlefilter.TitleFilterSearch
 import kotlinx.coroutines.launch
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
@@ -78,7 +79,12 @@ class MigrateSearchViewModel(
                 it.copy(
                     from = manga,
                     // KUN -->
-                    searchQuery = titleFilterPreferences.filter(manga.title, manga.source),
+                    searchQuery = TitleFilterSearch.filterSourceQuery(
+                        query = manga.title,
+                        sourceId = manga.source,
+                        titleDerived = true,
+                        preferences = titleFilterPreferences,
+                    ) ?: manga.title,
                     // KUN <--
                 )
             }

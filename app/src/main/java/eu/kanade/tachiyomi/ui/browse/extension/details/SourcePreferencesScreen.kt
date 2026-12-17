@@ -64,7 +64,7 @@ import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.widget.TachiyomiTextInputEditText.Companion.setIncognito
 import exh.log.xLogE
 import exh.source.EnhancedHttpSource
-import exh.source.eHentaiSourceIds
+import komikun.titlefilter.ui.SourcePreferencesUiPolicy
 import komikun.titlefilter.ui.TitleFilterSourceSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,6 +84,7 @@ fun SourcePreferencesScreen(sourceId: Long) {
     val navigator = LocalNavigator.current
     // KUN -->
     val preferences = remember(context) { context.appGraph.titleFilterPreferences }
+    val isHentaiEnabled = remember(context) { context.appGraph.exhPreferences.isHentaiEnabled.get() }
     // KUN <--
 
     // The preferences are made anew after a configuration change, so an open dialog is restored by key
@@ -136,7 +137,7 @@ fun SourcePreferencesScreen(sourceId: Long) {
         ScrollbarLazyColumn(contentPadding = contentPadding) {
             items(items) { PreferenceRow(it) }
             // KUN -->
-            if (sourceId in eHentaiSourceIds) {
+            if (SourcePreferencesUiPolicy.showEhSettings(sourceId, isHentaiEnabled)) {
                 item(key = "eh-settings") {
                     TextPreferenceWidget(
                         title = stringResource(SYMR.strings.pref_category_eh),

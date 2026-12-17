@@ -28,6 +28,7 @@ fun TitleFilterSourceSection(
     val config by remember(preferences, sourceId) {
         preferences.sourceConfigChanges(sourceId)
     }.collectAsState(initial = preferences.sourceConfig(sourceId))
+    val state = TitleFilterSourceSectionState(overrideEnabled = enabled, config = config)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -42,11 +43,11 @@ fun TitleFilterSourceSection(
                 preferences.setSourceOverrideEnabled(sourceId, newValue)
             },
         )
-        if (enabled) {
+        if (state.showOverrideControls) {
             SwitchPreferenceWidget(
                 title = stringResource(KUNMR.strings.pref_title_filter_strip_leading_brackets),
                 subtitle = stringResource(KUNMR.strings.pref_title_filter_strip_leading_brackets_summary),
-                checked = config.stripLeadingBrackets,
+                checked = state.leadingBracketsChecked,
                 onCheckedChanged = { newValue ->
                     preferences.setSourceConfig(
                         sourceId,
@@ -57,7 +58,7 @@ fun TitleFilterSourceSection(
             SwitchPreferenceWidget(
                 title = stringResource(KUNMR.strings.pref_title_filter_strip_trailing_brackets),
                 subtitle = stringResource(KUNMR.strings.pref_title_filter_strip_trailing_brackets_summary),
-                checked = config.stripTrailingBrackets,
+                checked = state.trailingBracketsChecked,
                 onCheckedChanged = { newValue ->
                     preferences.setSourceConfig(
                         sourceId,
@@ -69,7 +70,7 @@ fun TitleFilterSourceSection(
                 title = stringResource(KUNMR.strings.title_filter_source_patterns),
                 subtitle = stringResource(
                     KUNMR.strings.title_filter_source_patterns_summary,
-                    config.patterns.size,
+                    state.patternCount,
                 ),
                 onPreferenceClick = onOpenPatterns,
             )

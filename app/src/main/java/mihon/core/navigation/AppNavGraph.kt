@@ -118,6 +118,7 @@ fun EntryProviderScope<NavKey>.appEntries() {
                 // KUN -->
                 smartSearchTitle = route.smartSearchTitle,
                 smartSearchMangaId = route.smartSearchMangaId,
+                smartSearchSourceId = route.smartSearchSourceId,
                 // KUN <--
             )
         }
@@ -159,7 +160,9 @@ fun EntryProviderScope<NavKey>.appEntries() {
                 // state are all part of the route, so the screen has to receive them back.
                 filtersJson = route.filtersJson,
                 savedSearch = route.savedSearch,
-                smartSearchConfig = route.smartSearchTitle?.let { SmartSearchConfig(it, route.smartSearchMangaId) },
+                smartSearchConfig = route.smartSearchTitle?.let {
+                    SmartSearchConfig(it, route.smartSearchMangaId, route.smartSearchSourceId)
+                },
                 titleDerived = route.titleDerived,
                 // KUN <--
             )
@@ -289,10 +292,13 @@ fun EntryProviderScope<NavKey>.appEntries() {
         DictionaryTab()
     }
     entry<SmartSearchRoute> { route ->
-        SourcesScreenRoot(SmartSearchConfig(route.origTitle, route.origMangaId))
+        SourcesScreenRoot(SmartSearchConfig(route.origTitle, route.origMangaId, route.origSourceId))
     }
     entry<SmartSearchSourceRoute> { route ->
-        SmartSearchScreen(route.sourceId, SmartSearchConfig(route.origTitle, route.origMangaId))
+        SmartSearchScreen(
+            route.sourceId,
+            SmartSearchConfig(route.origTitle, route.origMangaId, route.origSourceId),
+        )
     }
     entry<ExtensionsRoute> { route ->
         ExtensionsScreen(route.searchSource)

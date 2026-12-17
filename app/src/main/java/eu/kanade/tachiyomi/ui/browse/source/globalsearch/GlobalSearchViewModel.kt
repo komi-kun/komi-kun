@@ -12,6 +12,7 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.Source
 import komikun.titlefilter.TitleFilterPreferences
+import komikun.titlefilter.TitleFilterSearch
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
@@ -45,11 +46,12 @@ class GlobalSearchViewModel(
     // SY -->
     initialState = State(
         // KUN -->
-        searchQuery = if (titleDerived) {
-            titleFilterPreferences.filter(initialQuery, titleFilterSourceId)
-        } else {
-            initialQuery
-        },
+        searchQuery = TitleFilterSearch.filterSourceQuery(
+            query = initialQuery,
+            sourceId = titleFilterSourceId,
+            titleDerived = titleDerived,
+            preferences = titleFilterPreferences,
+        ) ?: initialQuery,
         // KUN <--
         categoryFilter = initialCategoryId,
     ),

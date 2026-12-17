@@ -752,11 +752,12 @@ private fun ColumnScope.MangaContentInfo(
             onClick = {
                 // KUN -->
                 librarySearch(
-                    if (searchSelected == title) {
-                        context.appGraph.titleFilterPreferences.filter(searchSelected, source.id)
-                    } else {
-                        searchSelected
-                    },
+                    TitleFilterUi.librarySearchQuery(
+                        selectedQuery = searchSelected,
+                        title = title,
+                        sourceId = source.id,
+                        preferences = context.appGraph.titleFilterPreferences,
+                    ),
                 )
                 // KUN <--
                 showMenu = false
@@ -807,7 +808,11 @@ private fun ColumnScope.MangaContentInfo(
                     tagSelected = title
                     searchSelected = title
                     // KUN -->
-                    filteredTitle = context.appGraph.titleFilterPreferences.filter(title, source.id)
+                    filteredTitle = TitleFilterUi.filteredTitle(
+                        title = title,
+                        sourceId = source.id,
+                        preferences = context.appGraph.titleFilterPreferences,
+                    )
                     // KUN <--
                     showMenu = true
                     // KMK <--

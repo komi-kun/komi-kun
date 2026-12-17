@@ -374,6 +374,9 @@ fun BrowseSourceScreen(
                             // KMK <--
                             smartSearchTitle = smartSearchConfig?.origTitle,
                             smartSearchMangaId = smartSearchConfig?.origMangaId,
+                            // KUN -->
+                            smartSearchSourceId = smartSearchConfig?.origSourceId,
+                            // KUN <--
                         ),
                     )
                 }

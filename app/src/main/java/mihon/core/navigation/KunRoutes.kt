@@ -108,6 +108,7 @@ data class MetadataViewRoute(
 data class SmartSearchRoute(
     val origTitle: String,
     val origMangaId: Long? = null,
+    val origSourceId: Long? = null,
 ) : NavKey
 
 /** Smart search inside one source: search that source for the entry to merge with. */
@@ -116,6 +117,7 @@ data class SmartSearchSourceRoute(
     val sourceId: Long,
     val origTitle: String,
     val origMangaId: Long? = null,
+    val origSourceId: Long? = null,
 ) : NavKey
 
 /** The extensions list filtered to a source's search, opened from a manga's source row. */

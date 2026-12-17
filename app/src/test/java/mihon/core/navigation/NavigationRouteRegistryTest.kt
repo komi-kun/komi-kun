@@ -137,6 +137,7 @@ class NavigationRouteRegistryTest {
         listOf(
             "smartSearchTitle = route.smartSearchTitle",
             "smartSearchMangaId = route.smartSearchMangaId",
+            "smartSearchSourceId = route.smartSearchSourceId",
             "filtersJson = route.filtersJson",
             "savedSearch = route.savedSearch",
             "smartSearchConfig = route.smartSearchTitle?.let",

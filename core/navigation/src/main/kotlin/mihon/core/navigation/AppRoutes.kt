@@ -28,6 +28,7 @@ data class MangaRoute(
     // Flattened into primitives because the concrete type lives in the app module.
     val smartSearchTitle: String? = null,
     val smartSearchMangaId: Long? = null,
+    val smartSearchSourceId: Long? = null,
     // KUN <--
 ) : NavKey
 
@@ -67,6 +68,7 @@ data class BrowseSourceRoute(
     val savedSearch: Long? = null,
     val smartSearchTitle: String? = null,
     val smartSearchMangaId: Long? = null,
+    val smartSearchSourceId: Long? = null,
     /** True when [listingQuery] was derived from an entry title, so the title filter applies. */
     val titleDerived: Boolean = false,
     // KUN <--

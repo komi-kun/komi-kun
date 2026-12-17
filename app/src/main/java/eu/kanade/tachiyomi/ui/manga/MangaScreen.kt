@@ -151,9 +151,14 @@ fun MangaScreen(
     // Smart-search state, flattened onto the route: the entry a merge is being searched for.
     smartSearchTitle: String? = null,
     smartSearchMangaId: Long? = null,
+    smartSearchSourceId: Long? = null,
     // KUN <--
 ) {
-    val smartSearchConfig = smartSearchTitle?.let { SmartSearchConfig(it, smartSearchMangaId) }
+    // KUN -->
+    val smartSearchConfig = smartSearchTitle?.let {
+        SmartSearchConfig(it, smartSearchMangaId, smartSearchSourceId)
+    }
+    // KUN <--
     val navigator = LocalNavigator.current
     val resultEventBus = LocalResultEventBus.current
     val setAssistUrl = LocalAssistUrl.current
@@ -1007,7 +1012,14 @@ private fun browseSource(
         // Clicked on source of an entry being merged with previous entry or
         // source of an recommending entry (to search again)
         smartSearchConfig != null ->
-            SmartSearchSourceRoute(source.id, smartSearchConfig.origTitle, smartSearchConfig.origMangaId)
+            // KUN -->
+            SmartSearchSourceRoute(
+                source.id,
+                smartSearchConfig.origTitle,
+                smartSearchConfig.origMangaId,
+                smartSearchConfig.origSourceId,
+            )
+        // KUN <--
         useNewSourceNavigation -> SourceFeedRoute(source.id)
         else -> BrowseSourceRoute(source.id, GetRemoteManga.QUERY_POPULAR)
     }
@@ -1053,7 +1065,15 @@ private fun openPagePreview(context: Context, chapters: List<ChapterList.Item>, 
  * Called when click Merge on an entry to search for entries to merge.
  */
 private fun openSmartSearch(navigator: Navigator, manga: Manga) {
-    navigator.push(SmartSearchRoute(origTitle = manga.title, origMangaId = manga.id))
+    navigator.push(
+        SmartSearchRoute(
+            origTitle = manga.title,
+            origMangaId = manga.id,
+            // KUN -->
+            origSourceId = manga.source,
+            // KUN <--
+        ),
+    )
 }
 
 @OptIn(DelicateCoroutinesApi::class)
