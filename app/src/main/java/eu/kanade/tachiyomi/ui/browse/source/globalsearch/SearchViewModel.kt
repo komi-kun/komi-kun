@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -31,6 +34,8 @@ import tachiyomi.domain.source.model.legacyLang
 import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.isLocal
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.milliseconds
 
 abstract class SearchViewModel(
     initialState: State = State(),
@@ -61,6 +66,20 @@ abstract class SearchViewModel(
     private val disabledSources = sourcePreferences.disabledSources.get()
     protected val pinnedSources = sourcePreferences.pinnedSources.get()
 
+    // KMK -->
+    // Sort keys are built once per source: building them on every comparison of every sort pinned
+    // the CPU when hundreds of sources returned results
+    private val pinnedSourceIds = pinnedSources.mapNotNullTo(HashSet()) { it.toLongOrNull() }
+    // Keyed by instance, not ID, so a source replaced by an extension update gets its new name
+    private val sourceSortNames = ConcurrentHashMap<Source, String>()
+
+    protected val Source.isPinned: Boolean
+        get() = id in pinnedSourceIds
+
+    private val Source.sortName: String
+        get() = sourceSortNames.getOrPut(this) { "${name.lowercase()} ($legacyLang)" }
+    // KMK <--
+
     private var lastQuery: String? = null
     private var lastSourceFilter: SourceFilter? = null
 
@@ -73,9 +92,9 @@ abstract class SearchViewModel(
     open val sortComparator = { map: Map<Source, SearchItemResult> ->
         compareBy<Source>(
             { (map[it] as? SearchItemResult.Success)?.isEmpty ?: true },
-            { "${it.id}" !in pinnedSources },
-            { "${it.name.lowercase()} (${it.legacyLang})" },
             // KMK -->
+            { !it.isPinned },
+            { it.sortName },
             // toSortedMap() drops keys that compare equal, so sources sharing a name and language need a unique tie-breaker
             { it.id },
             // KMK <--
@@ -120,8 +139,11 @@ abstract class SearchViewModel(
             .filter { (it.legacyLang in enabledLanguages || it.isLocal()) && "${it.id}" !in disabledSources }
             .sortedWith(
                 compareBy(
-                    { "${it.id}" !in pinnedSources },
-                    { "${it.name.lowercase()} (${it.legacyLang})" },
+                    // KMK -->
+                    // Runs on the main thread each time the search screen recomposes, through hasPinnedSources()
+                    { !it.isPinned },
+                    { it.sortName },
+                    // KMK <--
                 ),
             )
     }
@@ -214,6 +236,11 @@ abstract class SearchViewModel(
         searchJob?.cancel()
 
         searchJob = viewModelScope.launch(Dispatchers.IO) {
+            // KMK -->
+            // Sources hand their results to a single collector, which adds them to the state in batches
+            val results = Channel<Pair<Source, SearchItemResult>>(Channel.UNLIMITED)
+            launch { collectResults(results) }
+            // KMK <--
             val sources = getSelectedSources()
 
             // Reuse previous results if possible
@@ -249,16 +276,23 @@ abstract class SearchViewModel(
                             .let { networkToLocalManga(it) }
 
                         if (isActive) {
-                            updateItem(source, SearchItemResult.Success(titles))
+                            // KMK -->
+                            results.send(source to SearchItemResult.Success(titles))
+                            // KMK <--
                         }
                     } catch (e: Exception) {
                         if (isActive) {
-                            updateItem(source, SearchItemResult.Error(e))
+                            // KMK -->
+                            results.send(source to SearchItemResult.Error(e))
+                            // KMK <--
                         }
                     }
                 }
             }
                 .awaitAll()
+            // KMK -->
+            results.close()
+            // KMK <--
         }
     }
 
@@ -272,17 +306,46 @@ abstract class SearchViewModel(
         }
     }
 
-    private fun updateItem(source: Source, result: SearchItemResult) {
-        // KUN --> Komikku's state is `state` and `items` is a Map
+    // KMK -->
+    /**
+     * Adds each search result from [results] to the state until the channel is closed. Results that
+     * arrive together are sorted into the list at once, and the list changes at most once per
+     * [RESULTS_BATCH_INTERVAL].
+     *
+     * Adding and sorting each result in its own `mutableState.update` made hundreds of sources finishing
+     * together retry the sort on every IO thread, pinning the CPU, and recomposed the list once per source.
+     */
+    private suspend fun collectResults(results: ReceiveChannel<Pair<Source, SearchItemResult>>) {
+        for ((source, result) in results) {
+            val batch = mutableMapOf(source to result)
+            while (true) {
+                batch += results.tryReceive().getOrNull() ?: break
+            }
+            putItems(batch)
+            delay(RESULTS_BATCH_INTERVAL)
+        }
+    }
+
+    private fun putItems(results: Map<Source, SearchItemResult>) {
+        // Read the items inside update {} so a result is never lost to another update (mihonapp/mihon#4037).
+        // The collector is the only writer of the items during a search, so the sort only runs again when
+        // another part of the state (the query being typed, a filter) changes at the same moment.
         state.update { currentState ->
-            val key = currentState.items.keys.find { it.id == source.id } ?: return@update currentState
-            val newItems = currentState.items + (key to result)
+            // KUN --> Komikku's state is `state` and `items` is a Map; keys are matched by source ID
+            val newResults = results.mapNotNull { (source, result) ->
+                currentState.items.keys.find { it.id == source.id }?.let { it to result }
+            }
+            if (newResults.isEmpty()) return@update currentState
+            val newItems = currentState.items + newResults
+            // KUN <--
             currentState.copy(
-                items = newItems.toSortedMap(sortComparator(newItems)).toMap(),
+                items = newItems
+                    .toSortedMap(sortComparator(newItems))
+                    .toMap(),
             )
         }
-        // KUN <--
     }
+    // KMK <--
 
     fun setMigrateDialog(currentId: Long, target: Manga) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -317,6 +380,12 @@ abstract class SearchViewModel(
     sealed interface Dialog {
         data class Migrate(val target: Manga, val current: Manga) : Dialog
     }
+
+    // KMK -->
+    internal companion object {
+        val RESULTS_BATCH_INTERVAL = 200.milliseconds
+    }
+    // KMK <--
 }
 
 enum class SourceFilter {
