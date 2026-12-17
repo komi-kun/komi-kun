@@ -1675,7 +1675,7 @@ class LibraryViewModel(
                     item.libraryManga.manga.status
                 }.mapKeys {
                     // KMK -->
-                    val (nameRes, order) = statusMap[it.key] ?: (MR.strings.unknown to 7L)
+                    val (nameRes, order) = statusMap[it.key] ?: (MR.strings.unknown to 9L)
                     // KMK <--
                     Category(
                         id = it.key.code.toLong() + 1,
