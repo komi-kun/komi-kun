@@ -322,28 +322,37 @@ open class BrowseSourceViewModel(
                 createSourcePagingSource(source, listing.query ?: "", listing.filters)
                 // SY <--
             }.flow.map { pagingData ->
-                pagingData.map { (manga, metadata) ->
+                pagingData
                     // KUN -->
-                    // A Hitomi-family listing matches the user's favorite across the whole family,
-                    // so the card (and its click/remove/add actions) carries the favorite row.
-                    getManga.subscribeForMembership(manga.url, manga.source)
-                        // KUN <--
-                        .map { it ?: manga }
-                        // SY -->
-                        .combineMetadata(metadata)
-                        // SY <--
-                        // KUN -->
-                        // Ported from Mihon 2d1d2e4cab ("Rework database queries for the new schema"):
-                        // query an entry only while it is shown. The initial value is the paging row
-                        // as a Pair, because combineMetadata maps the flow to Pair<Manga, RaisedSearchMetadata?>.
-                        .stateIn(
-                            viewModelScope,
-                            SharingStarted.WhileSubscribed(5.seconds),
-                            manga to metadata,
-                        )
+                    // Hide-in-library filters the resolved membership row (not the paging row or a
+                    // StateFlow's initial snapshot), so a Hitomi favourite filed under another
+                    // language source is hidden too.
+                    .filter { (manga, _) ->
+                        !hideInLibraryItems ||
+                            !(getManga.awaitForMembership(manga.url, manga.source) ?: manga).favorite
+                    }
                     // KUN <--
-                }
-                    .filter { !hideInLibraryItems || !it.value.first.favorite }
+                    .map { (manga, metadata) ->
+                        // KUN -->
+                        // A Hitomi-family listing matches the user's favorite across the whole family,
+                        // so the card (and its click/remove/add actions) carries the favorite row.
+                        getManga.subscribeForMembership(manga.url, manga.source)
+                            // KUN <--
+                            .map { it ?: manga }
+                            // SY -->
+                            .combineMetadata(metadata)
+                            // SY <--
+                            // KUN -->
+                            // Ported from Mihon 2d1d2e4cab ("Rework database queries for the new schema"):
+                            // query an entry only while it is shown. The initial value is the paging row
+                            // as a Pair, because combineMetadata maps the flow to Pair<Manga, RaisedSearchMetadata?>.
+                            .stateIn(
+                                viewModelScope,
+                                SharingStarted.WhileSubscribed(5.seconds),
+                                manga to metadata,
+                            )
+                        // KUN <--
+                    }
             }
                 .cachedIn(viewModelScope)
         }

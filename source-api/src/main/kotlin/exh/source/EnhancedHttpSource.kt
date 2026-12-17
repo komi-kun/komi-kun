@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import exh.pref.DelegateSourcePreferences
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
+import komikun.hitomi.copyWithUrl
 import tachiyomi.core.common.util.lang.runAsObservable
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -338,15 +339,13 @@ class EnhancedHttpSource(
     private fun SManga.withHitomiDelegateUrl(): SManga {
         if (!isHitomiSource()) return this
         val delegateUrl = HitomiUrl.delegateGalleryUrl(url) ?: return this
-        if (delegateUrl == url) return this
-        return copy().apply { this.url = delegateUrl }
+        return copyWithUrl(delegateUrl)
     }
 
     private fun SManga.withCanonicalHitomiUrl(): SManga {
         if (!isHitomiSource()) return this
         val canonical = HitomiUrl.canonicalUrlOrNull(url) ?: return this
-        if (canonical == url) return this
-        return copy().apply { this.url = canonical }
+        return copyWithUrl(canonical)
     }
 
     private fun canonicalizeHitomiMangasPage(page: MangasPage): MangasPage {

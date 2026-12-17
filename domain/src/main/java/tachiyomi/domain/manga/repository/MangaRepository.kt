@@ -30,19 +30,23 @@ interface MangaRepository {
 
     // KUN -->
     /**
-     * The user's favourite among [sourceIds] whose stored URL matches [url], preferring the row
-     * under [preferredSourceId] and otherwise the lowest id. Hitomi source ids canonicalise [url]
-     * before the exact lookup; any non-Hitomi call stays an exact string match. Returns null when
-     * [sourceIds] is empty or no matching row is a favourite.
+     * Membership lookup among [sourceIds] whose stored URL matches [url]: first the user's
+     * favourite (preferring [preferredSourceId], then the lowest id), otherwise the exact row under
+     * [preferredSourceId] even when it is not a favourite, otherwise null. Hitomi source ids
+     * canonicalise [url] before the lookup; any non-Hitomi call stays an exact string match.
+     * Returns null when [sourceIds] is empty.
      */
-    suspend fun getFavoriteMangaByUrlAndSourceIds(
+    suspend fun getMembershipMangaByUrlAndSourceIds(
         url: String,
         sourceIds: List<Long>,
         preferredSourceId: Long,
     ): Manga?
 
-    /** Reactive form of [getFavoriteMangaByUrlAndSourceIds]; emits null when nothing matches. */
-    fun getFavoriteMangaByUrlAndSourceIdsAsFlow(
+    /**
+     * Reactive form of [getMembershipMangaByUrlAndSourceIds]: removing the last favourite emits the
+     * exact preferred-source row when one exists, or null when nothing matches.
+     */
+    fun getMembershipMangaByUrlAndSourceIdsAsFlow(
         url: String,
         sourceIds: List<Long>,
         preferredSourceId: Long,

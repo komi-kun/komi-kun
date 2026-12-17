@@ -85,7 +85,7 @@ class SourcePreferencesTitleFilterWiringTest {
     fun `source override section shows its controls only when enabled`() {
         val config = TitleFilterConfig(
             stripLeadingBrackets = true,
-            stripTrailingBrackets = false,
+            stripTrailingBrackets = true,
             patterns = listOf(
                 TitleFilterPattern(TitleFilterPatternType.PREFIX, "a"),
                 TitleFilterPattern(TitleFilterPatternType.SUFFIX, "b"),
@@ -95,7 +95,7 @@ class SourcePreferencesTitleFilterWiringTest {
         enabled.showOverrideControls shouldBe true
         enabled.showGlobalFallback shouldBe false
         enabled.leadingBracketsChecked shouldBe true
-        enabled.trailingBracketsChecked shouldBe false
+        enabled.trailingBracketsChecked shouldBe true
         enabled.patternCount shouldBe 2
 
         val disabled = TitleFilterSourceSectionState(overrideEnabled = false, config = config)

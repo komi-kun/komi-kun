@@ -613,6 +613,26 @@ class MangaRestorerTest {
         assertTrue(legacyLocal(BackupManga(source = delegated, url = canonical, title = "x")))
         assertTrue(legacyLocal(BackupManga(source = HITOMI_OLD_ID, url = canonical, title = "x")))
 
+        // The old in-app id maps only to the first delegated source: a legacy 6910 local row is
+        // not the same entry as an English backup, and an English local row is not the first source.
+        val canonicalOld = "https://hitomi.la/galleries/124.html"
+        coEvery { restoreRepository.getMangaUrlsBySourceId() } returns mapOf(
+            HITOMI_OLD_ID to setOf("https://hitomi.la/manga/legacy-slug-124.html"),
+        )
+        val oldOnlyLocal = createRestorer().getExistingMatcher()
+        assertTrue(oldOnlyLocal(BackupManga(source = HITOMI_OLD_ID, url = canonicalOld, title = "x")))
+        assertTrue(oldOnlyLocal(BackupManga(source = delegated, url = canonicalOld, title = "x")))
+        assertFalse(oldOnlyLocal(BackupManga(source = HitomiIdentity.SOURCE_IDS[1], url = canonicalOld, title = "x")))
+
+        val canonicalEnglish = "https://hitomi.la/galleries/125.html"
+        coEvery { restoreRepository.getMangaUrlsBySourceId() } returns mapOf(
+            HitomiIdentity.SOURCE_IDS[1] to setOf(canonicalEnglish),
+        )
+        val englishOnlyLocal = createRestorer().getExistingMatcher()
+        assertTrue(englishOnlyLocal(BackupManga(source = HitomiIdentity.SOURCE_IDS[1], url = canonicalEnglish, title = "x")))
+        assertFalse(englishOnlyLocal(BackupManga(source = delegated, url = canonicalEnglish, title = "x")))
+        assertFalse(englishOnlyLocal(BackupManga(source = HITOMI_OLD_ID, url = canonicalEnglish, title = "x")))
+
         // Non-Hitomi matching stays exact.
         coEvery { restoreRepository.getMangaUrlsBySourceId() } returns mapOf(10L to setOf("/m"))
         val nonHitomi = createRestorer().getExistingMatcher()

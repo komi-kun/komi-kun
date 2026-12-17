@@ -39,13 +39,14 @@ class GetManga(
     // KUN -->
     /**
      * Membership lookup for source screens: a Hitomi-family source resolves the user's favourite
-     * across the whole delegated Hitomi family (preferring its own source row), while every other
-     * source keeps the exact `(url, sourceId)` lookup. Exact [subscribe] / [await] stay exact for
-     * restore, sync and workers.
+     * across the whole delegated Hitomi family (preferring its own source row), falling back to the
+     * exact source row even when it is not a favourite, while every other source keeps the exact
+     * `(url, sourceId)` lookup. Exact [subscribe] / [await] stay exact for restore, sync and
+     * workers.
      */
     fun subscribeForMembership(url: String, sourceId: Long): Flow<Manga?> {
         return if (HitomiIdentity.isHitomiFamilySourceId(sourceId)) {
-            mangaRepository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+            mangaRepository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                 url = url,
                 sourceIds = HitomiIdentity.SOURCE_IDS,
                 preferredSourceId = sourceId,
@@ -58,7 +59,7 @@ class GetManga(
     /** One-shot form of [subscribeForMembership]. */
     suspend fun awaitForMembership(url: String, sourceId: Long): Manga? {
         return if (HitomiIdentity.isHitomiFamilySourceId(sourceId)) {
-            mangaRepository.getFavoriteMangaByUrlAndSourceIds(
+            mangaRepository.getMembershipMangaByUrlAndSourceIds(
                 url = url,
                 sourceIds = HitomiIdentity.SOURCE_IDS,
                 preferredSourceId = sourceId,

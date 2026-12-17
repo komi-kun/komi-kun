@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
+import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.HttpSource
 import exh.pref.DelegateSourcePreferences
 import exh.source.EnhancedHttpSource
@@ -15,6 +16,8 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Request
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -55,6 +58,60 @@ class EnhancedHttpSourceHitomiTest {
     private fun manga(url: String, title: String = "Gallery") = SManga.create().apply {
         this.url = url
         this.title = title
+    }
+
+    private fun fullManga(url: String) = SManga.create().apply {
+        this.url = url
+        title = "Gallery title"
+        altTitles = listOf("Alt 1", "Alt 2")
+        thumbnail_url = "https://cdn.example/thumb.jpg"
+        banner = "https://cdn.example/banner.jpg"
+        artist = "Artist"
+        author = "Author"
+        status = SManga.COMPLETED
+        language = "ja"
+        originalLanguage = "en"
+        contentRating = SManga.ContentRating.Adults
+        rating = SManga.Rating(score = 87, votes = 12)
+        description = "Description"
+        genres = listOf("Genre 1", "Genre 2")
+        externalLinks = listOf(SManga.ExternalLink("Official", "https://example.official", "ja"))
+        extraInfo = listOf(SManga.ExtraInfo("Key", "Value"))
+        trackers = mapOf(SManga.Tracker.AniList to "tracker-id")
+        stats = SManga.Stats(views = 10, likes = 20, followers = 30)
+        readingMode = SManga.ReadingMode.RightToLeft
+        update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+        initialized = true
+        memo = JsonObject(mapOf("custom" to JsonPrimitive("memorized")))
+    }
+
+    private fun SManga.shouldBeFullManga(expectedUrl: String) {
+        url shouldBe expectedUrl
+        title shouldBe "Gallery title"
+        altTitles shouldBe listOf("Alt 1", "Alt 2")
+        thumbnail_url shouldBe "https://cdn.example/thumb.jpg"
+        banner shouldBe "https://cdn.example/banner.jpg"
+        artist shouldBe "Artist"
+        author shouldBe "Author"
+        status shouldBe SManga.COMPLETED
+        language shouldBe "ja"
+        originalLanguage shouldBe "en"
+        contentRating shouldBe SManga.ContentRating.Adults
+        rating?.score shouldBe 87
+        rating?.votes shouldBe 12
+        description shouldBe "Description"
+        genres shouldBe listOf("Genre 1", "Genre 2")
+        externalLinks.single().label shouldBe "Official"
+        externalLinks.single().url shouldBe "https://example.official"
+        externalLinks.single().language shouldBe "ja"
+        extraInfo.single().label shouldBe "Key"
+        extraInfo.single().value shouldBe "Value"
+        trackers shouldBe mapOf(SManga.Tracker.AniList to "tracker-id")
+        stats shouldBe SManga.Stats(views = 10, likes = 20, followers = 30)
+        readingMode shouldBe SManga.ReadingMode.RightToLeft
+        update_strategy shouldBe UpdateStrategy.ONLY_FETCH_ONCE
+        initialized shouldBe true
+        memo shouldBe JsonObject(mapOf("custom" to JsonPrimitive("memorized")))
     }
 
     private fun fakeHitomiSource(
@@ -264,6 +321,92 @@ class EnhancedHttpSourceHitomiTest {
         enhanced.getImageUrl(page) shouldBe "https://hitomi.la/images/1.jpg"
         imageUrl shouldBe "/images/1.jpg"
     }
+
+    @Test
+    fun `all smanga fields survive delegate translation and canonicalization in both delegate modes`(): Unit = runBlocking {
+        listOf(false, true).forEach { delegateEnabled ->
+            installDelegatePreference(enabled = delegateEnabled)
+            var updateInput: SManga? = null
+            val details = fullManga("/manga/gallery-124.html")
+            val delegateSource = fakeHitomiSource {
+                coEvery { getMangaUpdate(any(), any(), true, false) } answers {
+                    updateInput = firstArg<SManga>()
+                    SMangaUpdate({ details }, { emptyList() }, null)
+                }
+            }
+            val enhanced = if (delegateEnabled) {
+                EnhancedHttpSource(fakeHitomiSource(), delegateSource)
+            } else {
+                EnhancedHttpSource(delegateSource, fakeHitomiSource())
+            }
+
+            val update = enhanced.getMangaUpdate(
+                fullManga("https://hitomi.la/galleries/124.html"),
+                emptyList(),
+                fetchDetails = true,
+                fetchChapters = false,
+            )
+
+            val input = updateInput
+            (input != null) shouldBe true
+            input!!.shouldBeFullManga("/manga/gallery-124.html")
+            update.manga().shouldBeFullManga("https://hitomi.la/galleries/124.html")
+        }
+    }
+
+    @Test
+    fun `both delegate modes translate details chapter list and new chapter inputs and leave chapter urls untouched`(): Unit =
+        runBlocking {
+            listOf(false, true).forEach { delegateEnabled ->
+                installDelegatePreference(enabled = delegateEnabled)
+                var detailsInput: String? = null
+                var chapterListInput: String? = null
+                var prepareInput: String? = null
+                var chapterUrlSeen: String? = null
+                val delegateSource = fakeHitomiSource {
+                    every { mangaDetailsRequest(any()) } answers {
+                        detailsInput = firstArg<SManga>().url
+                        Request.Builder().url("https://hitomi.la/manga/gallery-123.html").build()
+                    }
+                    coEvery { getMangaUpdate(any(), any(), false, true) } answers {
+                        val input = firstArg<SManga>()
+                        chapterListInput = input.url
+                        SMangaUpdate(
+                            input,
+                            { listOf(SChapter.create().apply { url = "/reader/999.html" }) },
+                            null,
+                        )
+                    }
+                    every { prepareNewChapter(any(), any()) } answers {
+                        prepareInput = secondArg<SManga>().url
+                    }
+                    every { getChapterUrl(any()) } answers {
+                        chapterUrlSeen = firstArg<SChapter>().url
+                        "https://hitomi.la" + firstArg<SChapter>().url
+                    }
+                }
+                val enhanced = if (delegateEnabled) {
+                    EnhancedHttpSource(fakeHitomiSource(), delegateSource)
+                } else {
+                    EnhancedHttpSource(delegateSource, fakeHitomiSource())
+                }
+                val manga = fullManga("https://hitomi.la/galleries/123.html")
+                enhanced.mangaDetailsRequest(manga)
+                detailsInput shouldBe "/manga/gallery-123.html"
+
+                val chapters = enhanced.fetchChapterList(manga).toBlocking().first()
+                chapters.single().url shouldBe "/reader/999.html"
+                chapterListInput shouldBe "/manga/gallery-123.html"
+
+                val chapter = SChapter.create().apply { url = "/reader/999.html" }
+                enhanced.prepareNewChapter(chapter, manga)
+                prepareInput shouldBe "/manga/gallery-123.html"
+                chapter.url shouldBe "/reader/999.html"
+
+                enhanced.getChapterUrl(chapter) shouldBe "https://hitomi.la/reader/999.html"
+                chapterUrlSeen shouldBe "/reader/999.html"
+            }
+        }
 
     @Test
     fun `non hitomi sources pass through untouched`(): Unit = runBlocking {

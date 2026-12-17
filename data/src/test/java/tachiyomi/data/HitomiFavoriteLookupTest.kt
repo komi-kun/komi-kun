@@ -14,13 +14,15 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
 import kotlin.time.Instant
 
 /**
  * The delegated Hitomi family shares gallery ids across language sources, so browse/search/feed
  * membership lookups resolve the user's favourite across the whole family, preferring the source
- * that rendered the listing. Only favourites are membership; non-favourites and non-Hitomi sources
- * keep their exact semantics.
+ * that rendered the listing, then falling back to that exact source's row (even a non-favourite)
+ * so removing the last favourite still emits an updated row instead of retaining a stale one.
+ * Foreign non-favourites and non-Hitomi sources keep their exact semantics.
  */
 class HitomiFavoriteLookupTest {
 
@@ -39,18 +41,18 @@ class HitomiFavoriteLookupTest {
 
                 en.url shouldBe canonicalUrl
                 jv.url shouldBe canonicalUrl
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     "/manga/listing-slug-601.html",
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = jvSource,
                 )?.id shouldBe jv.id
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = enSource,
                 )?.id shouldBe en.id
                 // A preferred source without a row falls back to the lowest id favourite.
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = idSource,
@@ -68,29 +70,55 @@ class HitomiFavoriteLookupTest {
                 val favorite = insertFavorite(repository, idSource, "/manga/id-slug-602.html", title = "Favorite")
 
                 (shadow.id != favorite.id) shouldBe true
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = enSource,
-                )?.id shouldBe favorite.id
+                )?.let {
+                    it.id shouldBe favorite.id
+                    it.source shouldBe idSource
+                    it.favorite shouldBe true
+                    it.url shouldBe canonicalUrl
+                }
             }
         }
     }
 
     @Test
-    fun `no favorite returns null and nonfavorites are excluded`() {
+    fun `with no favorite the exact source row is returned and foreign nonfavorites are excluded`() {
         runBlocking {
             withRepository { repository ->
                 val canonicalUrl = "https://hitomi.la/galleries/603.html"
-                insertManga(repository, enSource, canonicalUrl, favorite = false, title = "Shadow")
+                val shadow = insertManga(repository, enSource, canonicalUrl, favorite = false, title = "Shadow")
+                insertManga(repository, idSource, canonicalUrl, favorite = false, title = "Foreign shadow")
 
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                // The exact browsed source row comes back even though it is not a favorite.
+                repository.getMembershipMangaByUrlAndSourceIds(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = enSource,
-                ) shouldBe null
-                repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                )?.let {
+                    it.id shouldBe shadow.id
+                    it.source shouldBe enSource
+                    it.favorite shouldBe false
+                    it.url shouldBe canonicalUrl
+                }
+                repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                     canonicalUrl,
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                ).first()?.id shouldBe shadow.id
+
+                // With neither a favorite nor an exact source row, foreign nonfavorites still yield null.
+                val noExactUrl = "https://hitomi.la/galleries/613.html"
+                insertManga(repository, idSource, noExactUrl, favorite = false, title = "Foreign only")
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    noExactUrl,
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                ) shouldBe null
+                repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
+                    noExactUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = enSource,
                 ).first() shouldBe null
@@ -109,13 +137,13 @@ class HitomiFavoriteLookupTest {
 
                 (en.id < id.id && id.id < jv.id) shouldBe true
                 // Preferred exact source wins even when it has the highest id.
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     "/doujinshi/listing-604.html",
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = jvSource,
                 )?.id shouldBe jv.id
                 // With several favorites and no preferred row, the lowest id wins.
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     preferredSourceId = allSource,
@@ -128,12 +156,12 @@ class HitomiFavoriteLookupTest {
     fun `empty source ids guard returns null`() {
         runBlocking {
             withRepository { repository ->
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     "https://hitomi.la/galleries/605.html",
                     emptyList(),
                     preferredSourceId = enSource,
                 ) shouldBe null
-                repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                     "https://hitomi.la/galleries/605.html",
                     emptyList(),
                     preferredSourceId = enSource,
@@ -150,16 +178,24 @@ class HitomiFavoriteLookupTest {
                 val favorite = insertFavorite(repository, OTHER_SOURCE, storedUrl, title = "Other")
 
                 favorite.url shouldBe storedUrl
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     storedUrl,
                     listOf(OTHER_SOURCE),
                     preferredSourceId = OTHER_SOURCE,
                 )?.id shouldBe favorite.id
-                repository.getFavoriteMangaByUrlAndSourceIds(
+                repository.getMembershipMangaByUrlAndSourceIds(
                     "https://hitomi.la/galleries/606.html",
                     listOf(OTHER_SOURCE),
                     preferredSourceId = OTHER_SOURCE,
                 ) shouldBe null
+
+                // Non-Hitomi membership is the exact (url, source) row, favorite or not.
+                val nonFavorite = insertManga(repository, OTHER_SOURCE, "/exact/non-favorite", favorite = false, title = "Exact")
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    "/exact/non-favorite",
+                    listOf(OTHER_SOURCE),
+                    preferredSourceId = OTHER_SOURCE,
+                )?.id shouldBe nonFavorite.id
             }
         }
     }
@@ -173,7 +209,7 @@ class HitomiFavoriteLookupTest {
                 val first = CompletableDeferred<Manga?>()
                 val second = CompletableDeferred<Manga?>()
                 val job = launch(start = CoroutineStart.UNDISPATCHED) {
-                    repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                    repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                         listingUrl,
                         HitomiIdentity.SOURCE_IDS,
                         preferredSourceId = enSource,
@@ -191,6 +227,89 @@ class HitomiFavoriteLookupTest {
                     val inserted = insertFavorite(repository, jvSource, canonicalUrl, title = "JV")
                     val emitted = withTimeout(5_000) { second.await() }
                     emitted?.id shouldBe inserted.id
+                } finally {
+                    job.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `reactive family lookup emits the exact nonfavorite row after the last favorite is removed`() {
+        runBlocking {
+            withRepository { repository ->
+                val canonicalUrl = "https://hitomi.la/galleries/608.html"
+                val shadow = insertManga(repository, enSource, canonicalUrl, favorite = false, title = "Shadow")
+                val favorite = insertFavorite(repository, jvSource, canonicalUrl, title = "Favorite")
+                val first = CompletableDeferred<Manga?>()
+                val second = CompletableDeferred<Manga?>()
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
+                        canonicalUrl,
+                        HitomiIdentity.SOURCE_IDS,
+                        preferredSourceId = enSource,
+                    ).collect { value ->
+                        if (!first.isCompleted) {
+                            first.complete(value)
+                        } else if (!second.isCompleted) {
+                            second.complete(value)
+                        }
+                    }
+                }
+                try {
+                    first.await()?.id shouldBe favorite.id
+                    first.await()?.favorite shouldBe true
+
+                    repository.update(
+                        MangaUpdate(favorite.id) {
+                            this.favorite = false
+                            dateAdded = null
+                        },
+                    ) shouldBe true
+
+                    val emitted = withTimeout(5_000) { second.await() }
+                    emitted?.id shouldBe shadow.id
+                    emitted?.source shouldBe enSource
+                    emitted?.favorite shouldBe false
+                } finally {
+                    job.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `reactive family lookup emits null after the last favorite is removed without an exact row`() {
+        runBlocking {
+            withRepository { repository ->
+                val canonicalUrl = "https://hitomi.la/galleries/609.html"
+                val favorite = insertFavorite(repository, jvSource, canonicalUrl, title = "Favorite")
+                val first = CompletableDeferred<Manga?>()
+                val second = CompletableDeferred<Manga?>()
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
+                        canonicalUrl,
+                        HitomiIdentity.SOURCE_IDS,
+                        preferredSourceId = enSource,
+                    ).collect { value ->
+                        if (!first.isCompleted) {
+                            first.complete(value)
+                        } else if (!second.isCompleted) {
+                            second.complete(value)
+                        }
+                    }
+                }
+                try {
+                    first.await()?.id shouldBe favorite.id
+
+                    repository.update(
+                        MangaUpdate(favorite.id) {
+                            this.favorite = false
+                            dateAdded = null
+                        },
+                    ) shouldBe true
+
+                    withTimeout(5_000) { second.await() } shouldBe null
                 } finally {
                     job.cancel()
                 }

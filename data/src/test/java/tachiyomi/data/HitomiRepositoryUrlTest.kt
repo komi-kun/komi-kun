@@ -6,8 +6,12 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.kotest.matchers.shouldBe
 import komikun.hitomi.HitomiIdentity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.domain.manga.model.Manga
@@ -227,6 +231,119 @@ class HitomiRepositoryUrlTest {
                 found?.url shouldBe "/doujinshi/first-slug-501.html"
                 repository.getMangaByUrlAndSourceId("/doujinshi/first-slug-501.html", HITOMI_ID)?.id shouldBe 1L
                 repository.getMangaByUrlAndSourceId(canonicalUrl, OTHER_SOURCE_ID) shouldBe null
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `exact flow mirrors the legacy hitomi fallback and stays reactive`() {
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                Database.Schema.create(driver).await()
+                val repository = MangaRepositoryImpl(DatabaseBindings.providesDatabase(driver))
+
+                driver.insertLegacyManga(
+                    id = 7,
+                    sourceId = HITOMI_ID,
+                    url = "/doujinshi/legacy-slug-701.html",
+                )
+                val canonicalUrl = "https://hitomi.la/galleries/701.html"
+                repository.getMangaByUrlAndSourceId(canonicalUrl, HITOMI_ID)?.id shouldBe 7L
+                repository.getMangaByUrlAndSourceIdAsFlow(canonicalUrl, HITOMI_ID).first()?.id shouldBe 7L
+                repository.getMangaByUrlAndSourceIdAsFlow("/imageset/listing-701.html", HITOMI_ID)
+                    .first()?.id shouldBe 7L
+
+                val first = CompletableDeferred<Manga?>()
+                val second = CompletableDeferred<Manga?>()
+                val third = CompletableDeferred<Manga?>()
+                val reactiveUrl = "https://hitomi.la/galleries/702.html"
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    repository.getMangaByUrlAndSourceIdAsFlow(reactiveUrl, HITOMI_ID).collect { value ->
+                        when {
+                            !first.isCompleted -> first.complete(value)
+                            !second.isCompleted -> second.complete(value)
+                            !third.isCompleted -> third.complete(value)
+                        }
+                    }
+                }
+                try {
+                    first.await() shouldBe null
+                    val inserted = repository.insertNetworkManga(
+                        listOf(
+                            Manga.create().copy(
+                                source = HITOMI_ID,
+                                url = "/manga/reactive-slug-702.html",
+                                favorite = false,
+                                initialized = true,
+                            ),
+                        ),
+                        updateInfo = true,
+                    ).single()
+                    withTimeout(5_000) { second.await()?.id } shouldBe inserted.id
+
+                    repository.deleteManga(inserted.id)
+                    withTimeout(5_000) { third.await() } shouldBe null
+                } finally {
+                    job.cancel()
+                }
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `inserting the old hitomi source id stores and returns the first delegated source and canonical url`() {
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                Database.Schema.create(driver).await()
+                val repository = MangaRepositoryImpl(DatabaseBindings.providesDatabase(driver))
+                val delegated = HitomiIdentity.SOURCE_IDS.first()
+
+                val variants = listOf(
+                    "/doujinshi/some-slug-801.html" to "https://hitomi.la/galleries/801.html",
+                    "https://www.hitomi.la/manga/802.html?x=1#frag" to "https://hitomi.la/galleries/802.html",
+                    "https://hitomi.la/galleries/803.html" to "https://hitomi.la/galleries/803.html",
+                )
+                variants.forEach { (legacyUrl, canonicalUrl) ->
+                    val inserted = repository.insertNetworkManga(
+                        listOf(
+                            Manga.create().copy(
+                                source = HitomiIdentity.OLD_SOURCE_ID,
+                                url = legacyUrl,
+                                favorite = false,
+                                initialized = true,
+                            ),
+                        ),
+                        updateInfo = true,
+                    ).single()
+
+                    inserted.source shouldBe delegated
+                    inserted.url shouldBe canonicalUrl
+                    repository.getMangaByUrlAndSourceId(canonicalUrl, delegated)?.id shouldBe inserted.id
+                    repository.getMangaByUrlAndSourceId(canonicalUrl, HitomiIdentity.OLD_SOURCE_ID) shouldBe null
+                }
+                repository.getAll().map { it.source }.distinct() shouldBe listOf(delegated)
+                repository.getAll().map { it.url } shouldBe variants.map { it.second }
+
+                // Re-inserting the same gallery through the old id conflicts with the delegated row.
+                val again = repository.insertNetworkManga(
+                    listOf(
+                        Manga.create().copy(
+                            source = HitomiIdentity.OLD_SOURCE_ID,
+                            url = "/imageset/another-slug-801.html",
+                            favorite = false,
+                            initialized = true,
+                        ),
+                    ),
+                    updateInfo = true,
+                ).single()
+                again.id shouldBe repository.getMangaByUrlAndSourceId(canonicalUrl(801), delegated)?.id
+                repository.getAll().size shouldBe variants.size
             } finally {
                 driver.close()
             }

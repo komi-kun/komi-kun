@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.copy
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.NamespaceSource
@@ -28,6 +27,7 @@ import exh.source.DelegatedHttpSource
 import exh.util.urlImportFetchSearchMangaSuspend
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
+import komikun.hitomi.copyWithUrl
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -293,13 +293,12 @@ class Hitomi(
      */
     private fun SManga.withDelegateGalleryUrl(): SManga {
         val delegateUrl = delegateGalleryUrl(url) ?: return this
-        return copy().apply { this.url = delegateUrl }
+        return copyWithUrl(delegateUrl)
     }
 
     private fun SManga.withCanonicalGalleryUrl(): SManga {
         val canonical = HitomiUrl.canonicalUrlOrNull(url) ?: return this
-        if (canonical == url) return this
-        return copy().apply { this.url = canonical }
+        return copyWithUrl(canonical)
     }
 
     override suspend fun getMangaUpdate(

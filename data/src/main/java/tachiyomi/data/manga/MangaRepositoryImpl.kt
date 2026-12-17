@@ -14,6 +14,7 @@ import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.TimeZone
@@ -100,26 +101,38 @@ class MangaRepositoryImpl(
         return database.mangaQueries
             .getBySource(sourceId, MangaMapper::mapManga)
             .awaitAsList()
-            .sortedBy { it.id }
-            .firstOrNull { HitomiUrl.canonicalUrl(it.url) == canonicalUrl }
+            .selectLegacyHitomiRow(canonicalUrl)
     }
 
     override fun getMangaByUrlAndSourceIdAsFlow(url: String, sourceId: Long): Flow<Manga?> {
         val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(sourceId, url)
+        if (!HitomiIdentity.isHitomiSourceId(sourceId)) {
+            return database.mangaQueries
+                .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
+                .subscribeToOneOrNull()
+        }
+        // Mirror the suspend lookup reactively: react to any row under this source so legacy
+        // non-canonical rows match by gallery identity in id order too.
         return database.mangaQueries
-            .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
-            .subscribeToOneOrNull()
+            .getBySource(sourceId, MangaMapper::mapManga)
+            .subscribeToList()
+            .map { rows -> rows.selectLegacyHitomiRow(canonicalUrl) }
+            .distinctUntilChanged()
     }
 
-    override suspend fun getFavoriteMangaByUrlAndSourceIds(
+    private fun List<Manga>.selectLegacyHitomiRow(canonicalUrl: String): Manga? =
+        firstOrNull { it.url == canonicalUrl }
+            ?: sortedBy { it.id }.firstOrNull { HitomiUrl.canonicalUrl(it.url) == canonicalUrl }
+
+    override suspend fun getMembershipMangaByUrlAndSourceIds(
         url: String,
         sourceIds: List<Long>,
         preferredSourceId: Long,
     ): Manga? {
         if (sourceIds.isEmpty()) return null
         return database.mangaQueries
-            .getFavoriteByUrlAndSourceIds(
-                remoteUrl = canonicalFavoriteLookupUrl(url, sourceIds, preferredSourceId),
+            .getMembershipByUrlAndSourceIds(
+                remoteUrl = canonicalMembershipLookupUrl(url, sourceIds, preferredSourceId),
                 sourceIds = sourceIds,
                 preferredSourceId = preferredSourceId,
                 mapper = MangaMapper::mapManga,
@@ -127,15 +140,15 @@ class MangaRepositoryImpl(
             .awaitAsOneOrNull()
     }
 
-    override fun getFavoriteMangaByUrlAndSourceIdsAsFlow(
+    override fun getMembershipMangaByUrlAndSourceIdsAsFlow(
         url: String,
         sourceIds: List<Long>,
         preferredSourceId: Long,
     ): Flow<Manga?> {
         if (sourceIds.isEmpty()) return flowOf(null)
         return database.mangaQueries
-            .getFavoriteByUrlAndSourceIds(
-                remoteUrl = canonicalFavoriteLookupUrl(url, sourceIds, preferredSourceId),
+            .getMembershipByUrlAndSourceIds(
+                remoteUrl = canonicalMembershipLookupUrl(url, sourceIds, preferredSourceId),
                 sourceIds = sourceIds,
                 preferredSourceId = preferredSourceId,
                 mapper = MangaMapper::mapManga,
@@ -143,7 +156,7 @@ class MangaRepositoryImpl(
             .subscribeToOneOrNull()
     }
 
-    private fun canonicalFavoriteLookupUrl(
+    private fun canonicalMembershipLookupUrl(
         url: String,
         sourceIds: List<Long>,
         preferredSourceId: Long,
@@ -375,10 +388,12 @@ class MangaRepositoryImpl(
         return database.transactionWithResult {
             manga.map {
                 // KUN -->
-                val remoteUrl = HitomiUrl.canonicalizeUrlForSource(it.source, it.url)
+                // Normalize both the source id (legacy 6910 maps to the first delegated id) and the
+                // gallery URL so the stored row and the returned model match lookup/merge/restore.
+                val (sourceId, remoteUrl) = HitomiIdentity.normalizeIdentity(it.source, it.url)
                 // KUN <--
                 database.mangaQueries.insertNetworkManga(
-                    sourceId = it.source,
+                    sourceId = sourceId,
                     remoteUrl = remoteUrl,
                     // SY -->
                     remoteTitle = it.ogTitle,

@@ -49,7 +49,7 @@ class HitomiMembershipDispatchTest {
             val favorite = favoriteRow(sourceId = enSourceId)
             val repository = mockk<MangaRepository> {
                 every {
-                    getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                    getMembershipMangaByUrlAndSourceIdsAsFlow(
                         canonicalUrl,
                         HitomiIdentity.SOURCE_IDS,
                         requestingSourceId,
@@ -64,7 +64,7 @@ class HitomiMembershipDispatchTest {
             result?.favorite shouldBe true
             result?.source shouldBe enSourceId
             verify(exactly = 1) {
-                repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     requestingSourceId,
@@ -80,7 +80,7 @@ class HitomiMembershipDispatchTest {
             val favorite = favoriteRow(sourceId = enSourceId, id = 7L)
             val repository = mockk<MangaRepository> {
                 every {
-                    getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                    getMembershipMangaByUrlAndSourceIdsAsFlow(
                         canonicalUrl,
                         HitomiIdentity.SOURCE_IDS,
                         allSourceId,
@@ -100,7 +100,7 @@ class HitomiMembershipDispatchTest {
     fun `family lookup with no favorite emits null so the caller keeps the listing row`() = runBlocking<Unit> {
         val repository = mockk<MangaRepository> {
             every {
-                getFavoriteMangaByUrlAndSourceIdsAsFlow(
+                getMembershipMangaByUrlAndSourceIdsAsFlow(
                     canonicalUrl,
                     HitomiIdentity.SOURCE_IDS,
                     allSourceId,
@@ -112,7 +112,7 @@ class HitomiMembershipDispatchTest {
         getManga.subscribeForMembership(canonicalUrl, allSourceId).first() shouldBe null
 
         verify(exactly = 1) {
-            repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(
+            repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
                 canonicalUrl,
                 HitomiIdentity.SOURCE_IDS,
                 allSourceId,
@@ -133,7 +133,7 @@ class HitomiMembershipDispatchTest {
 
         verify(exactly = 1) { repository.getMangaByUrlAndSourceIdAsFlow(canonicalUrl, sourceId) }
         verify(exactly = 0) {
-            repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(any(), any(), any())
+            repository.getMembershipMangaByUrlAndSourceIdsAsFlow(any(), any(), any())
         }
     }
 
@@ -156,7 +156,7 @@ class HitomiMembershipDispatchTest {
             repository.getMangaByUrlAndSourceIdAsFlow(canonicalUrl, HitomiIdentity.OLD_SOURCE_ID)
         }
         verify(exactly = 0) {
-            repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(any(), any(), any())
+            repository.getMembershipMangaByUrlAndSourceIdsAsFlow(any(), any(), any())
         }
     }
 }

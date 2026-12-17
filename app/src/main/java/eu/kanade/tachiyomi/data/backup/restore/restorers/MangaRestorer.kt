@@ -41,22 +41,20 @@ class MangaRestorer(
      */
     suspend fun getExistingMatcher(): (BackupManga) -> Boolean {
         // KUN -->
-        // Match on the canonical Hitomi URL (and the old in-app source id) so a legacy backup URL
-        // matches a canonical local row and a legacy local row matches a canonical backup.
-        val urlsBySource = restoreRepository.getMangaUrlsBySourceId()
-            .mapValues { (sourceId, urls) ->
-                urls.mapTo(HashSet()) { HitomiUrl.canonicalizeUrlForSource(sourceId, it) }
-            }
+        // Normalize both sides exactly like the restore lookup: the old in-app source id maps only to
+        // the first delegated Hitomi source, and URLs canonicalize per local row source. An English
+        // backup must not match a legacy 6910 local row merely because both are Hitomi ids.
+        val urlsByNormalizedSource = mutableMapOf<Long, MutableSet<String>>()
+        restoreRepository.getMangaUrlsBySourceId().forEach { (sourceId, urls) ->
+            val normalizedSource = HitomiIdentity.normalizeSourceId(sourceId)
+            val canonicalUrls = urlsByNormalizedSource.getOrPut(normalizedSource) { HashSet() }
+            urls.mapTo(canonicalUrls) { HitomiUrl.canonicalizeUrlForSource(sourceId, it) }
+        }
 
         return { manga ->
-            val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(manga.source, manga.url)
             val normalizedSource = HitomiIdentity.normalizeSourceId(manga.source)
-            canonicalUrl in urlsBySource[manga.source].orEmpty() ||
-                canonicalUrl in urlsBySource[normalizedSource].orEmpty() ||
-                (
-                    HitomiIdentity.isHitomiSourceId(normalizedSource) &&
-                        canonicalUrl in urlsBySource[HitomiIdentity.OLD_SOURCE_ID].orEmpty()
-                    )
+            val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(manga.source, manga.url)
+            canonicalUrl in urlsByNormalizedSource[normalizedSource].orEmpty()
         }
         // KUN <--
     }

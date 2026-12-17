@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -141,20 +141,21 @@ abstract class SearchViewModel(
      */
     protected open fun subscribeManga(initialManga: Manga): Flow<Manga?> =
         getManga.subscribeForMembership(initialManga.url, initialManga.source)
-    // KUN <--
+
+    /**
+     * Membership stream used by [getManga]: the selected source row, falling back to the current
+     * listing row instead of retaining a stale favorite row when it disappears.
+     */
+    internal fun membershipFlow(initialManga: Manga): Flow<Manga> =
+        subscribeManga(initialManga).map { it ?: initialManga }
 
     @Composable
     fun getManga(initialManga: Manga): androidx.compose.runtime.State<Manga> {
         return produceState(initialValue = initialManga) {
-            // KUN -->
-            subscribeManga(initialManga)
-                // KUN <--
-                .filterNotNull()
-                .collectLatest { manga ->
-                    value = manga
-                }
+            membershipFlow(initialManga).collectLatest { value = it }
         }
     }
+    // KUN <--
 
     open suspend fun getEnabledSources(): List<Source> {
         return sourceManager.getVisibleSources()

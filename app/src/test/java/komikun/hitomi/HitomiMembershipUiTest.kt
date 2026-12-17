@@ -32,6 +32,7 @@ import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
@@ -100,8 +101,9 @@ class HitomiMembershipUiTest {
         browse shouldContainSource
             """getManga\.subscribeForMembership\(\s*manga\.url\s*,\s*manga\.source\s*,?\s*\)"""
         browse shouldNotContainSource """getManga\.subscribe\("""
-        // The filtered pager row carries the resolved favorite flag, so hide-in-library hides it.
-        browse shouldContainSource """!hideInLibraryItems\s*\|\|\s*!it\.value\.first\.favorite"""
+        // Hide-in-library filters the resolved membership row, not a StateFlow's initial snapshot.
+        browse shouldContainSource """!\(getManga\.awaitForMembership\(manga\.url,\s*manga\.source\)\s*\?:\s*manga\)\.favorite"""
+        browse shouldNotContainSource """it\.value\.first\.favorite"""
         // Dialog by-id lookup stays exact; only the URL/source membership lookup is family-aware.
         browse shouldContainSource """getManga\.await\(currentMangaId\)"""
         // Favorite add/remove writes only the row it was handed (the returned favorite row).
@@ -120,6 +122,32 @@ class HitomiMembershipUiTest {
                 """getManga\.subscribeForMembership\(\s*initialManga\.url\s*,\s*initialManga\.source\s*,?\s*\)"""
             source shouldNotContainSource """getManga\.subscribe\("""
         }
+
+        // Hide-in-library resolves membership before filtering and the card state falls back to
+        // the current listing row on null instead of discarding/retaining a stale favorite row.
+        listOf(
+            "eu/kanade/tachiyomi/ui/browse/feed/FeedViewModel.kt",
+            "eu/kanade/tachiyomi/ui/browse/source/feed/SourceFeedViewModel.kt",
+        ).forEach { path ->
+            val source = app(path)
+            source shouldContainSource
+                """getManga\.awaitForMembership\(manga\.url,\s*manga\.source\)\s*\?:\s*manga"""
+            source shouldNotContainSource """if \(manga == null\) return@collectLatest"""
+        }
+        listOf(
+            "eu/kanade/tachiyomi/ui/browse/feed/FeedViewModel.kt",
+            "eu/kanade/tachiyomi/ui/browse/source/feed/SourceFeedViewModel.kt",
+            "exh/recs/RecommendsViewModel.kt",
+        ).forEach { path ->
+            val source = app(path)
+            source shouldContainSource """\.map \{ it \?: initialManga \}"""
+            source shouldContainSource """membershipFlow\(initialManga\)"""
+        }
+        val searchFallback = app("eu/kanade/tachiyomi/ui/browse/source/globalsearch/SearchViewModel.kt")
+        searchFallback shouldContainSource """subscribeManga\(initialManga\)\.map \{ it \?: initialManga \}"""
+        searchFallback shouldContainSource """membershipFlow\(initialManga\)"""
+        searchFallback shouldNotContainSource """filterNotNull"""
+        app("exh/recs/RecommendsViewModel.kt") shouldNotContainSource """filterNotNull"""
     }
 
     @Test
@@ -128,7 +156,7 @@ class HitomiMembershipUiTest {
         search shouldContainSource """protected\s+val\s+getManga\s*:\s*GetManga"""
         search shouldContainSource
             """protected\s+open\s+fun\s+subscribeManga\(\s*initialManga\s*:\s*Manga\s*,?\s*\)\s*:\s*Flow<Manga\?>\s*=\s*getManga\.subscribeForMembership\(\s*initialManga\.url\s*,\s*initialManga\.source\s*,?\s*\)"""
-        search shouldContainSource """produceState\(initialValue\s*=\s*initialManga\)\s*\{[\s\S]*?subscribeManga\(initialManga\)"""
+        search shouldContainSource """produceState\(initialValue\s*=\s*initialManga\)\s*\{[\s\S]*?membershipFlow\(initialManga\)"""
         search shouldNotContainSource """getManga\.subscribe\("""
 
         val migrate = app("eu/kanade/tachiyomi/ui/browse/migration/search/MigrateSearchViewModel.kt")
@@ -209,6 +237,106 @@ class HitomiMembershipUiTest {
         }
         io.mockk.verify(exactly = 0) { getManga.subscribe(any(), any()) }
     }
+
+    @Test
+    fun `browse item flow follows a favorite to the nonfavorite exact row then falls back to the listing row on null`() =
+        runBlocking<Unit> {
+            val listingRow = Manga.create().copy(
+                id = 101L,
+                source = HitomiIdentity.SOURCE_IDS.first(),
+                favorite = false,
+                url = "https://hitomi.la/galleries/12545.html",
+            )
+            val favoriteRow = Manga.create().copy(
+                id = 99L,
+                source = HitomiIdentity.SOURCE_IDS[1],
+                favorite = true,
+                url = "https://hitomi.la/galleries/12545.html",
+            )
+            val exactRow = Manga.create().copy(
+                id = 102L,
+                source = HitomiIdentity.SOURCE_IDS.first(),
+                favorite = false,
+                url = "https://hitomi.la/galleries/12545.html",
+            )
+            val membership = MutableStateFlow<Manga?>(favoriteRow)
+            val getManga = mockk<GetManga> {
+                every {
+                    subscribeForMembership(listingRow.url, listingRow.source)
+                } returns membership
+            }
+            val viewModel = browseViewModel(
+                getManga = getManga,
+                pagingSource = FakeMembershipPagingSource(listingRow to null),
+            )
+            waitForSource(viewModel)
+
+            val items = collectPagerItems(viewModel) { it.isNotEmpty() }
+            val itemFlow = items.single()
+            val favorite = withTimeout(5.seconds) { itemFlow.first { it.first.id == favoriteRow.id } }
+            favorite.first.favorite shouldBe true
+            favorite.first.source shouldBe favoriteRow.source
+
+            membership.value = exactRow
+            val unfavorited = withTimeout(5.seconds) { itemFlow.first { it.first.id == exactRow.id } }
+            unfavorited.first.favorite shouldBe false
+            unfavorited.first.source shouldBe exactRow.source
+
+            membership.value = null
+            val fallback = withTimeout(5.seconds) { itemFlow.first { it.first.id == listingRow.id } }
+            fallback.first.favorite shouldBe false
+        }
+
+    @Test
+    fun `browse hide in library filters a foreign language favorite using resolved membership`() =
+        runBlocking<Unit> {
+            val allSource = HitomiIdentity.SOURCE_IDS.first()
+            val hiddenListing = Manga.create().copy(
+                id = 101L,
+                source = allSource,
+                favorite = false,
+                url = "https://hitomi.la/galleries/12645.html",
+            )
+            val visibleListing = Manga.create().copy(
+                id = 102L,
+                source = allSource,
+                favorite = false,
+                url = "https://hitomi.la/galleries/12745.html",
+            )
+            val foreignFavorite = Manga.create().copy(
+                id = 99L,
+                source = HitomiIdentity.SOURCE_IDS[1],
+                favorite = true,
+                url = hiddenListing.url,
+            )
+            val getManga = mockk<GetManga> {
+                every {
+                    subscribeForMembership(hiddenListing.url, hiddenListing.source)
+                } returns flowOf(foreignFavorite)
+                every {
+                    subscribeForMembership(visibleListing.url, visibleListing.source)
+                } returns flowOf(null)
+                coEvery { awaitForMembership(hiddenListing.url, hiddenListing.source) } returns foreignFavorite
+                coEvery { awaitForMembership(visibleListing.url, visibleListing.source) } returns null
+            }
+            val viewModel = browseViewModel(
+                getManga = getManga,
+                pagingSource = FakeMembershipPagingSource(
+                    hiddenListing to null,
+                    visibleListing to null,
+                ),
+                hideInLibraryItems = true,
+            )
+            waitForSource(viewModel)
+
+            val items = collectPagerItems(viewModel) {
+                it.size == 1 && it.single().value.first.id == visibleListing.id
+            }
+            items.map { it.value.first.id } shouldContainExactly listOf(visibleListing.id)
+            coVerify(atLeast = 1) {
+                getManga.awaitForMembership(hiddenListing.url, hiddenListing.source)
+            }
+        }
 
     @Test
     fun `removing a family favorite clears only the returned favorite row`() = runBlocking<Unit> {
@@ -293,6 +421,46 @@ class HitomiMembershipUiTest {
         withTimeout(10.seconds) { viewModel.state.first { it.source != null } }
     }
 
+    private suspend fun collectPagerItems(
+        viewModel: BrowseSourceViewModel,
+        awaitItems: (List<PagedManga>) -> Boolean,
+    ): List<PagedManga> {
+        val differ = AsyncPagingDataDiffer(
+            diffCallback = object : DiffUtil.ItemCallback<PagedManga>() {
+                override fun areItemsTheSame(oldItem: PagedManga, newItem: PagedManga): Boolean =
+                    oldItem.value.first.id == newItem.value.first.id
+
+                override fun areContentsTheSame(oldItem: PagedManga, newItem: PagedManga): Boolean =
+                    oldItem.value == newItem.value
+            },
+            updateCallback = object : ListUpdateCallback {
+                override fun onInserted(position: Int, count: Int) = Unit
+                override fun onRemoved(position: Int, count: Int) = Unit
+                override fun onMoved(fromPosition: Int, toPosition: Int) = Unit
+                override fun onChanged(position: Int, count: Int, payload: Any?) = Unit
+            },
+            mainDispatcher = Dispatchers.Main.immediate,
+        )
+        val collectorJob = CoroutineScope(Dispatchers.Default).launch {
+            viewModel.mangaPagerFlowFlow.first().collectLatest { pagingData ->
+                differ.submitData(pagingData)
+            }
+        }
+        return try {
+            withTimeout(5.seconds) {
+                while (true) {
+                    val flows = differ.snapshot().filterNotNull()
+                    if (awaitItems(flows)) return@withTimeout flows
+                    delay(10)
+                }
+                @Suppress("UNREACHABLE_CODE")
+                error("unreachable")
+            }
+        } finally {
+            collectorJob.cancel()
+        }
+    }
+
     private fun source(id: Long) = mockk<Source>(relaxed = true) {
         every { this@mockk.id } returns id
         every { name } returns "Source $id"
@@ -304,8 +472,10 @@ class HitomiMembershipUiTest {
         setMangaCategories: SetMangaCategories = mockk(relaxed = true),
         getManga: GetManga = mockk(relaxed = true),
         pagingSource: SourcePagingSource? = null,
+        hideInLibraryItems: Boolean = false,
     ): BrowseSourceViewModel {
         val store = InMemoryPreferenceStore()
+        SourcePreferences(store).hideInLibraryItems.set(hideInLibraryItems)
         val source = source(HitomiIdentity.SOURCE_IDS.first())
         val repository = mockk<SourceRepository>(relaxed = true)
         val sourceManager = mockk<SourceManager>(relaxed = true) {
@@ -367,12 +537,12 @@ class HitomiMembershipUiTest {
     }
 
     private class FakeMembershipPagingSource(
-        private val row: Pair<Manga, RaisedSearchMetadata?>,
+        private vararg val rows: Pair<Manga, RaisedSearchMetadata?>,
     ) : PagingSource<Long, Pair<Manga, RaisedSearchMetadata?>>() {
         override suspend fun load(
             params: LoadParams<Long>,
         ): LoadResult<Long, Pair<Manga, RaisedSearchMetadata?>> =
-            LoadResult.Page(listOf(row), prevKey = null, nextKey = null)
+            LoadResult.Page(rows.toList(), prevKey = null, nextKey = null)
 
         override fun getRefreshKey(
             state: PagingState<Long, Pair<Manga, RaisedSearchMetadata?>>,

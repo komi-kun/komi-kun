@@ -41,7 +41,7 @@ object HitomiIdentity {
         7152495211541141858L, // ja
     )
 
-    /** The pre-delegation in-app Hitomi source id; compatible with `exh.source.HITOMI_OLD_ID`. */
+    /** The pre-delegation in-app Hitomi source id; `exh.source.HITOMI_OLD_ID` aliases this. */
     const val OLD_SOURCE_ID: Long = 6910L
 
     /** The delegated extension family. */

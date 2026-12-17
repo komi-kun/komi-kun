@@ -30,7 +30,7 @@ class HitomiMembershipLookupTest {
     @Test
     fun `hitomi family subscription uses the family favorite lookup`() {
         every {
-            repository.getFavoriteMangaByUrlAndSourceIdsAsFlow("/manga/slug-1.html", HitomiIdentity.SOURCE_IDS, enSource)
+            repository.getMembershipMangaByUrlAndSourceIdsAsFlow("/manga/slug-1.html", HitomiIdentity.SOURCE_IDS, enSource)
         } returns flowOf(manga)
 
         runBlocking {
@@ -38,7 +38,7 @@ class HitomiMembershipLookupTest {
         }
 
         verify(exactly = 1) {
-            repository.getFavoriteMangaByUrlAndSourceIdsAsFlow("/manga/slug-1.html", HitomiIdentity.SOURCE_IDS, enSource)
+            repository.getMembershipMangaByUrlAndSourceIdsAsFlow("/manga/slug-1.html", HitomiIdentity.SOURCE_IDS, enSource)
         }
         verify(exactly = 0) { repository.getMangaByUrlAndSourceIdAsFlow(any(), any()) }
     }
@@ -47,13 +47,13 @@ class HitomiMembershipLookupTest {
     fun `hitomi family await uses the family favorite lookup`() {
         runBlocking {
             coEvery {
-                repository.getFavoriteMangaByUrlAndSourceIds("/manga/slug-2.html", HitomiIdentity.SOURCE_IDS, enSource)
+                repository.getMembershipMangaByUrlAndSourceIds("/manga/slug-2.html", HitomiIdentity.SOURCE_IDS, enSource)
             } returns manga
 
             getManga.awaitForMembership("/manga/slug-2.html", enSource) shouldBe manga
 
             coVerify(exactly = 1) {
-                repository.getFavoriteMangaByUrlAndSourceIds("/manga/slug-2.html", HitomiIdentity.SOURCE_IDS, enSource)
+                repository.getMembershipMangaByUrlAndSourceIds("/manga/slug-2.html", HitomiIdentity.SOURCE_IDS, enSource)
             }
             coVerify(exactly = 0) { repository.getMangaByUrlAndSourceId(any(), any()) }
         }
@@ -76,7 +76,7 @@ class HitomiMembershipLookupTest {
         verify(exactly = 1) {
             repository.getMangaByUrlAndSourceIdAsFlow("/manga/slug-4.html", HitomiIdentity.OLD_SOURCE_ID)
         }
-        verify(exactly = 0) { repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(any(), any(), any()) }
+        verify(exactly = 0) { repository.getMembershipMangaByUrlAndSourceIdsAsFlow(any(), any(), any()) }
     }
 
     @Test
@@ -89,7 +89,7 @@ class HitomiMembershipLookupTest {
         }
 
         verify(exactly = 1) { repository.getMangaByUrlAndSourceIdAsFlow("/manga/slug-6.html", enSource) }
-        verify(exactly = 0) { repository.getFavoriteMangaByUrlAndSourceIdsAsFlow(any(), any(), any()) }
+        verify(exactly = 0) { repository.getMembershipMangaByUrlAndSourceIdsAsFlow(any(), any(), any()) }
     }
 }
 // KUN <--

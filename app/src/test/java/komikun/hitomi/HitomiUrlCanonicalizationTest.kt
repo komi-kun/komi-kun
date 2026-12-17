@@ -2,6 +2,7 @@ package komikun.hitomi
 
 import eu.kanade.tachiyomi.source.model.SManga
 import exh.metadata.metadata.HitomiSearchMetadata
+import exh.source.HITOMI_OLD_ID
 import io.kotest.matchers.shouldBe
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
@@ -120,6 +121,7 @@ class HitomiUrlCanonicalizationTest {
         HitomiIdentity.SOURCE_IDS.first() shouldBe 690123758188633713L
         HitomiIdentity.SOURCE_IDS.last() shouldBe 7152495211541141858L
         HitomiIdentity.OLD_SOURCE_ID shouldBe 6910L
+        HITOMI_OLD_ID shouldBe HitomiIdentity.OLD_SOURCE_ID
         HitomiIdentity.FAMILY_SOURCE_IDS shouldBe HitomiIdentity.SOURCE_IDS
         HitomiIdentity.CANONICAL_SOURCE_IDS shouldBe HitomiIdentity.SOURCE_IDS + 6910L
 

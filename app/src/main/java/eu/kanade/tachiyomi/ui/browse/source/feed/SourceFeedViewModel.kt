@@ -43,10 +43,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -303,11 +305,24 @@ class SourceFeedViewModel(
                     }
 
                     val titles = withIOContext {
-                        page.map { it.toDomainManga(source.id) }
+                        val localMangas = page.map { it.toDomainManga(source.id) }
                             .distinctBy { it.url }
                             .let { networkToLocalManga(it) }
-                            // KMK -->
-                            .filter { !hideInLibraryFeedItems || !it.favorite }
+                        // KMK -->
+                        // KUN -->
+                        // Resolve membership before filtering so a Hitomi favourite filed under
+                        // another language source is hidden too.
+                        if (!hideInLibraryFeedItems) {
+                            localMangas
+                        } else {
+                            val shown = mutableListOf<DomainManga>()
+                            for (manga in localMangas) {
+                                val resolved = getManga.awaitForMembership(manga.url, manga.source) ?: manga
+                                if (!resolved.favorite) shown += manga
+                            }
+                            shown
+                        }
+                        // KUN <--
                         // KMK <--
                     }
 
@@ -323,19 +338,22 @@ class SourceFeedViewModel(
         }
     }
 
+    // KUN -->
+    /**
+     * Membership stream used by [getManga]: a Hitomi-family source resolves across the family, and
+     * a missing row falls back to the current listing row instead of retaining a stale one.
+     */
+    internal fun membershipFlow(initialManga: DomainManga): Flow<DomainManga> =
+        getManga.subscribeForMembership(initialManga.url, initialManga.source)
+            .map { it ?: initialManga }
+
     @Composable
     fun getManga(initialManga: DomainManga): State<DomainManga> {
         return produceState(initialValue = initialManga) {
-            // KUN -->
-            // Hitomi-family sources share one favorite identity across language sources.
-            getManga.subscribeForMembership(initialManga.url, initialManga.source)
-                // KUN <--
-                .collectLatest { manga ->
-                    if (manga == null) return@collectLatest
-                    value = manga
-                }
+            membershipFlow(initialManga).collectLatest { value = it }
         }
     }
+    // KUN <--
     // KMK -->
     private fun reloadSavedSearches() {
         viewModelScope.launchIO {
