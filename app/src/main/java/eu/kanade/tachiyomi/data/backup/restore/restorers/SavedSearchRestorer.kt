@@ -36,7 +36,7 @@ class SavedSearchRestorer(
             // semantics, before merging with the current DB.
             .associateBy { it.source to it.name }
             .values
-            // KUN <--
+        // KUN <--
 
         incomingSavedSearches
             .forEach { backupSavedSearch ->
