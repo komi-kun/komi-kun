@@ -905,6 +905,123 @@ class MigrationTest {
         }
     }
 
+    // KUN -->
+    /**
+     * `72.sqm` (Mihon's tachiyomix 1.7 source API migration) rewrites the legacy Komikku/SY rows:
+     * comma-separated genres become JSON arrays, source languages map to their BCP-47 stand-ins,
+     * the single scanlator becomes a JSON list, and numeric chapter numbers become the source-style
+     * text (`10.1`, `3`, `-2`, unknown NULL). It must also carry the fork's SY columns across the
+     * table rebuild and leave the views usable.
+     */
+    @Test
+    fun `migration from version 71 converts tachiyomix 1_7 rows and keeps fork columns`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-tachiyomix-72-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                populateOldSchema(driver)
+                // Stop at 71 (before 72.sqm runs): the pre-migration columns are still here.
+                Database.Schema.migrate(driver, 49L, 71L).await()
+
+                // Explicit pre-72 rows: the seed's genre is JSON-shaped and cannot stand in for the
+                // fork's comma-separated adapter format.
+                driver.execute(
+                    null,
+                    "INSERT INTO source(id, name, language) " +
+                        "VALUES (101, 'All', 'all'), (102, 'Other', 'other'), (103, 'Upper', 'EN')",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_genre, remote_status, " +
+                        "remote_update_strategy, remote_memo, user_favorite_at, user_notes, user_reader_flags, " +
+                        "user_chapter_flags, state_chapter_fetch_interval, state_initialized, last_modified_at, " +
+                        "version, is_syncing, favorite_modified_at, user_title, user_genre, user_status) VALUES " +
+                        "(700, 100, 'https://tachi700', 'Tachi 700', 'Action, Comedy', 0, 0, CAST('{}' AS BLOB), " +
+                        "1500000000000, '', 0, 0, 0, 1, 1700000000, 7, 0, 1600000000, 'Edited', 'Drama, Romance', 7), " +
+                        "(701, 101, 'https://tachi701', 'Tachi 701', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "1500000000001, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL), " +
+                        "(702, 102, 'https://tachi702', 'Tachi 702', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "NULL, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL), " +
+                        "(703, 103, 'https://tachi703', 'Tachi 703', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "NULL, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_scanlator, " +
+                        "remote_chapter_number, remote_date_upload, remote_order, remote_memo, user_read, " +
+                        "user_bookmark, user_last_page_read, state_date_fetch, last_modified_at, version, is_syncing) VALUES " +
+                        "(7001, 700, 'https://c7001', 'Ch 1', 'Group', 10.1, 1400000000000, 1, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000001, 3, 1), " +
+                        "(7002, 700, 'https://c7002', 'Ch 2', NULL, 3.0, 1400000000000, 2, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000002, 4, 0), " +
+                        "(7003, 700, 'https://c7003', 'Ch 3', '', -1.0, 1400000000000, 3, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000003, 5, 0), " +
+                        "(7004, 700, 'https://c7004', 'Ch 4', '  ', -2.0, 1400000000000, 4, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000004, 6, 0), " +
+                        "(7005, 701, 'https://c7005', 'Ch 5', 'Group', 10.1, 1400000000000, 5, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000005, 7, 0)",
+                    0,
+                ).await()
+
+                Database.Schema.migrate(driver, 71L, Database.Schema.version).await()
+
+                // Genres become JSON arrays, including the user's edited genre.
+                driver.scalarString("SELECT remote_genre FROM manga WHERE id = 700") shouldBe """["Action","Comedy"]"""
+                driver.scalarString("SELECT user_genre FROM manga WHERE id = 700") shouldBe """["Drama","Romance"]"""
+                driver.scalarLong("SELECT json_array_length(remote_genre) FROM manga WHERE id = 700") shouldBe 2
+                driver.scalarLong("SELECT count(*) FROM manga WHERE id = 701 AND remote_genre IS NULL") shouldBe 1
+
+                // Source languages map to the app's BCP-47 stand-ins and are lowercased on the manga.
+                driver.scalarString("SELECT language FROM source WHERE id = 100") shouldBe "en"
+                driver.scalarString("SELECT language FROM source WHERE id = 101") shouldBe "mul"
+                driver.scalarString("SELECT language FROM source WHERE id = 102") shouldBe "und"
+                driver.scalarString("SELECT language FROM source WHERE id = 103") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 700") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 701") shouldBe "mul"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 702") shouldBe "und"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 703") shouldBe "en"
+
+                // The single scanlator becomes a JSON list; NULL and blank become the empty list.
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7001") shouldBe """["Group"]"""
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7002") shouldBe "[]"
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7003") shouldBe "[]"
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7004") shouldBe "[]"
+
+                // Numeric chapter numbers are written as a source would: decimals keep their value,
+                // whole numbers drop `.0`, unknown becomes NULL and -2 is preserved on purpose.
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7001") shouldBe "10.1"
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7002") shouldBe "3"
+                driver.scalarLong("SELECT count(*) FROM chapter WHERE id = 7003 AND remote_number IS NULL") shouldBe 1
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7004") shouldBe "-2"
+
+                // New columns get their defaults, and chapters inherit their manga's language.
+                driver.scalarLong("SELECT remote_content_access FROM chapter WHERE id = 7001") shouldBe 0
+                driver.scalarString("SELECT remote_stats FROM chapter WHERE id = 7001") shouldBe "{}"
+                driver.scalarLong("SELECT remote_has_music FROM chapter WHERE id = 7001") shouldBe 0
+                driver.scalarString("SELECT remote_language FROM chapter WHERE id = 7001") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM chapter WHERE id = 7005") shouldBe "mul"
+
+                // Fork (SY) columns survive the table rebuilds untouched.
+                driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 700") shouldBe 1700000000
+                driver.scalarLong("SELECT version FROM manga WHERE id = 700") shouldBe 7
+                driver.scalarLong("SELECT is_syncing FROM manga WHERE id = 700") shouldBe 0
+                driver.scalarLong("SELECT favorite_modified_at FROM manga WHERE id = 700") shouldBe 1600000000
+                driver.scalarString("SELECT user_title FROM manga WHERE id = 700") shouldBe "Edited"
+                driver.scalarLong("SELECT user_status FROM manga WHERE id = 700") shouldBe 7
+                driver.scalarLong("SELECT last_modified_at FROM chapter WHERE id = 7001") shouldBe 1700000001
+                driver.scalarLong("SELECT version FROM chapter WHERE id = 7001") shouldBe 3
+                driver.scalarLong("SELECT is_syncing FROM chapter WHERE id = 7001") shouldBe 1
+
+                // The recreated views still read the migrated data.
+                driver.scalarLong("SELECT count(*) FROM libraryView WHERE id = 700") shouldBe 1
+                driver.scalarLong("SELECT totalCount FROM libraryView WHERE id = 700") shouldBe 4
+                driver.scalarLong("SELECT count(*) FROM updatesView WHERE mangaId = 700") shouldBe 4
+                driver.foreignKeyViolations() shouldBe 0
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",

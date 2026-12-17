@@ -47,19 +47,54 @@ LIMIT 1;
 selectMergeReadStates:
 -- KUN -->
 -- The fork stores chapter numbers as text in `remote_number` (tachiyomix 1.7), so numeric
--- comparisons cast to REAL; unrecognized numbers are NULL/negative and excluded by `>= 0`.
+-- comparisons parse it the same way as ChapterRecognition.toDouble: a trailing a-i without a
+-- decimal point counts as tenths (`10a` = `10.1`), otherwise CAST to REAL; unrecognized numbers
+-- are NULL/negative and excluded by `>= 0`.
 SELECT
-    ifnull(CAST(C.remote_number AS REAL), -1.0) AS chapter_number,
+    ifnull(C.chapter_number, -1.0) AS chapter_number,
     MAX(H.read_at) AS read_at
-FROM chapter AS C
+FROM (
+    SELECT
+        id,
+        manga_id,
+        user_read,
+        CASE
+            WHEN trim(remote_number) = '' THEN NULL
+            WHEN substr(trim(remote_number), -1) GLOB '[a-z]'
+                AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) GLOB '[0-9]*'
+                AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*.'
+                AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+            THEN CAST(substr(trim(remote_number), 1, length(trim(remote_number)) - 1) AS REAL)
+                + CASE
+                    WHEN substr(trim(remote_number), -1) BETWEEN 'a' AND 'i'
+                        AND instr(trim(remote_number), '.') = 0
+                    THEN (unicode(substr(trim(remote_number), -1)) - unicode('a') + 1) / 10.0
+                    ELSE 0.0
+                END
+            WHEN trim(remote_number) NOT GLOB '*[^0-9.]*'
+                AND trim(remote_number) GLOB '[0-9]*'
+                AND trim(remote_number) NOT GLOB '*.'
+                AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+            THEN CAST(trim(remote_number) AS REAL)
+            WHEN substr(trim(remote_number), 1, 1) = '-'
+                AND substr(trim(remote_number), 2) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(remote_number), 2) GLOB '[0-9]*'
+                AND substr(trim(remote_number), 2) NOT GLOB '*.'
+                AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+            THEN CAST(trim(remote_number) AS REAL)
+            ELSE NULL
+        END AS chapter_number
+    FROM chapter
+) AS C
 JOIN merged_entry AS ME
 ON ME.manga_id = C.manga_id
 LEFT JOIN history AS H
 ON H.chapter_id = C.id
 WHERE ME.merge_id = :mergeId
 AND C.user_read = 1
-AND CAST(C.remote_number AS REAL) >= 0
-GROUP BY ifnull(CAST(C.remote_number AS REAL), -1.0);
+AND C.chapter_number >= 0
+GROUP BY ifnull(C.chapter_number, -1.0);
 -- KUN <--
 
 -- Carries the read time of a read duplicate over to an unread chapter of the same number.
@@ -72,7 +107,59 @@ ON ME.manga_id = C.manga_id
 JOIN chapter AS C2
 ON C2.manga_id != C.manga_id
 -- KUN -->
-AND CAST(C2.remote_number AS REAL) = CAST(C.remote_number AS REAL)
+AND CASE
+    WHEN trim(C2.remote_number) = '' THEN NULL
+    WHEN substr(trim(C2.remote_number), -1) GLOB '[a-z]'
+        AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) GLOB '[0-9]*'
+        AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) NOT GLOB '*.'
+        AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+    THEN CAST(substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) AS REAL)
+        + CASE
+            WHEN substr(trim(C2.remote_number), -1) BETWEEN 'a' AND 'i'
+                AND instr(trim(C2.remote_number), '.') = 0
+            THEN (unicode(substr(trim(C2.remote_number), -1)) - unicode('a') + 1) / 10.0
+            ELSE 0.0
+        END
+    WHEN trim(C2.remote_number) NOT GLOB '*[^0-9.]*'
+        AND trim(C2.remote_number) GLOB '[0-9]*'
+        AND trim(C2.remote_number) NOT GLOB '*.'
+        AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C2.remote_number) AS REAL)
+    WHEN substr(trim(C2.remote_number), 1, 1) = '-'
+        AND substr(trim(C2.remote_number), 2) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C2.remote_number), 2) GLOB '[0-9]*'
+        AND substr(trim(C2.remote_number), 2) NOT GLOB '*.'
+        AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C2.remote_number) AS REAL)
+    ELSE NULL
+END = CASE
+    WHEN trim(C.remote_number) = '' THEN NULL
+    WHEN substr(trim(C.remote_number), -1) GLOB '[a-z]'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) GLOB '[0-9]*'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) AS REAL)
+        + CASE
+            WHEN substr(trim(C.remote_number), -1) BETWEEN 'a' AND 'i'
+                AND instr(trim(C.remote_number), '.') = 0
+            THEN (unicode(substr(trim(C.remote_number), -1)) - unicode('a') + 1) / 10.0
+            ELSE 0.0
+        END
+    WHEN trim(C.remote_number) NOT GLOB '*[^0-9.]*'
+        AND trim(C.remote_number) GLOB '[0-9]*'
+        AND trim(C.remote_number) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C.remote_number) AS REAL)
+    WHEN substr(trim(C.remote_number), 1, 1) = '-'
+        AND substr(trim(C.remote_number), 2) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C.remote_number), 2) GLOB '[0-9]*'
+        AND substr(trim(C.remote_number), 2) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C.remote_number) AS REAL)
+    ELSE NULL
+END
 -- KUN <--
 AND C2.user_read = 1
 JOIN merged_entry AS ME2
@@ -83,7 +170,33 @@ WHERE ME.merge_id = :mergeId
 AND ME2.merge_id = :mergeId
 AND C.user_read = 0
 -- KUN -->
-AND CAST(C.remote_number AS REAL) >= 0
+AND CASE
+    WHEN trim(C.remote_number) = '' THEN NULL
+    WHEN substr(trim(C.remote_number), -1) GLOB '[a-z]'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) GLOB '[0-9]*'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) AS REAL)
+        + CASE
+            WHEN substr(trim(C.remote_number), -1) BETWEEN 'a' AND 'i'
+                AND instr(trim(C.remote_number), '.') = 0
+            THEN (unicode(substr(trim(C.remote_number), -1)) - unicode('a') + 1) / 10.0
+            ELSE 0.0
+        END
+    WHEN trim(C.remote_number) NOT GLOB '*[^0-9.]*'
+        AND trim(C.remote_number) GLOB '[0-9]*'
+        AND trim(C.remote_number) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C.remote_number) AS REAL)
+    WHEN substr(trim(C.remote_number), 1, 1) = '-'
+        AND substr(trim(C.remote_number), 2) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(C.remote_number), 2) GLOB '[0-9]*'
+        AND substr(trim(C.remote_number), 2) NOT GLOB '*.'
+        AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+    THEN CAST(trim(C.remote_number) AS REAL)
+    ELSE NULL
+END >= 0
 -- KUN <--
 AND H.read_at IS NOT NULL
 GROUP BY C.manga_id, C.id
@@ -98,7 +211,33 @@ SET user_read = 1
 WHERE manga_id IN (SELECT manga_id FROM merged_entry WHERE merge_id = :mergeId)
 AND user_read = 0
 -- KUN -->
-AND CAST(remote_number AS REAL) >= 0
+AND CASE
+    WHEN trim(remote_number) = '' THEN NULL
+    WHEN substr(trim(remote_number), -1) GLOB '[a-z]'
+        AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) GLOB '[0-9]*'
+        AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(remote_number), 1, length(trim(remote_number)) - 1) NOT GLOB '*.'
+        AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+    THEN CAST(substr(trim(remote_number), 1, length(trim(remote_number)) - 1) AS REAL)
+        + CASE
+            WHEN substr(trim(remote_number), -1) BETWEEN 'a' AND 'i'
+                AND instr(trim(remote_number), '.') = 0
+            THEN (unicode(substr(trim(remote_number), -1)) - unicode('a') + 1) / 10.0
+            ELSE 0.0
+        END
+    WHEN trim(remote_number) NOT GLOB '*[^0-9.]*'
+        AND trim(remote_number) GLOB '[0-9]*'
+        AND trim(remote_number) NOT GLOB '*.'
+        AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+    THEN CAST(trim(remote_number) AS REAL)
+    WHEN substr(trim(remote_number), 1, 1) = '-'
+        AND substr(trim(remote_number), 2) NOT GLOB '*[^0-9.]*'
+        AND substr(trim(remote_number), 2) GLOB '[0-9]*'
+        AND substr(trim(remote_number), 2) NOT GLOB '*.'
+        AND length(trim(remote_number)) - length(replace(trim(remote_number), '.', '')) <= 1
+    THEN CAST(trim(remote_number) AS REAL)
+    ELSE NULL
+END >= 0
 -- KUN <--
 AND EXISTS (
     SELECT 1
@@ -108,7 +247,59 @@ AND EXISTS (
     WHERE ME2.merge_id = :mergeId
     AND C2.manga_id != chapter.manga_id
     -- KUN -->
-    AND CAST(C2.remote_number AS REAL) = CAST(chapter.remote_number AS REAL)
+    AND CASE
+        WHEN trim(C2.remote_number) = '' THEN NULL
+        WHEN substr(trim(C2.remote_number), -1) GLOB '[a-z]'
+            AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) GLOB '[0-9]*'
+            AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+            AND substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) NOT GLOB '*.'
+            AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+        THEN CAST(substr(trim(C2.remote_number), 1, length(trim(C2.remote_number)) - 1) AS REAL)
+            + CASE
+                WHEN substr(trim(C2.remote_number), -1) BETWEEN 'a' AND 'i'
+                    AND instr(trim(C2.remote_number), '.') = 0
+                THEN (unicode(substr(trim(C2.remote_number), -1)) - unicode('a') + 1) / 10.0
+                ELSE 0.0
+            END
+        WHEN trim(C2.remote_number) NOT GLOB '*[^0-9.]*'
+            AND trim(C2.remote_number) GLOB '[0-9]*'
+            AND trim(C2.remote_number) NOT GLOB '*.'
+            AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+        THEN CAST(trim(C2.remote_number) AS REAL)
+        WHEN substr(trim(C2.remote_number), 1, 1) = '-'
+            AND substr(trim(C2.remote_number), 2) NOT GLOB '*[^0-9.]*'
+            AND substr(trim(C2.remote_number), 2) GLOB '[0-9]*'
+            AND substr(trim(C2.remote_number), 2) NOT GLOB '*.'
+            AND length(trim(C2.remote_number)) - length(replace(trim(C2.remote_number), '.', '')) <= 1
+        THEN CAST(trim(C2.remote_number) AS REAL)
+        ELSE NULL
+    END = CASE
+        WHEN trim(chapter.remote_number) = '' THEN NULL
+        WHEN substr(trim(chapter.remote_number), -1) GLOB '[a-z]'
+            AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) GLOB '[0-9]*'
+            AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+            AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*.'
+            AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+        THEN CAST(substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) AS REAL)
+            + CASE
+                WHEN substr(trim(chapter.remote_number), -1) BETWEEN 'a' AND 'i'
+                    AND instr(trim(chapter.remote_number), '.') = 0
+                THEN (unicode(substr(trim(chapter.remote_number), -1)) - unicode('a') + 1) / 10.0
+                ELSE 0.0
+            END
+        WHEN trim(chapter.remote_number) NOT GLOB '*[^0-9.]*'
+            AND trim(chapter.remote_number) GLOB '[0-9]*'
+            AND trim(chapter.remote_number) NOT GLOB '*.'
+            AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+        THEN CAST(trim(chapter.remote_number) AS REAL)
+        WHEN substr(trim(chapter.remote_number), 1, 1) = '-'
+            AND substr(trim(chapter.remote_number), 2) NOT GLOB '*[^0-9.]*'
+            AND substr(trim(chapter.remote_number), 2) GLOB '[0-9]*'
+            AND substr(trim(chapter.remote_number), 2) NOT GLOB '*.'
+            AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+        THEN CAST(trim(chapter.remote_number) AS REAL)
+        ELSE NULL
+    END
     -- KUN <--
     AND C2.user_read = 1
 );

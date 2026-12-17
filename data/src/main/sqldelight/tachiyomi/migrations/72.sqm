@@ -25,8 +25,11 @@ DROP TRIGGER IF EXISTS delete_manga_track_update_version;
 
 -- Source languages were stored as Source.lang, which has "all" and "other" for "mul" and "und"
 UPDATE source
-SET language = CASE language WHEN 'all' THEN 'mul' ELSE 'und' END
-WHERE language IN ('all', 'other');
+SET language = CASE lower(language)
+    WHEN 'all' THEN 'mul'
+    WHEN 'other' THEN 'und'
+    ELSE lower(language)
+END;
 
 -- KUN -->
 -- Fork's StringListColumnAdapter now stores lists as JSON, so convert the comma-separated genre
@@ -515,7 +518,33 @@ LEFT JOIN(
         SELECT
             chapter.id,
             chapter.manga_id,
-            CAST(chapter.remote_number AS REAL) AS chapter_number,
+            CASE
+                WHEN trim(chapter.remote_number) = '' THEN NULL
+                WHEN substr(trim(chapter.remote_number), -1) GLOB '[a-z]'
+                    AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) GLOB '[0-9]*'
+                    AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+                    AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*.'
+                    AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+                THEN CAST(substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) AS REAL)
+                    + CASE
+                        WHEN substr(trim(chapter.remote_number), -1) BETWEEN 'a' AND 'i'
+                            AND instr(trim(chapter.remote_number), '.') = 0
+                        THEN (unicode(substr(trim(chapter.remote_number), -1)) - unicode('a') + 1) / 10.0
+                        ELSE 0.0
+                    END
+                WHEN trim(chapter.remote_number) NOT GLOB '*[^0-9.]*'
+                    AND trim(chapter.remote_number) GLOB '[0-9]*'
+                    AND trim(chapter.remote_number) NOT GLOB '*.'
+                    AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+                THEN CAST(trim(chapter.remote_number) AS REAL)
+                WHEN substr(trim(chapter.remote_number), 1, 1) = '-'
+                    AND substr(trim(chapter.remote_number), 2) NOT GLOB '*[^0-9.]*'
+                    AND substr(trim(chapter.remote_number), 2) GLOB '[0-9]*'
+                    AND substr(trim(chapter.remote_number), 2) NOT GLOB '*.'
+                    AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+                THEN CAST(trim(chapter.remote_number) AS REAL)
+                ELSE NULL
+            END AS chapter_number,
             chapter.remote_date_upload,
             chapter.state_date_fetch,
             chapter.user_read,
@@ -594,7 +623,33 @@ WITH merged_base AS MATERIALIZED (
     SELECT
         chapter.id,
         chapter.manga_id,
-        CAST(chapter.remote_number AS REAL) AS chapter_number,
+        CASE
+            WHEN trim(chapter.remote_number) = '' THEN NULL
+            WHEN substr(trim(chapter.remote_number), -1) GLOB '[a-z]'
+                AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) GLOB '[0-9]*'
+                AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) NOT GLOB '*.'
+                AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+            THEN CAST(substr(trim(chapter.remote_number), 1, length(trim(chapter.remote_number)) - 1) AS REAL)
+                + CASE
+                    WHEN substr(trim(chapter.remote_number), -1) BETWEEN 'a' AND 'i'
+                        AND instr(trim(chapter.remote_number), '.') = 0
+                    THEN (unicode(substr(trim(chapter.remote_number), -1)) - unicode('a') + 1) / 10.0
+                    ELSE 0.0
+                END
+            WHEN trim(chapter.remote_number) NOT GLOB '*[^0-9.]*'
+                AND trim(chapter.remote_number) GLOB '[0-9]*'
+                AND trim(chapter.remote_number) NOT GLOB '*.'
+                AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+            THEN CAST(trim(chapter.remote_number) AS REAL)
+            WHEN substr(trim(chapter.remote_number), 1, 1) = '-'
+                AND substr(trim(chapter.remote_number), 2) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(chapter.remote_number), 2) GLOB '[0-9]*'
+                AND substr(trim(chapter.remote_number), 2) NOT GLOB '*.'
+                AND length(trim(chapter.remote_number)) - length(replace(trim(chapter.remote_number), '.', '')) <= 1
+            THEN CAST(trim(chapter.remote_number) AS REAL)
+            ELSE NULL
+        END AS chapter_number,
         chapter.remote_date_upload,
         chapter.state_date_fetch,
         chapter.user_read,

@@ -1703,6 +1703,10 @@ class LibraryViewModel(
         MangaStatus.Licensed to (MR.strings.licensed to 4L),
         MangaStatus.OnHiatus to (MR.strings.on_hiatus to 5L),
         MangaStatus.Cancelled to (MR.strings.cancelled to 6L),
+        // KUN -->
+        MangaStatus.Dropped to (MR.strings.dropped to 7L),
+        MangaStatus.Upcoming to (MR.strings.upcoming to 8L),
+        // KUN <--
     )
     // KMK <--
 

@@ -92,13 +92,53 @@ class MergedReadStateTest {
         db.create()
         insertMergeAndEntries()
         insertChapters()
-        insertChapter(id = 23, mangaId = 2, url = "/a/ch-1", number = -1.0, scanlator = "A", read = true)
-        insertChapter(id = 33, mangaId = 3, url = "/b/ch-1", number = -1.0, scanlator = "B", read = false)
+        insertChapter(id = 23, mangaId = 2, url = "/a/ch-1", number = "-1", scanlator = "A", read = true)
+        insertChapter(id = 33, mangaId = 3, url = "/b/ch-1", number = "-1", scanlator = "B", read = false)
         insertHistory(chapterId = 23, mangaId = 2, readAt = READ_AT)
 
         repository.inheritMergeReadState(mergeId = 1)
 
         readFlags() shouldBe mapOf(21L to true, 22L to false, 23L to true, 31L to true, 32L to false, 33L to false)
+    }
+
+    @Test
+    fun `read chapter numbers report a lettered chapter as its fractional number`(): Unit = runBlocking {
+        db.create()
+        insertMergeAndEntries()
+        insertChapter(id = 21, mangaId = 2, url = "/a/ch10a", number = "10a", scanlator = "A", read = true)
+        insertHistory(chapterId = 21, mangaId = 2, readAt = READ_AT)
+
+        repository.getMergeReadStates(mergeId = 1) shouldContainExactly listOf(
+            MergeReadState(chapterNumber = 10.1, readAt = READ_AT),
+        )
+    }
+
+    @Test
+    fun `a read lettered chapter does not mark the plain chapter read`(): Unit = runBlocking {
+        db.create()
+        insertMergeAndEntries()
+        insertChapter(id = 21, mangaId = 2, url = "/a/ch10a", number = "10a", scanlator = "A", read = true)
+        insertChapter(id = 31, mangaId = 3, url = "/b/ch10", number = "10", scanlator = "B", read = false)
+        insertHistory(chapterId = 21, mangaId = 2, readAt = READ_AT)
+
+        repository.inheritMergeReadState(mergeId = 1)
+
+        readFlags() shouldBe mapOf(21L to true, 31L to false)
+    }
+
+    @Test
+    fun `a read lettered chapter is inherited by the matching lettered chapter`(): Unit = runBlocking {
+        db.create()
+        insertMergeAndEntries()
+        insertChapter(id = 21, mangaId = 2, url = "/a/ch10a", number = "10a", scanlator = "A", read = true)
+        insertChapter(id = 31, mangaId = 3, url = "/b/ch10a", number = "10a", scanlator = "B", read = false)
+        insertChapter(id = 32, mangaId = 3, url = "/b/ch10", number = "10", scanlator = "B", read = false)
+        insertHistory(chapterId = 21, mangaId = 2, readAt = READ_AT)
+
+        repository.inheritMergeReadState(mergeId = 1)
+
+        readFlags() shouldBe mapOf(21L to true, 31L to true, 32L to false)
+        readAtOf(31L) shouldBe READ_AT
     }
 
     private suspend fun insertMergeAndEntries() {
@@ -121,17 +161,17 @@ class MergedReadStateTest {
     }
 
     private suspend fun insertChapters() {
-        insertChapter(id = 21, mangaId = 2, url = "/a/ch10", number = 10.0, scanlator = "A", read = true)
-        insertChapter(id = 22, mangaId = 2, url = "/a/ch11", number = 11.0, scanlator = "A", read = false)
-        insertChapter(id = 31, mangaId = 3, url = "/b/ch10", number = 10.0, scanlator = "B", read = false)
-        insertChapter(id = 32, mangaId = 3, url = "/b/ch11", number = 11.0, scanlator = "B", read = false)
+        insertChapter(id = 21, mangaId = 2, url = "/a/ch10", number = "10", scanlator = "A", read = true)
+        insertChapter(id = 22, mangaId = 2, url = "/a/ch11", number = "11", scanlator = "A", read = false)
+        insertChapter(id = 31, mangaId = 3, url = "/b/ch10", number = "10", scanlator = "B", read = false)
+        insertChapter(id = 32, mangaId = 3, url = "/b/ch11", number = "11", scanlator = "B", read = false)
     }
 
     private suspend fun insertChapter(
         id: Long,
         mangaId: Long,
         url: String,
-        number: Double,
+        number: String,
         scanlator: String,
         read: Boolean,
     ) {

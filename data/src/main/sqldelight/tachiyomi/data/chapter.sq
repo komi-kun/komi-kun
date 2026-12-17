@@ -187,7 +187,35 @@ base AS (
         C.user_read, C.user_bookmark, C.user_last_page_read, C.state_date_fetch,
         C.last_modified_at, C.version, C.is_syncing,
         R.chapter_priority,
-        CAST(C.remote_number AS REAL) AS chapter_number
+        -- KUN -->
+        CASE
+            WHEN trim(C.remote_number) = '' THEN NULL
+            WHEN substr(trim(C.remote_number), -1) GLOB '[a-z]'
+                AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) GLOB '[0-9]*'
+                AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) NOT GLOB '*.'
+                AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+            THEN CAST(substr(trim(C.remote_number), 1, length(trim(C.remote_number)) - 1) AS REAL)
+                + CASE
+                    WHEN substr(trim(C.remote_number), -1) BETWEEN 'a' AND 'i'
+                        AND instr(trim(C.remote_number), '.') = 0
+                    THEN (unicode(substr(trim(C.remote_number), -1)) - unicode('a') + 1) / 10.0
+                    ELSE 0.0
+                END
+            WHEN trim(C.remote_number) NOT GLOB '*[^0-9.]*'
+                AND trim(C.remote_number) GLOB '[0-9]*'
+                AND trim(C.remote_number) NOT GLOB '*.'
+                AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+            THEN CAST(trim(C.remote_number) AS REAL)
+            WHEN substr(trim(C.remote_number), 1, 1) = '-'
+                AND substr(trim(C.remote_number), 2) NOT GLOB '*[^0-9.]*'
+                AND substr(trim(C.remote_number), 2) GLOB '[0-9]*'
+                AND substr(trim(C.remote_number), 2) NOT GLOB '*.'
+                AND length(trim(C.remote_number)) - length(replace(trim(C.remote_number), '.', '')) <= 1
+            THEN CAST(trim(C.remote_number) AS REAL)
+            ELSE NULL
+        END AS chapter_number
+        -- KUN <--
     FROM chapter C
     JOIN refs R
     ON R.manga_id = C.manga_id
