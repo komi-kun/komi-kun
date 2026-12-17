@@ -10,7 +10,7 @@ WITH merged_base AS MATERIALIZED (
     SELECT
         chapter.id,
         chapter.manga_id,
-        chapter.remote_chapter_number,
+        CAST(chapter.remote_number AS REAL) AS chapter_number,
         chapter.remote_date_upload,
         chapter.state_date_fetch,
         chapter.user_read,
@@ -31,7 +31,7 @@ SELECT
     manga.remote_title AS mangaTitle,
     chapter.id AS chapterId,
     chapter.remote_name AS chapterName,
-    chapter.remote_scanlator AS scanlator,
+    chapter.remote_scanlators AS scanlators,
     chapter.remote_url AS chapterUrl,
     chapter.user_read AS read,
     chapter.user_bookmark AS bookmark,
@@ -42,16 +42,21 @@ SELECT
     manga.state_cover_last_modified AS coverLastModified,
     chapter.remote_date_upload AS dateUpload,
     chapter.state_date_fetch AS dateFetch,
-    excluded_scanlator.scanlator AS excludedScanlator,
+    -- Set when every scanlator the chapter names is excluded
+    (
+        SELECT min(ES.scanlator)
+        FROM chapter EC
+        JOIN json_each(iif(json_array_length(EC.remote_scanlators) = 0, '[""]', EC.remote_scanlators)) S
+        JOIN excluded_scanlator ES ON ES.manga_id = EC.manga_id AND ES.scanlator = S.value
+        WHERE EC.id = chapter.id
+        HAVING count(*) = max(1, json_array_length(EC.remote_scanlators))
+    ) AS excludedScanlator,
     -- SY -->
     manga.user_title AS userTitle,
     manga.user_thumbnail_url AS userThumbnailUrl
     -- SY <--
 FROM manga JOIN chapter
 ON manga.id = chapter.manga_id
-LEFT JOIN excluded_scanlator
-ON manga.id = excluded_scanlator.manga_id
-AND chapter.remote_scanlator = excluded_scanlator.scanlator
 WHERE manga.user_favorite_at IS NOT NULL AND manga.source_id <> 6969
 AND chapter.state_date_fetch > manga.user_favorite_at
 UNION
@@ -60,7 +65,7 @@ SELECT
     manga.remote_title AS mangaTitle,
     chapter.id AS chapterId,
     chapter.remote_name AS chapterName,
-    chapter.remote_scanlator AS scanlator,
+    chapter.remote_scanlators AS scanlators,
     chapter.remote_url AS chapterUrl,
     chapter.user_read AS read,
     chapter.user_bookmark AS bookmark,
@@ -71,7 +76,15 @@ SELECT
     manga.state_cover_last_modified AS coverLastModified,
     chapter.remote_date_upload AS dateUpload,
     chapter.state_date_fetch AS dateFetch,
-    excluded_scanlator.scanlator AS excludedScanlator,
+    -- Set when every scanlator the chapter names is excluded
+    (
+        SELECT min(ES.scanlator)
+        FROM chapter EC
+        JOIN json_each(iif(json_array_length(EC.remote_scanlators) = 0, '[""]', EC.remote_scanlators)) S
+        JOIN excluded_scanlator ES ON ES.manga_id = EC.manga_id AND ES.scanlator = S.value
+        WHERE EC.id = chapter.id
+        HAVING count(*) = max(1, json_array_length(EC.remote_scanlators))
+    ) AS excludedScanlator,
     -- SY -->
     manga.user_title AS userTitle,
     manga.user_thumbnail_url AS userThumbnailUrl
@@ -84,23 +97,20 @@ ON chapter.id = base.id
 JOIN manga
 ON manga.id = base.merge_id
 -- KUN <--
-LEFT JOIN excluded_scanlator
-ON manga.id = excluded_scanlator.manga_id
-AND chapter.remote_scanlator = excluded_scanlator.scanlator
 WHERE manga.user_favorite_at IS NOT NULL AND manga.source_id = 6969
 AND chapter.state_date_fetch > manga.user_favorite_at
 AND (
     base.sort_mode = 0
     OR (base.sort_mode = 1 AND (
-        base.remote_chapter_number < 0
+        base.chapter_number < 0
         OR NOT EXISTS (
             SELECT 1 FROM merged_base AS base2
             WHERE base2.merge_id = base.merge_id
-            AND base2.remote_chapter_number = base.remote_chapter_number
+            AND base2.chapter_number = base.chapter_number
             AND base2.manga_id != base.manga_id
             AND (
                 base2.chapter_priority < base.chapter_priority
-                OR (base2.chapter_priority = base.chapter_priority AND base2.manga_id < base.manga_id)
+                    OR (base2.chapter_priority = base.chapter_priority AND base2.manga_id < base.manga_id)
             )
         )
     ))
@@ -114,9 +124,9 @@ AND (
     OR (base.sort_mode = 3 AND base.manga_id = (
         SELECT base2.manga_id FROM merged_base AS base2
         WHERE base2.merge_id = base.merge_id
-        AND base2.remote_chapter_number >= 0
+        AND base2.chapter_number >= 0
         GROUP BY base2.manga_id
-        ORDER BY max(base2.remote_chapter_number) DESC, base2.manga_id
+        ORDER BY max(base2.chapter_number) DESC, base2.manga_id
         LIMIT 1
     ))
 )
@@ -169,7 +179,7 @@ LIMIT :limit;
 
 getReadUpdates:
 SELECT
-    mangaId, mangaTitle, chapterId, chapterName, scanlator, chapterUrl, read, bookmark,
+    mangaId, mangaTitle, chapterId, chapterName, scanlators, chapterUrl, read, bookmark,
     lastPageRead, sourceId, favorite, thumbnailUrl, coverLastModified, dateUpload, dateFetch,
     excludedScanlator,
     -- SY -->
@@ -183,7 +193,7 @@ LIMIT :limit;
 
 getUnreadUpdates:
 SELECT
-    mangaId, mangaTitle, chapterId, chapterName, scanlator, chapterUrl, read, bookmark,
+    mangaId, mangaTitle, chapterId, chapterName, scanlators, chapterUrl, read, bookmark,
     lastPageRead, sourceId, favorite, thumbnailUrl, coverLastModified, dateUpload, dateFetch,
     excludedScanlator,
     -- SY -->

@@ -15,6 +15,7 @@ import tachiyomi.domain.backup.repository.RestoreRepository
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.manga.interactor.FetchInterval
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.service.SourceManager
 import kotlin.time.Clock
 
 @Inject
@@ -22,6 +23,7 @@ class MangaRestorer(
     private val restoreRepository: RestoreRepository,
     private val getCategories: GetCategories,
     private val fetchInterval: FetchInterval,
+    private val sourceManager: SourceManager,
 ) {
     var isSync: Boolean = false
     // KUN -->
@@ -73,16 +75,21 @@ class MangaRestorer(
         // KUN <--
 
         val entries = backupMangas.map { backupManga ->
+            val manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl())
+            val language = (manga.language ?: sourceManager.getOrStub(manga.source).language).lowercase()
             RestoredManga(
                 // SY -->
-                manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl()),
+                manga = manga.copy(language = language),
                 // KUN -->
                 // A legacy 601 section is carried, not folded, so the repository can keep the local
                 // metadata winning over it for an entry that already exists.
                 legacyFlatMetadata = backupManga.flatMetadata?.toMemoMetadata(),
                 // KUN <--
                 // SY <--
-                chapters = backupManga.chapters.map { it.toChapterImpl() },
+                chapters = backupManga.chapters.map { backupChapter ->
+                    val chapter = backupChapter.toChapterImpl()
+                    chapter.copy(language = chapter.language?.lowercase() ?: language)
+                },
                 // KUN -->
                 categoryIds = if (restoreCategories) {
                     val resolved = backupManga.categories.mapNotNull { backupCategoryOrder ->

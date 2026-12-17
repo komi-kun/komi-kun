@@ -48,7 +48,7 @@ class OrphanedDownloadsCornerCasesTest {
         val scanlator: String? = null,
         val url: String = URL_1,
     ) {
-        fun toChapter() = Chapter.create().copy(name = name, scanlator = scanlator, url = url)
+        fun toChapter() = Chapter.create().copy(name = name, scanlators = listOfNotNull(scanlator), url = url)
     }
 
     /** One on-disk entry a case talks about, resolved against the provider when the case runs. */

@@ -5,6 +5,7 @@ import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import io.kotest.matchers.shouldBe
@@ -60,13 +61,14 @@ class UpdateMangaFromRemoteTest {
     fun `update without details keeps the source cover URL and the cover cache`() = runBlocking<Unit> {
         // The source always returns details now; what the caller asked for decides whether they are saved
         val source = mockk<Source> {
+            every { language } returns "en"
             coEvery { getMangaUpdate(any(), any(), true, true) } answers {
                 val details = SManga.create().apply {
                     url = manga.url
                     title = "Title"
                     thumbnail_url = NEW_SOURCE_URL
                 }
-                SMangaUpdate(details, secondArg())
+                SMangaUpdate(details, secondArg<List<SChapter>>())
             }
         }
 
@@ -80,13 +82,14 @@ class UpdateMangaFromRemoteTest {
     @Test
     fun `update with details stores the new source cover URL`() = runBlocking<Unit> {
         val source = mockk<Source> {
+            every { language } returns "en"
             coEvery { getMangaUpdate(any(), any(), true, true) } answers {
                 val details = SManga.create().apply {
                     url = manga.url
                     title = "Title"
                     thumbnail_url = NEW_SOURCE_URL
                 }
-                SMangaUpdate(details, secondArg())
+                SMangaUpdate(details, secondArg<List<SChapter>>())
             }
         }
 

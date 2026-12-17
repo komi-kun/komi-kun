@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.data.backup.create.creators
 
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
+import eu.kanade.tachiyomi.data.backup.models.BackupExternalLink
+import eu.kanade.tachiyomi.data.backup.models.BackupExtraInfo
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupMergeSettings
@@ -153,6 +155,20 @@ private fun Manga.toBackupManga(/* SY --> */includeCustomInfo: Boolean/* SY <-- 
         status = this.ogStatus.toInt(),
         thumbnailUrl = this.ogThumbnailUrl,
         // SY <--
+        altTitles = this.altTitles,
+        banner = this.banner,
+        language = this.language,
+        contentRating = this.contentRating?.code,
+        score = rating?.score,
+        votes = rating?.votes,
+        originalLanguage = originalLanguage,
+        externalLinks = externalLinks.map { BackupExternalLink(it.label, it.url, it.language) },
+        extraInfo = extraInfo.map { BackupExtraInfo(it.label, it.value) },
+        trackers = trackers.mapKeys { it.key.key },
+        views = stats.views,
+        likes = stats.likes,
+        followers = stats.followers,
+        readingMode = this.preferredReadingMode?.code,
         favorite = this.favorite,
         source = this.source,
         dateAdded = this.dateAdded.toEpochMillisOrZero(),

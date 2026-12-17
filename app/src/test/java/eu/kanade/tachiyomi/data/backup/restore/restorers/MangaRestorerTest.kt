@@ -30,18 +30,24 @@ import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.manga.interactor.FetchInterval
 import tachiyomi.domain.manga.model.MergeSettings
+import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.source.service.SourceManager
 
 class MangaRestorerTest {
 
     private val restoreRepository: RestoreRepository = mockk(relaxed = true)
     private val getCategories: GetCategories = mockk()
     private val fetchInterval: FetchInterval = mockk(relaxed = true)
+    private val sourceManager: SourceManager = mockk {
+        coEvery { getOrStub(any()) } returns StubSource(1L, "en", "Source")
+    }
 
     private fun createRestorer(isSync: Boolean = true): MangaRestorer {
         val restorer = MangaRestorer(
             restoreRepository = restoreRepository,
             getCategories = getCategories,
             fetchInterval = fetchInterval,
+            sourceManager = sourceManager,
         )
         restorer.isSync = isSync
         return restorer

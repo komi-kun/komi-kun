@@ -9,6 +9,7 @@ import exh.source.LOCAL_SOURCE_PACKAGE
 import exh.source.isEhBasedSource
 import mihon.app.di.appGraph
 import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.source.model.legacyLang
 import tachiyomi.presentation.core.icons.FlagEmoji
 import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
@@ -23,7 +24,7 @@ fun Source.getNameForMangaInfo(
     val enabledLanguages = preferences.enabledLanguages.get()
         .filterNot { it in listOf("all", "other") }
     val hasOneActiveLanguages = enabledLanguages.size == 1
-    val isInEnabledLanguages = lang in enabledLanguages
+    val isInEnabledLanguages = legacyLang in enabledLanguages
     return when {
         // SY -->
         !mergeSources.isNullOrEmpty() -> getMergedSourcesString(
@@ -38,13 +39,13 @@ fun Source.getNameForMangaInfo(
         // For edge cases where user disables a source they got manga of in their library.
         hasOneActiveLanguages && !isInEnabledLanguages ->
             // KMK -->
-            "$name (${FlagEmoji.getEmojiLangFlag(lang)})"
+            "$name (${FlagEmoji.getEmojiLangFlag(legacyLang)})"
         // KMK <--
         // Hide the language tag when only one language is used.
         hasOneActiveLanguages && isInEnabledLanguages -> name
         else ->
             // KMK -->
-            "$name (${FlagEmoji.getEmojiLangFlag(lang)})"
+            "$name (${FlagEmoji.getEmojiLangFlag(legacyLang)})"
         // KMK <--
     }
 }
@@ -61,9 +62,9 @@ private fun getMergedSourcesString(
                 // KMK -->
                 source.isLocalOrStub() -> source.toString()
                 // KMK <--
-                source.lang !in enabledLangs ->
+                source.legacyLang !in enabledLangs ->
                     // KMK -->
-                    "${source.name} (${FlagEmoji.getEmojiLangFlag(source.lang)})"
+                    "${source.name} (${FlagEmoji.getEmojiLangFlag(source.legacyLang)})"
                 // KMK <--
                 else ->
                     source.name
@@ -75,7 +76,7 @@ private fun getMergedSourcesString(
             if (source.isLocalOrStub()) {
                 source.toString()
             } else {
-                "${source.name} (${FlagEmoji.getEmojiLangFlag(source.lang)})"
+                "${source.name} (${FlagEmoji.getEmojiLangFlag(source.legacyLang)})"
             }
             // KMK <--
         }
@@ -90,7 +91,7 @@ fun Source.isLocalOrStub(): Boolean = isLocal() || this is StubSource
  * no such [toString], and the default one changes on every launch, which would move its downloads.
  */
 val Source.displayName: String
-    get() = if (this is HttpSource || isLocalOrStub()) toString() else "$name (${lang.uppercase()})"
+    get() = if (this is HttpSource || isLocalOrStub()) toString() else "$name (${legacyLang.uppercase()})"
 
 // KMK -->
 suspend fun Source.isIncognitoModeEnabled(incognitoExtensions: Set<String>? = null): Boolean {

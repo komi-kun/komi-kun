@@ -230,7 +230,7 @@ class FilteredDownloadCleanupServiceTest {
         mangaId = mangaId,
         read = read,
         bookmark = bookmark,
-        scanlator = scanlator,
+        scanlators = listOfNotNull(scanlator),
         name = name,
         url = url,
     )

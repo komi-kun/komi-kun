@@ -17,7 +17,7 @@ class FilteredDownloadDeletionGuardTest {
         url: String = "https://example.com/${scanlator.orEmpty()}_$name",
     ) = Chapter.create().copy(
         name = name,
-        scanlator = scanlator,
+        scanlators = listOfNotNull(scanlator),
         url = url,
     )
 

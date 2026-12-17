@@ -240,7 +240,10 @@ Backup and sync payloads are protobuf (`app/src/main/java/eu/kanade/tachiyomi/da
 
 | Range | Owner |
 |-------|-------|
-| `1-18`, `100-113` | Mihon |
+| `1-25`, `100-127` | Mihon |
+`BackupManga` `114-127`, `BackupChapter` `14-25` (extending the shared low range from `1-18` to
+`1-25`), `BackupSource` `3` and the new `BackupExternalLink`/`BackupExtraInfo` models were added by
+Mihon's tachiyomix 1.7 source API commit; they belong to Mihon's ownership.
 | `600-603` | TachiyomiSY |
 | `610` | Komikku |
 | `800-805` | J2K, via SY (`803` is skipped: earlier builds used a duplicate) |

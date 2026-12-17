@@ -886,9 +886,9 @@ class MigrationTest {
 
                 driver.execute(
                     null,
-                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized) " +
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized, remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers, remote_stats) " +
                         "VALUES (1,100,'https://fresh','Fresh',0,0," +
-                        "CAST('{\"tachiyomi.sy.metadata\":{\"uploader\":\"u\",\"tags\":[],\"titles\":[]}}' AS BLOB),'',0,0,0,0,0)",
+                        "CAST('{\"tachiyomi.sy.metadata\":{\"uploader\":\"u\",\"tags\":[],\"titles\":[]}}' AS BLOB),'',0,0,0,0,0,'[]','[]','[]','{}','{}')",
                     0,
                 ).await()
 

@@ -210,8 +210,8 @@ class PendingDownloadDeletionRepositoryTest {
         suspend fun insertManga(id: Long) {
             driver.execute(
                 null,
-                "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_chapter_fetch_interval, state_initialized, remote_cover, state_cover_last_modified, last_modified_at, version, is_syncing, user_favorite_at, favorite_modified_at) " +
-                    "VALUES ($id, 7, 'https://m$id', 'Title', 0, 0, '{}', '', 0, 0, 0, 1, NULL, 123, 10, 1, 0, 1000, 500)",
+                "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_chapter_fetch_interval, state_initialized, remote_cover, state_cover_last_modified, last_modified_at, version, is_syncing, user_favorite_at, favorite_modified_at, remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers, remote_stats) " +
+                    "VALUES ($id, 7, 'https://m$id', 'Title', 0, 0, '{}', '', 0, 0, 0, 1, NULL, 123, 10, 1, 0, 1000, 500, '[]', '[]', '[]', '{}', '{}')",
                 0,
             ).await()
         }
@@ -219,8 +219,8 @@ class PendingDownloadDeletionRepositoryTest {
         suspend fun insertChapter(mangaId: Long, chapterId: Long) {
             driver.execute(
                 null,
-                "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_chapter_number, remote_order, remote_memo, user_read, user_bookmark, user_last_page_read, state_date_fetch) " +
-                    "VALUES ($chapterId, $mangaId, 'https://c$chapterId', 'Chapter', 1.0, 1, '{}', 0, 0, 0, 2000)",
+                "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_number, remote_order, remote_memo, user_read, user_bookmark, user_last_page_read, state_date_fetch, remote_scanlators, remote_content_access, remote_stats, remote_has_music) " +
+                    "VALUES ($chapterId, $mangaId, 'https://c$chapterId', 'Chapter', 1.0, 1, '{}', 0, 0, 0, 2000, '[]', 0, '{}', 0)",
                 0,
             ).await()
         }

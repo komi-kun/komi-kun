@@ -70,7 +70,7 @@ class SyncChaptersWithSourceTest {
         mangaId = MANGA_ID,
         url = DROPPED_URL,
         name = CHAPTER_NAME,
-        chapterNumber = 5.0,
+        number = "5",
     )
 
     /** What the source lists now: same name, new url, so the same on-disk chapter directory. */
@@ -82,7 +82,7 @@ class SyncChaptersWithSourceTest {
         mangaId = MANGA_ID,
         url = REPLACEMENT_URL,
         name = CHAPTER_NAME,
-        chapterNumber = 5.0,
+        number = "5",
     )
 
     init {

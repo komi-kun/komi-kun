@@ -14,6 +14,7 @@ import tachiyomi.data.Database
 import tachiyomi.data.subscribeToList
 import tachiyomi.data.subscribeToOneOrNull
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MergeSettings
 import tachiyomi.domain.manga.model.MergedEntry
 import tachiyomi.domain.manga.repository.MangaMergeRepository
@@ -247,7 +248,7 @@ class MangaMergeRepositoryImpl(
                 remoteDescription = mergedManga.ogDescription,
                 remoteGenre = mergedManga.ogGenre,
                 remoteTitle = mergedManga.ogTitle,
-                remoteStatus = mergedManga.ogStatus,
+                remoteStatus = MangaStatus.fromCode(mergedManga.ogStatus.toInt()),
                 remoteCover = mergedManga.ogThumbnailUrl,
                 // KUN -->
                 // The fork's model keeps the favourite flag and its date apart.
@@ -262,6 +263,17 @@ class MangaMergeRepositoryImpl(
                 stateCoverLastModified = mergedManga.coverLastModified,
                 remoteUpdateStrategy = mergedManga.updateStrategy,
                 remoteMemo = mergedManga.memo,
+                remoteAltTitles = mergedManga.altTitles,
+                remoteBanner = mergedManga.banner,
+                remoteLanguage = mergedManga.language,
+                remoteOriginalLanguage = mergedManga.originalLanguage,
+                remoteContentRating = mergedManga.contentRating,
+                remoteRating = mergedManga.rating,
+                remoteReadingMode = mergedManga.preferredReadingMode?.code?.toLong(),
+                remoteExternalLinks = mergedManga.externalLinks,
+                remoteExtraInfo = mergedManga.extraInfo,
+                remoteTrackers = mergedManga.trackers,
+                remoteStats = mergedManga.stats,
                 updateTitle = mergedManga.ogTitle.isNotBlank(),
                 updateCover = !mergedManga.ogThumbnailUrl.isNullOrBlank(),
                 updateDetails = mergedManga.initialized,

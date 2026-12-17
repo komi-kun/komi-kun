@@ -167,6 +167,7 @@ import tachiyomi.domain.manga.interactor.SetMangaUserInfo
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaCover
 import tachiyomi.domain.manga.model.MangaRemoteUpdate
+import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MangaUserInfoUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.MergedEntry
@@ -847,7 +848,18 @@ class MangaViewModel(
                         thumbnailUrl = newThumbnailUrl,
                         description = newDesc,
                         genre = tags,
-                        status = status ?: manga.ogStatus,
+                        status = MangaStatus.fromCode((status ?: manga.ogStatus).toInt()),
+                        altTitles = manga.altTitles,
+                        banner = manga.banner,
+                        language = manga.language,
+                        originalLanguage = manga.originalLanguage,
+                        contentRating = manga.contentRating,
+                        rating = manga.rating,
+                        preferredReadingMode = manga.preferredReadingMode,
+                        externalLinks = manga.externalLinks,
+                        extraInfo = manga.extraInfo,
+                        trackers = manga.trackers,
+                        stats = manga.stats,
                         updateStrategy = manga.updateStrategy,
                         memo = manga.memo,
                         initialized = manga.initialized,

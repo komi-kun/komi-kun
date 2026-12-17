@@ -215,8 +215,10 @@ class MangaSyncQueriesTest {
             INSERT INTO manga (
                 id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo,
                 user_favorite_at, user_notes, user_reader_flags, user_chapter_flags,
-                state_chapter_fetch_interval, state_initialized
-            ) VALUES ($id, 1, '/m$id', 'm$id', 0, 0, X'7B7D', $favoriteAt, '', 0, 0, 0, 0)
+                state_chapter_fetch_interval, state_initialized,
+                remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers, remote_stats
+            ) VALUES ($id, 1, '/m$id', 'm$id', 0, 0, X'7B7D', $favoriteAt, '', 0, 0, 0, 0,
+                '[]', '[]', '[]', '{}', '{}')
             """.trimIndent(),
         )
     }

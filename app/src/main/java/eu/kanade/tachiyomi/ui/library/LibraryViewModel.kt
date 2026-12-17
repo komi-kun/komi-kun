@@ -33,7 +33,6 @@ import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
 import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.data.track.TrackStatus
 import eu.kanade.tachiyomi.data.track.TrackerManager
-import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.all.MergedSource
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
@@ -125,11 +124,13 @@ import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.GetMergedMangaById
 import tachiyomi.domain.manga.interactor.SetMangaUserInfo
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaUserInfoUpdate
 import tachiyomi.domain.manga.model.applyFilter
 import tachiyomi.domain.manga.model.toMangaUserInfoUpdate
 import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.source.model.legacyLang
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.GetTracksPerManga
@@ -527,7 +528,7 @@ class LibraryViewModel(
         }
 
         val filterFnCompleted: (LibraryItem) -> Boolean = {
-            applyFilter(filterCompleted) { it.libraryManga.manga.status.toInt() == SManga.COMPLETED }
+            applyFilter(filterCompleted) { it.libraryManga.manga.status == MangaStatus.Completed }
         }
 
         val filterFnIntervalCustom: (LibraryItem) -> Boolean = {
@@ -840,7 +841,7 @@ class LibraryViewModel(
                 .associateWith { sourceKey ->
                     loadedSourcesById[sourceKey]
                         ?: sourceManager.getOrStubOrNull(sourceKey)
-                        ?: StubSource(sourceKey, lang = "", name = "")
+                        ?: StubSource(sourceKey, language = "", name = "")
                 }
             // KUN <--
             val downloadCounts = downloadManager.getDownloadCounts(libraryManga.map { it.manga })
@@ -867,7 +868,7 @@ class LibraryViewModel(
                     // KUN <--
                     // KUN --> unconditional: the AST `language:`/`lang:` search reads this field
                     // (the language badge below is separate and stays gated on the preference)
-                    sourceLanguage = source.lang,
+                    sourceLanguage = source.legacyLang,
                     // KUN <--
                     badges = LibraryItem.Badges(
                         downloadCount = if (preferences.downloadBadge) {
@@ -888,7 +889,7 @@ class LibraryViewModel(
                             false
                         },
                         sourceLanguage = if (preferences.languageBadge) {
-                            source.lang
+                            source.legacyLang
                         } else {
                             ""
                         },
@@ -1078,7 +1079,7 @@ class LibraryViewModel(
                     thumbnailUrl = manga.thumbnailUrl.takeUnless { it == manga.ogThumbnailUrl },
                     description = manga.description.takeUnless { it == manga.ogDescription },
                     genre = manga.genre.takeUnless { it == manga.ogGenre },
-                    status = manga.status.takeUnless { it == manga.ogStatus },
+                    status = manga.status.code.toLong().takeUnless { it == manga.ogStatus },
                 )
 
                 mangaInfo
@@ -1651,7 +1652,7 @@ class LibraryViewModel(
                     val (nameRes, order) = statusMap[it.key] ?: (MR.strings.unknown to 7L)
                     // KMK <--
                     Category(
-                        id = it.key + 1,
+                        id = it.key.code.toLong() + 1,
                         name = context.stringResource(nameRes),
                         order = order,
                         flags = 0,
@@ -1670,12 +1671,12 @@ class LibraryViewModel(
 
     // KMK -->
     private val statusMap = mapOf(
-        SManga.ONGOING.toLong() to (MR.strings.ongoing to 1L),
-        SManga.COMPLETED.toLong() to (MR.strings.completed to 2L),
-        SManga.PUBLISHING_FINISHED.toLong() to (MR.strings.publishing_finished to 3L),
-        SManga.LICENSED.toLong() to (MR.strings.licensed to 4L),
-        SManga.ON_HIATUS.toLong() to (MR.strings.on_hiatus to 5L),
-        SManga.CANCELLED.toLong() to (MR.strings.cancelled to 6L),
+        MangaStatus.Ongoing to (MR.strings.ongoing to 1L),
+        MangaStatus.Completed to (MR.strings.completed to 2L),
+        MangaStatus.PublishingFinished to (MR.strings.publishing_finished to 3L),
+        MangaStatus.Licensed to (MR.strings.licensed to 4L),
+        MangaStatus.OnHiatus to (MR.strings.on_hiatus to 5L),
+        MangaStatus.Cancelled to (MR.strings.cancelled to 6L),
     )
     // KMK <--
 
@@ -1840,7 +1841,7 @@ class LibraryViewModel(
                     manga.thumbnailUrl != manga.ogThumbnailUrl ||
                     manga.description != manga.ogDescription ||
                     manga.genre != manga.ogGenre ||
-                    manga.status != manga.ogStatus
+                    manga.status.code.toLong() != manga.ogStatus
             }
         }
         // SY <--

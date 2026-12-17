@@ -46,7 +46,7 @@ class PagerItemsTest {
     @Test
     fun `a right to left pager follows its page when the next chapter is added in front`() {
         val current = chapter(id = 1, number = 2.0, pageCount = 3)
-        val next = ReaderChapter(Chapter.create().copy(id = 2, chapterNumber = 1.0))
+        val next = ReaderChapter(Chapter.create().copy(id = 2, number = "1"))
         val items = PagerItems(isReversed = true)
 
         // The next chapter is not loaded yet, so it is only its transition that is among the items.
@@ -83,7 +83,7 @@ class PagerItemsTest {
     }
 
     private fun chapter(id: Long, number: Double, pageCount: Int): ReaderChapter {
-        val chapter = ReaderChapter(Chapter.create().copy(id = id, chapterNumber = number))
+        val chapter = ReaderChapter(Chapter.create().copy(id = id, number = number.toString()))
         chapter.state = ReaderChapter.State.Loaded(pageList(chapter, pageCount))
         return chapter
     }

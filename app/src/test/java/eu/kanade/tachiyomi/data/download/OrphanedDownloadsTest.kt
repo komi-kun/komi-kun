@@ -123,7 +123,7 @@ class OrphanedDownloadsTest {
         val chapter = Chapter.create().copy(
             id = 1,
             name = "Vol.01",
-            scanlator = "Group",
+            scanlators = listOf("Group"),
             url = "/chapter/1",
         )
         val calls = mutableListOf<Triple<String, String?, String>>()
