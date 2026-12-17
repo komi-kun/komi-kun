@@ -130,8 +130,9 @@ Based on `master` `2d0595bff8`: **68 new upstream rows** — mihon 32, tachiyomi
 after the Renovate filter excludes 15 Renovate-authored commits in the same ranges (mihon 3,
 komikku 12, including komikku `3c20b27c2e`). All are audited with an `AI checked 2026-12-17` note:
 **41 ported** as 41 upstream picks (each with its `(cherry picked from commit …)` trailer) plus 2
-formatting follow-ups (`59d4f9f988`, `47b79514bc`) on the branch — `git rev-list --count
-2d0595bff8..HEAD` reports **43** commits before this documentation commit (44 including it) —
+formatting follow-ups (`59d4f9f988`, `47b79514bc`) on the branch — the branch tip at this update
+has **46** commits over `2d0595bff8` (41 upstream picks, 2 formatting follow-ups, 2 review fixes, 1
+docs commit; 44 at the docs commit before the review fixes) —
 **24 already present** in the fork, and **3 `X`** (`e432937015`, `01ef70abfd`, `d8119342ea`, §5). No
 new row is `?` or blank, and there are no substantive deferrals.
 
