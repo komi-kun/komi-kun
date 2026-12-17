@@ -2,6 +2,7 @@
 // KUN -->
 package komikun.hitomi
 
+import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.interactor.GetExhSavedSearch
 import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.domain.source.interactor.ToggleIncognito
@@ -21,6 +22,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,16 +100,26 @@ class HitomiMembershipConsumerFlowTest {
         runBlocking<Unit> {
             val membership = MutableStateFlow<Manga?>(favoriteRow)
             val getManga = membershipGetManga(membership)
-            assertMembershipTransition(
-                membership = membership,
-                flow = feedViewModel(getManga).membershipFlow(listingRow),
-            )
+            val feed = feedViewModel(getManga)
+            try {
+                assertMembershipTransition(
+                    membership = membership,
+                    flow = feed.membershipFlow(listingRow),
+                )
+            } finally {
+                feed.viewModelScope.cancel()
+            }
 
             membership.value = favoriteRow
-            assertMembershipTransition(
-                membership = membership,
-                flow = sourceFeedViewModel(getManga).membershipFlow(listingRow),
-            )
+            val sourceFeed = sourceFeedViewModel(getManga)
+            try {
+                assertMembershipTransition(
+                    membership = membership,
+                    flow = sourceFeed.membershipFlow(listingRow),
+                )
+            } finally {
+                sourceFeed.viewModelScope.cancel()
+            }
         }
 
     @Test
@@ -119,10 +131,14 @@ class HitomiMembershipConsumerFlowTest {
                 getManga = membershipGetManga(membership),
                 networkToLocalManga = mockk<NetworkToLocalManga>(relaxed = true),
             )
-            assertMembershipTransition(
-                membership = membership,
-                flow = viewModel.membershipFlow(listingRow),
-            )
+            try {
+                assertMembershipTransition(
+                    membership = membership,
+                    flow = viewModel.membershipFlow(listingRow),
+                )
+            } finally {
+                viewModel.viewModelScope.cancel()
+            }
         }
 
     @Test
@@ -130,10 +146,14 @@ class HitomiMembershipConsumerFlowTest {
         runBlocking<Unit> {
             val membership = MutableStateFlow<Manga?>(favoriteRow)
             val viewModel = TestSearchViewModel(membershipGetManga(membership))
-            assertMembershipTransition(
-                membership = membership,
-                flow = viewModel.membershipFlow(listingRow),
-            )
+            try {
+                assertMembershipTransition(
+                    membership = membership,
+                    flow = viewModel.membershipFlow(listingRow),
+                )
+            } finally {
+                viewModel.viewModelScope.cancel()
+            }
         }
 
     private suspend fun assertMembershipTransition(
