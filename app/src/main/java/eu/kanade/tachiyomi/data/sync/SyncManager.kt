@@ -1246,14 +1246,12 @@ class SyncManager(
         val elapsedTimeMillis = measureTimeMillis {
             val databaseManga = getAllMangaFromDB()
             // KUN -->
-            val localMangaMap = databaseManga.associateBy {
-                it.source to it.url
-            }
+            val localMangaMap = localMangaIndexByNormalizedKey(databaseManga)
 
             logcat(LogPriority.DEBUG, logTag) { "Starting to filter favorites and non-favorites from backup data." }
 
             backup.backupManga.forEach { remoteManga ->
-                val compositeKey = remoteManga.source to remoteManga.url
+                val compositeKey = normalizedRemoteMangaKey(remoteManga)
                 val localManga = localMangaMap[compositeKey]
                 // KUN <--
                 when {
@@ -1304,10 +1302,10 @@ class SyncManager(
         val localMangaList = getAllMangaFromDB()
 
         // KUN -->
-        val localMangaMap = localMangaList.associateBy { it.source to it.url }
+        val localMangaMap = localMangaIndexByNormalizedKey(localMangaList)
 
         nonFavorites.forEach { nonFavorite ->
-            val key = nonFavorite.source to nonFavorite.url
+            val key = normalizedRemoteMangaKey(nonFavorite)
             localMangaMap[key]?.let { localManga ->
                 if (localManga.favorite != nonFavorite.favorite) {
                     val remoteFavTime = nonFavorite.favoriteModifiedAt
@@ -1538,3 +1536,21 @@ class SyncManager(
     }
     // KUN <--
 }
+
+// KUN -->
+/**
+ * Local manga indexed by normalized identity, so a legacy Hitomi row matches the canonical key a
+ * remote entry now carries.
+ */
+internal fun localMangaIndexByNormalizedKey(manga: List<Manga>): Map<Pair<Long, String>, Manga> =
+    manga.associateBy { normalizedMangaKey(it.source, it.url) }
+
+/**
+ * Normalizes a remote [BackupManga]'s Hitomi identity in place and returns its normalized lookup
+ * key: a legacy remote URL matches the canonical local row and the restored object converges.
+ */
+internal fun normalizedRemoteMangaKey(manga: BackupManga): Pair<Long, String> {
+    manga.normalizeHitomiIdentity()
+    return normalizedMangaKey(manga.source, manga.url)
+}
+// KUN <--

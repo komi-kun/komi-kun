@@ -326,7 +326,10 @@ class SourceFeedViewModel(
     @Composable
     fun getManga(initialManga: DomainManga): State<DomainManga> {
         return produceState(initialValue = initialManga) {
-            getManga.subscribe(initialManga.url, initialManga.source)
+            // KUN -->
+            // Hitomi-family sources share one favorite identity across language sources.
+            getManga.subscribeForMembership(initialManga.url, initialManga.source)
+                // KUN <--
                 .collectLatest { manga ->
                     if (manga == null) return@collectLatest
                     value = manga

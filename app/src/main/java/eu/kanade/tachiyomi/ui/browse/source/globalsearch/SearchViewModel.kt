@@ -16,6 +16,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -44,7 +45,9 @@ abstract class SearchViewModel(
     private val sourceManager: SourceManager,
     private val extensionManager: ExtensionManager,
     private val networkToLocalManga: NetworkToLocalManga,
-    private val getManga: GetManga,
+    // KUN -->
+    protected val getManga: GetManga,
+    // KUN <--
     private val preferences: SourcePreferences,
     // SY -->
     private val sourceCategoryRepository: SourceCategoryRepository,
@@ -131,10 +134,21 @@ abstract class SearchViewModel(
         // SY <--
     }
 
+    // KUN -->
+    /**
+     * The manga subscription for a result row. Global search resolves the user's favorite across
+     * the Hitomi source family; migration search overrides this to keep the exact source row.
+     */
+    protected open fun subscribeManga(initialManga: Manga): Flow<Manga?> =
+        getManga.subscribeForMembership(initialManga.url, initialManga.source)
+    // KUN <--
+
     @Composable
     fun getManga(initialManga: Manga): androidx.compose.runtime.State<Manga> {
         return produceState(initialValue = initialManga) {
-            getManga.subscribe(initialManga.url, initialManga.source)
+            // KUN -->
+            subscribeManga(initialManga)
+                // KUN <--
                 .filterNotNull()
                 .collectLatest { manga ->
                     value = manga

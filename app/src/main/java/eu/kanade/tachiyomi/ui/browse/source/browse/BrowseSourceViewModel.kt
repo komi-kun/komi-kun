@@ -323,7 +323,11 @@ open class BrowseSourceViewModel(
                 // SY <--
             }.flow.map { pagingData ->
                 pagingData.map { (manga, metadata) ->
-                    getManga.subscribe(manga.url, manga.source)
+                    // KUN -->
+                    // A Hitomi-family listing matches the user's favorite across the whole family,
+                    // so the card (and its click/remove/add actions) carries the favorite row.
+                    getManga.subscribeForMembership(manga.url, manga.source)
+                        // KUN <--
                         .map { it ?: manga }
                         // SY -->
                         .combineMetadata(metadata)

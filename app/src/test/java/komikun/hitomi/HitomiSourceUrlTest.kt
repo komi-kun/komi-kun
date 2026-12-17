@@ -3,12 +3,15 @@
 package komikun.hitomi
 
 import android.content.Context
+import android.net.Uri
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.online.all.Hitomi
 import exh.metadata.metadata.HitomiSearchMetadata
 import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
@@ -63,12 +66,129 @@ class HitomiSourceUrlTest {
     fun `delegate gallery url rewrites only the request while the canonical url round trips`() {
         val canonical = "https://hitomi.la/galleries/123.html"
 
-        Hitomi.delegateGalleryUrl(canonical) shouldBe "/manga/gallery-123.html"
-        Hitomi.delegateGalleryUrl("/manga/some-slug-123.html") shouldBe "/manga/gallery-123.html"
-        Hitomi.delegateGalleryUrl("/manga/foo.bar-123.html") shouldBe "/manga/gallery-123.html"
+        listOf(
+            canonical,
+            "/manga/some-slug-123.html",
+            "/manga/foo.bar-123.html",
+            "/doujinshi/some-slug-123.html",
+            "/imageset/some-slug-123.html",
+            "/cg/some-slug-123.html",
+            "/artistcg/some-slug-123.html",
+            "/gamecg/some-slug-123.html",
+            "/cosplay/some-slug-123.html",
+            "/reader/123.html",
+            "https://www.hitomi.la/galleries/123.html?x=1#f",
+        ).forEach { url ->
+            val delegated = Hitomi.delegateGalleryUrl(url)!!
+            delegated shouldBe "/manga/gallery-123.html"
+            HitomiSearchMetadata.canonicalUrl(delegated) shouldBe canonical
+        }
         Hitomi.delegateGalleryUrl("/manga/not-a-number.html") shouldBe null
+    }
 
-        HitomiSearchMetadata.canonicalUrl(Hitomi.delegateGalleryUrl(canonical)!!) shouldBe canonical
+    @Test
+    fun `map url to manga url accepts every hitomi gallery type path`(): Unit = runBlocking {
+        val source = Hitomi(mockk<HttpSource>(relaxed = true), mockk<Context>(relaxed = true))
+
+        listOf(
+            "/doujinshi/some-slug-123.html",
+            "/imageset/some-slug-123.html",
+            "/cg/some-slug-123.html",
+            "/artistcg/some-slug-123.html",
+            "/gamecg/some-slug-123.html",
+            "/cosplay/some-slug-123.html",
+            "/manga/some-slug-123.html",
+            "/galleries/123.html",
+            "/reader/123.html",
+            "https://www.hitomi.la/gamecg/some-slug-123.html?x=1#f",
+        ).forEach { url ->
+            val uri = uriOf(url)
+            source.mapUrlToMangaUrl(uri) shouldBe "https://hitomi.la/galleries/123.html"
+        }
+
+        val rejected = listOf(
+            "https://example.com/galleries/123.html",
+            "https://hitomi.la/foo/123.html",
+            "/123.html",
+            "/manga/not-a-number.html",
+        )
+        rejected.forEach { url ->
+            val uri = uriOf(url)
+            source.mapUrlToMangaUrl(uri) shouldBe null
+        }
+    }
+
+    private fun uriOf(url: String): Uri {
+        val uri = mockk<Uri>(relaxed = true)
+        every { uri.toString() } returns url
+        return uri
+    }
+
+    @Test
+    fun `related mangas translate input to the delegate form and canonicalize returned urls`(): Unit = runBlocking {
+        var requestedUrl: String? = null
+        val delegate = mockk<HttpSource>(relaxed = true) {
+            every { versionId } returns 1
+            every { lang } returns "en"
+            coEvery { fetchRelatedMangaList(any()) } answers {
+                requestedUrl = firstArg<SManga>().url
+                listOf(
+                    SManga.create().apply { url = "/doujinshi/rel-456.html" },
+                    SManga.create().apply { url = "https://www.hitomi.la/imageset/rel-789.html?x=1#f" },
+                    SManga.create().apply { url = "/not/a/hitomi/url" },
+                )
+            }
+        }
+        val source = Hitomi(delegate, mockk<Context>(relaxed = true))
+
+        val related = source.fetchRelatedMangaList(
+            SManga.create().apply { url = "https://hitomi.la/galleries/123.html" },
+        )
+
+        requestedUrl shouldBe "/manga/gallery-123.html"
+        related.map { it.url } shouldBe listOf(
+            "https://hitomi.la/galleries/456.html",
+            "https://hitomi.la/galleries/789.html",
+            "/not/a/hitomi/url",
+        )
+    }
+
+    @Test
+    fun `get manga update translates delegate input and preserves lazy canonicalized related`(): Unit = runBlocking {
+        var requestedUrl: String? = null
+        var relatedInvoked = false
+        val delegate = mockk<HttpSource>(relaxed = true) {
+            every { versionId } returns 1
+            every { lang } returns "en"
+            coEvery { getMangaUpdate(any(), any(), false, true) } answers {
+                val input = firstArg<SManga>()
+                requestedUrl = input.url
+                SMangaUpdate(
+                    input,
+                    { emptyList() },
+                    {
+                        relatedInvoked = true
+                        listOf(
+                            SManga.create().apply { url = "/cosplay/related-456.html" },
+                        )
+                    },
+                )
+            }
+        }
+        val source = Hitomi(delegate, mockk<Context>(relaxed = true))
+
+        val update = source.getMangaUpdate(
+            SManga.create().apply { url = "https://hitomi.la/galleries/123.html" },
+            emptyList(),
+            fetchDetails = false,
+            fetchChapters = true,
+        )
+
+        requestedUrl shouldBe "/manga/gallery-123.html"
+        update.manga().url shouldBe "https://hitomi.la/galleries/123.html"
+        relatedInvoked shouldBe false
+        update.related!!().single().url shouldBe "https://hitomi.la/galleries/456.html"
+        relatedInvoked shouldBe true
     }
 
     @Test
@@ -137,17 +257,23 @@ class HitomiSourceUrlTest {
         functionBody(source, "override suspend fun getLatestUpdates(")
             .shouldContainSource("""canonicalizeMangasPage\(""")
         functionBody(source, "override suspend fun mapUrlToMangaUrl(")
-            .shouldContainSource("""HitomiSearchMetadata\.canonicalUrlOrNull\(""")
+            .shouldContainSource("""HitomiUrl\.canonicalUrlOrNull\(""")
         functionBody(source, "override fun cleanMangaUrl(")
-            .shouldContainSource("""HitomiSearchMetadata\.canonicalUrlOrNull\(""")
+            .shouldContainSource("""HitomiUrl\.canonicalUrlOrNull\(""")
         functionBody(source, "override fun getMangaUrl(")
-            .shouldContainSource("""HitomiSearchMetadata\.canonicalUrlOrNull\(""")
+            .shouldContainSource("""HitomiUrl\.canonicalUrlOrNull\(""")
         val update = functionBody(source, "override suspend fun getMangaUpdate(")
         update.shouldContainSource("""withDelegateGalleryUrl\(\)""")
         update.shouldContainSource("""update\.manga\(\)""")
-        update.shouldContainSource("""HitomiSearchMetadata\.canonicalUrl\(details\.url\)""")
+        update.shouldContainSource("""update\.related""")
+        update.shouldContainSource("""withCanonicalGalleryUrl\(\)""")
         functionBody(source, "private fun SManga.withDelegateGalleryUrl(")
             .shouldContainSource("""delegateGalleryUrl\(url\)""")
+        functionBody(source, "fun delegateGalleryUrl(url: String)")
+            .shouldContainSource("""HitomiUrl\.delegateGalleryUrl\(url\)""")
+        val related = functionBody(source, "override suspend fun fetchRelatedMangaList(")
+        related.shouldContainSource("""withDelegateGalleryUrl\(\)""")
+        related.shouldContainSource("""withCanonicalGalleryUrl\(\)""")
     }
 
     private fun functionBody(source: String, signature: String): String {

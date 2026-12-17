@@ -15,9 +15,11 @@ import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchItemResult
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchViewModel
 import komikun.titlefilter.TitleFilterPreferences
 import komikun.titlefilter.TitleFilterSearch
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.repository.SourceCategoryRepository
 import tachiyomi.domain.source.service.SourceManager
 
@@ -53,6 +55,15 @@ class MigrateSearchViewModel(
     interface Factory : ManualViewModelAssistedFactory {
         fun create(mangaId: Long): MigrateSearchViewModel
     }
+
+    // KUN -->
+    /**
+     * Migration search keeps the exact source row: a Hitomi-family favorite under another language
+     * is a different entry to merge into, so it must not replace the result row.
+     */
+    override fun subscribeManga(initialManga: Manga): Flow<Manga?> =
+        getManga.subscribe(initialManga.url, initialManga.source)
+    // KUN <--
 
     private val migrationSources by lazy { sourcePreferences.migrationSources.get() }
 

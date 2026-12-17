@@ -28,6 +28,27 @@ interface MangaRepository {
 
     fun getMangaByUrlAndSourceIdAsFlow(url: String, sourceId: Long): Flow<Manga?>
 
+    // KUN -->
+    /**
+     * The user's favourite among [sourceIds] whose stored URL matches [url], preferring the row
+     * under [preferredSourceId] and otherwise the lowest id. Hitomi source ids canonicalise [url]
+     * before the exact lookup; any non-Hitomi call stays an exact string match. Returns null when
+     * [sourceIds] is empty or no matching row is a favourite.
+     */
+    suspend fun getFavoriteMangaByUrlAndSourceIds(
+        url: String,
+        sourceIds: List<Long>,
+        preferredSourceId: Long,
+    ): Manga?
+
+    /** Reactive form of [getFavoriteMangaByUrlAndSourceIds]; emits null when nothing matches. */
+    fun getFavoriteMangaByUrlAndSourceIdsAsFlow(
+        url: String,
+        sourceIds: List<Long>,
+        preferredSourceId: Long,
+    ): Flow<Manga?>
+    // KUN <--
+
     suspend fun getFavorites(): List<Manga>
 
     suspend fun getReadMangaNotInLibrary(): List<Manga>

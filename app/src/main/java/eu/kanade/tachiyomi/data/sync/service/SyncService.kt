@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.sync.normalizeHitomiIdentity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -228,6 +229,13 @@ abstract class SyncService(
 
         val localMangaListSafe = localMangaList.orEmpty()
         val remoteMangaListSafe = remoteMangaList.orEmpty()
+
+        // KUN -->
+        // Normalize Hitomi identity on both sides before keying, so a legacy URL or the old in-app
+        // source id merges with its canonical entry and the output carries the canonical identity.
+        localMangaListSafe.forEach { it.normalizeHitomiIdentity() }
+        remoteMangaListSafe.forEach { it.normalizeHitomiIdentity() }
+        // KUN <--
 
         logcat(LogPriority.DEBUG, logTag) {
             "Starting merge. Local list size: ${localMangaListSafe.size}, Remote list size: ${remoteMangaListSafe.size}"

@@ -10,8 +10,11 @@ import dev.zacsweers.metro.SingleIn
 import exh.metadata.metadata.syMetadata
 import exh.source.EH_SOURCE_ID
 import exh.source.EXH_SOURCE_ID
+import komikun.hitomi.HitomiIdentity
+import komikun.hitomi.HitomiUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
@@ -85,17 +88,67 @@ class MangaRepositoryImpl(
             .subscribeToOne()
     }
 
+    // KUN -->
     override suspend fun getMangaByUrlAndSourceId(url: String, sourceId: Long): Manga? {
-        return database.mangaQueries
-            .getMangaByUrlAndSource(sourceId, url, MangaMapper::mapManga)
+        val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(sourceId, url)
+        val exact = database.mangaQueries
+            .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
             .awaitAsOneOrNull()
+        if (exact != null || !HitomiIdentity.isHitomiSourceId(sourceId)) return exact
+        // Rows written before URL canonicalisation (e.g. a legacy backup restore) can still carry
+        // a non-canonical Hitomi URL, so match them by gallery identity in a deterministic order.
+        return database.mangaQueries
+            .getBySource(sourceId, MangaMapper::mapManga)
+            .awaitAsList()
+            .sortedBy { it.id }
+            .firstOrNull { HitomiUrl.canonicalUrl(it.url) == canonicalUrl }
     }
 
     override fun getMangaByUrlAndSourceIdAsFlow(url: String, sourceId: Long): Flow<Manga?> {
+        val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(sourceId, url)
         return database.mangaQueries
-            .getMangaByUrlAndSource(sourceId, url, MangaMapper::mapManga)
+            .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
             .subscribeToOneOrNull()
     }
+
+    override suspend fun getFavoriteMangaByUrlAndSourceIds(
+        url: String,
+        sourceIds: List<Long>,
+        preferredSourceId: Long,
+    ): Manga? {
+        if (sourceIds.isEmpty()) return null
+        return database.mangaQueries
+            .getFavoriteByUrlAndSourceIds(
+                remoteUrl = canonicalFavoriteLookupUrl(url, sourceIds, preferredSourceId),
+                sourceIds = sourceIds,
+                preferredSourceId = preferredSourceId,
+                mapper = MangaMapper::mapManga,
+            )
+            .awaitAsOneOrNull()
+    }
+
+    override fun getFavoriteMangaByUrlAndSourceIdsAsFlow(
+        url: String,
+        sourceIds: List<Long>,
+        preferredSourceId: Long,
+    ): Flow<Manga?> {
+        if (sourceIds.isEmpty()) return flowOf(null)
+        return database.mangaQueries
+            .getFavoriteByUrlAndSourceIds(
+                remoteUrl = canonicalFavoriteLookupUrl(url, sourceIds, preferredSourceId),
+                sourceIds = sourceIds,
+                preferredSourceId = preferredSourceId,
+                mapper = MangaMapper::mapManga,
+            )
+            .subscribeToOneOrNull()
+    }
+
+    private fun canonicalFavoriteLookupUrl(
+        url: String,
+        sourceIds: List<Long>,
+        preferredSourceId: Long,
+    ): String = HitomiUrl.canonicalizeUrlForSources(sourceIds + preferredSourceId, url)
+    // KUN <--
 
     override suspend fun getFavorites(): List<Manga> {
         return database.mangaQueries
@@ -321,9 +374,12 @@ class MangaRepositoryImpl(
     ): List<Manga> {
         return database.transactionWithResult {
             manga.map {
+                // KUN -->
+                val remoteUrl = HitomiUrl.canonicalizeUrlForSource(it.source, it.url)
+                // KUN <--
                 database.mangaQueries.insertNetworkManga(
                     sourceId = it.source,
-                    remoteUrl = it.url,
+                    remoteUrl = remoteUrl,
                     // SY -->
                     remoteTitle = it.ogTitle,
                     remoteArtist = it.ogArtist,
@@ -373,9 +429,33 @@ class MangaRepositoryImpl(
         database.transaction {
             mangaUpdates.forEach { value ->
                 with(value) {
+                    // KUN -->
+                    val sourceValue = source
+                    val urlValue = url
+                    var writeSource = sourceValue
+                    var writeUrl = urlValue
+                    if (sourceValue != null || urlValue != null) {
+                        val existing = database.mangaQueries
+                            .getMangaById(id, MangaMapper::mapManga)
+                            .awaitAsOneOrNull()
+                        val effectiveSource = sourceValue ?: existing?.source
+                        if (urlValue != null && effectiveSource != null) {
+                            writeUrl = HitomiUrl.canonicalizeUrlForSource(effectiveSource, urlValue)
+                        }
+                        if (sourceValue != null) {
+                            writeSource = HitomiIdentity.normalizeSourceId(sourceValue)
+                            if (urlValue == null && effectiveSource != null) {
+                                existing?.url?.let { existingUrl ->
+                                    val canonical = HitomiUrl.canonicalizeUrlForSource(effectiveSource, existingUrl)
+                                    if (canonical != existingUrl) writeUrl = canonical
+                                }
+                            }
+                        }
+                    }
+                    // KUN <--
                     database.mangaQueries.update(
-                        source = source,
-                        url = url,
+                        source = writeSource,
+                        url = writeUrl,
                         userFavoriteAtSet = favorite != null,
                         userFavoriteAt = if (favorite == true) dateAdded else null,
                         lastUpdate = lastUpdate,

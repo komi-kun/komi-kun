@@ -131,7 +131,10 @@ class RecommendsViewModel(
     @Composable
     fun getManga(initialManga: Manga): androidx.compose.runtime.State<Manga> {
         return produceState(initialValue = initialManga) {
-            getManga.subscribe(initialManga.url, initialManga.source)
+            // KUN -->
+            // Hitomi-family sources share one favorite identity across language sources.
+            getManga.subscribeForMembership(initialManga.url, initialManga.source)
+                // KUN <--
                 .filterNotNull()
                 .collectLatest { manga ->
                     value = manga
