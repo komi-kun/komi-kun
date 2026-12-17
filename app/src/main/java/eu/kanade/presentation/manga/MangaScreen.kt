@@ -64,6 +64,7 @@ import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import eu.kanade.domain.manga.model.PagePreview
 import eu.kanade.presentation.browse.RelatedMangaTitle
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
@@ -82,6 +83,7 @@ import eu.kanade.presentation.manga.components.PagePreviews
 import eu.kanade.presentation.manga.components.RelatedMangasRow
 import eu.kanade.presentation.manga.components.SearchMetadataChips
 import eu.kanade.presentation.util.formatChapterNumber
+import eu.kanade.tachiyomi.data.coil.ChapterThumbnailImage
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
@@ -121,6 +123,7 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaCover
+import tachiyomi.domain.manga.model.asMangaCover
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -160,7 +163,9 @@ fun MangaScreen(
     onFilterButtonClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -179,7 +184,7 @@ fun MangaScreen(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
@@ -373,7 +378,9 @@ private fun MangaScreenSmallImpl(
     onFilterClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -392,7 +399,7 @@ private fun MangaScreenSmallImpl(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
@@ -669,7 +676,9 @@ private fun MangaScreenSmallImpl(
                                 state,
                                 onMetadataViewerClicked,
                             ) {
-                                onSearch(it, false)
+                                // KUN -->
+                                onSearch(it, false, false)
+                                // KUN <--
                             }
                         }
                     }
@@ -797,6 +806,7 @@ private fun MangaScreenSmallImpl(
                         downloadProgressProvider = downloadProgressProvider,
                         onChapterSelected = onChapterSelected,
                         onChapterSwipe = onChapterSwipe,
+                        thumbnailRatio = state.chapterThumbnailRatio,
                     )
                 }
             }
@@ -827,7 +837,9 @@ private fun MangaScreenLargeImpl(
     onFilterButtonClicked: () -> Unit,
     onRefresh: () -> Unit,
     onContinueReading: () -> Unit,
-    onSearch: (query: String, global: Boolean) -> Unit,
+    // KUN -->
+    onSearch: (query: String, global: Boolean, titleDerived: Boolean) -> Unit,
+    // KUN <--
 
     // For cover dialog
     onCoverClicked: () -> Unit,
@@ -846,7 +858,7 @@ private fun MangaScreenLargeImpl(
     onMergedSettingsClicked: () -> Unit,
     onMergeClicked: () -> Unit,
     onMergeWithAnotherClicked: () -> Unit,
-    onOpenPagePreview: (Int) -> Unit,
+    onOpenPagePreview: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     previewsRowCount: Int,
     // SY <--
@@ -1100,7 +1112,9 @@ private fun MangaScreenLargeImpl(
                             state,
                             onMetadataViewerClicked,
                         ) {
-                            onSearch(it, false)
+                            // KUN -->
+                            onSearch(it, false, false)
+                            // KUN <--
                         }
                         // SY <--
                         ExpandableMangaDescription(
@@ -1224,6 +1238,7 @@ private fun MangaScreenLargeImpl(
                                 downloadProgressProvider = downloadProgressProvider,
                                 onChapterSelected = onChapterSelected,
                                 onChapterSwipe = onChapterSwipe,
+                                thumbnailRatio = state.chapterThumbnailRatio,
                             )
                         }
                     }
@@ -1290,6 +1305,7 @@ private fun LazyListScope.sharedChapterItems(
     downloadProgressProvider: (chapterId: Long) -> Int,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
+    thumbnailRatio: Float,
 ) {
     items(
         items = chapters,
@@ -1351,6 +1367,14 @@ private fun LazyListScope.sharedChapterItems(
                     // SY -->
                     sourceName = item.sourceName,
                     // SY <--
+                    thumbnail = if (manga.showChapterThumbnail) {
+                        item.chapter.thumbnail
+                            ?.let { ChapterThumbnailImage(manga.source, it.url) }
+                            ?: manga.asMangaCover()
+                    } else {
+                        null
+                    },
+                    thumbnailRatio = thumbnailRatio,
                     read = item.chapter.read,
                     bookmark = item.chapter.bookmark,
                     selected = item.selected,

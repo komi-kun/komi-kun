@@ -24,10 +24,12 @@ import tachiyomi.domain.backup.model.RestoredMergeSettings
 import tachiyomi.domain.backup.model.RestoredMergedEntry
 import tachiyomi.domain.backup.repository.RestoreRepository
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.model.ContentAccess
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.download.service.OrphanedDownloadCleaner
 import tachiyomi.domain.history.model.History
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaUserInfoUpdate
 import tachiyomi.domain.manga.model.toMangaUserInfoUpdate
@@ -175,7 +177,12 @@ class RestoreRepositoryImpl(
         if (restoreCategories && categoryIds != null) {
             if (categoryIds.isNotEmpty() && incomingIsNewerOrEqual) {
                 mangaRepository.setMangaCategories(manga.id, categoryIds)
-            } else if (categoryIds.isEmpty() && isSync && incomingIsStrictlyNewer) {
+            } else if (
+                categoryIds.isEmpty() && isSync && entry.replacesCategories &&
+                (dbManga == null || dbManga.version < entry.manga.version)
+            ) {
+                // At the same version the server may hold a copy uploaded before this device synced
+                // its categories, so an equal version keeps the local categories.
                 mangaRepository.setMangaCategories(manga.id, emptyList())
             }
         }
@@ -307,6 +314,17 @@ class RestoreRepositoryImpl(
             ogStatus = newer.ogStatus,
             // KUN <--
             // SY <--
+            altTitles = newer.altTitles,
+            banner = newer.banner,
+            language = newer.language,
+            originalLanguage = newer.originalLanguage,
+            contentRating = newer.contentRating,
+            rating = newer.rating,
+            preferredReadingMode = newer.preferredReadingMode,
+            externalLinks = newer.externalLinks,
+            extraInfo = newer.extraInfo,
+            trackers = newer.trackers,
+            stats = newer.stats,
             initialized = this.initialized || newer.initialized,
             version = newer.version,
             // SY -->
@@ -334,7 +352,7 @@ class RestoreRepositoryImpl(
             description = manga.ogDescription,
             genre = manga.ogGenre,
             title = manga.ogTitle,
-            status = manga.ogStatus,
+            status = MangaStatus.fromCode(manga.ogStatus.toInt()),
             thumbnailUrl = manga.ogThumbnailUrl,
             // SY <--
             userFavoriteAtSet = true,
@@ -360,6 +378,17 @@ class RestoreRepositoryImpl(
             // the existing timestamp so it does not look like a fresh favorite change.
             favoriteModifiedAt = if (isSync) manga.favoriteModifiedAt else null,
             // KUN <--
+            remoteAltTitles = manga.altTitles,
+            remoteBanner = manga.banner,
+            remoteLanguage = manga.language,
+            remoteContentRating = manga.contentRating,
+            remoteRating = manga.rating,
+            remoteReadingMode = manga.preferredReadingMode?.code?.toLong(),
+            remoteOriginalLanguage = manga.originalLanguage,
+            remoteExternalLinks = manga.externalLinks,
+            remoteExtraInfo = manga.extraInfo,
+            remoteTrackers = manga.trackers,
+            remoteStats = manga.stats,
         )
         return manga
     }
@@ -379,11 +408,22 @@ class RestoreRepositoryImpl(
             remoteDescription = manga.ogDescription,
             remoteGenre = manga.ogGenre,
             remoteTitle = manga.ogTitle,
-            remoteStatus = manga.ogStatus,
+            remoteStatus = MangaStatus.fromCode(manga.ogStatus.toInt()),
             remoteCover = manga.ogThumbnailUrl,
             // SY <--
             remoteUpdateStrategy = manga.updateStrategy,
             remoteMemo = manga.memo,
+            remoteAltTitles = manga.altTitles,
+            remoteBanner = manga.banner,
+            remoteLanguage = manga.language,
+            remoteContentRating = manga.contentRating,
+            remoteRating = manga.rating,
+            remoteReadingMode = manga.preferredReadingMode?.code?.toLong(),
+            remoteOriginalLanguage = manga.originalLanguage,
+            remoteExternalLinks = manga.externalLinks,
+            remoteExtraInfo = manga.extraInfo,
+            remoteTrackers = manga.trackers,
+            remoteStats = manga.stats,
             userFavoriteAt = if (manga.favorite) manga.dateAdded else null,
             userNotes = manga.notes,
             userReaderFlags = manga.viewerFlags,
@@ -579,8 +619,16 @@ class RestoreRepositoryImpl(
                     mangaId = chapter.mangaId,
                     remoteUrl = chapter.url,
                     remoteName = chapter.name,
-                    remoteScanlator = chapter.scanlator,
-                    remoteChapterNumber = chapter.chapterNumber,
+                    remoteScanlators = chapter.scanlators,
+                    remoteVolume = chapter.volume,
+                    remoteNumber = chapter.number,
+                    remoteLanguage = chapter.language,
+                    remoteContentAccess = chapter.contentAccess.code.toLong(),
+                    remoteUnlockAt = (chapter.contentAccess as? ContentAccess.Scheduled)?.unlockAt,
+                    remoteNote = chapter.note,
+                    remoteThumbnail = chapter.thumbnail,
+                    remoteStats = chapter.stats,
+                    remoteHasMusic = chapter.hasMusic,
                     remoteDateUpload = chapter.dateUpload,
                     remoteOrder = chapter.sourceOrder,
                     remoteMemo = chapter.memo,
@@ -618,8 +666,16 @@ class RestoreRepositoryImpl(
                     // clear a stale scanlator. dateFetch is gated by isSync so an ordinary restore of
                     // an older backup cannot move the Updates feed chronology backwards.
                     name = chapter.name,
-                    scanlator = chapter.scanlator,
-                    chapterNumber = chapter.chapterNumber,
+                    remoteScanlators = chapter.scanlators,
+                    remoteVolume = chapter.volume,
+                    remoteNumber = chapter.number,
+                    remoteLanguage = chapter.language,
+                    remoteContentAccess = chapter.contentAccess.code.toLong(),
+                    remoteUnlockAt = (chapter.contentAccess as? ContentAccess.Scheduled)?.unlockAt,
+                    remoteNote = chapter.note,
+                    remoteThumbnail = chapter.thumbnail,
+                    remoteStats = chapter.stats,
+                    remoteHasMusic = chapter.hasMusic,
                     dateFetch = if (isSync) chapter.dateFetch else null,
                     // KUN <--
                     chapterId = chapter.id,
@@ -912,6 +968,7 @@ class RestoreRepositoryImpl(
                     mangaId = mergeMangaId,
                     chapterSortMode = settings.chapterSortMode.toLong(),
                     infoMangaId = infoMangaId,
+                    copyReadState = settings.copyReadState,
                 )
             }
         }

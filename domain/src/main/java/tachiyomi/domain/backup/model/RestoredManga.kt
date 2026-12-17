@@ -20,6 +20,8 @@ data class RestoredManga(
     val mergeSettings: RestoredMergeSettings? = null,
     // KMK/SY <--
     // KUN -->
+    /** Whether [categoryIds] is every category of the entry, so an empty list on a newer copy means it has none. */
+    val replacesCategories: Boolean = false,
     /**
      * Whether the payload carried the custom-info section at all. `true` with every override of
      * [manga] null means the user cleared every override and a winning restore may remove them
@@ -61,5 +63,6 @@ data class RestoredMergeSettings(
     val chapterSortMode: Int,
     val infoMangaUrl: String,
     val infoMangaSourceId: Long,
+    val copyReadState: Boolean,
 )
 // SY <--

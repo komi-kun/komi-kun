@@ -60,6 +60,7 @@ import exh.eh.EHentaiUpdateWorker
 import exh.pref.DelegateSourcePreferences
 import exh.source.ExhPreferences
 import komikun.download.FilteredDownloadCleanupService
+import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import mihon.core.dictionary.di.DictionaryBindings
@@ -257,6 +258,12 @@ interface AppGraph : ViewModelGraph {
     // The single dictionary/OCR opt-in (`pref_dictionary_ocr_enabled`): the setup surfaces, the
     // settings master switches, the navigation filter and every runtime gate read this one instance.
     val dictionaryOcrPreferences: DictionaryOcrPreferences
+    // KUN <--
+
+    // KUN -->
+    // Search-title filtering (browse/search, tracker search, the manga long-press menu) shares one
+    // graph-scoped instance so every call site reads the same global and per-source preferences.
+    val titleFilterPreferences: TitleFilterPreferences
     // KUN <--
 
     val json: Json

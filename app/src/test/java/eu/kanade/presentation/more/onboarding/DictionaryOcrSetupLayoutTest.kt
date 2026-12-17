@@ -52,15 +52,16 @@ class DictionaryOcrSetupLayoutTest {
     fun `source guard - InfoScreen scrolls its content slot`() {
         val infoScreen = source(INFO_SCREEN)
 
-        // `content()` is invoked from inside that scrolling Column (not from a sibling), which is
-        // exactly what hands the body an infinite maximum height.
-        val scroll = Regex("""verticalScroll\s*\(\s*rememberScrollState\s*\(\s*\)\s*\)""").find(infoScreen)
-        val contentCall = Regex("""\bcontent\s*\(\s*\)""").find(infoScreen)
+        // `content()` is invoked from inside that scrolling container (not from a sibling), which is
+        // exactly what hands the body an infinite maximum height. InfoScreen delegates to
+        // LazyInfoScreen, whose LazyColumn renders the content slot.
+        val scroll = Regex("""(?:verticalScroll\s*\(\s*rememberScrollState\s*\(\s*\)\s*\)|LazyColumn\s*\()""").find(infoScreen)
+        val contentCall = Regex("""\bcontent\s*\(\s*\)""").findAll(infoScreen).lastOrNull()
         if (scroll == null) {
-            fail("expected InfoScreen's content slot to be a verticalScroll(rememberScrollState())")
+            fail("expected InfoScreen's content slot to be a scrolling LazyColumn or verticalScroll")
         }
         if (contentCall == null || contentCall.range.first <= scroll.range.first) {
-            fail("expected `content()` to be invoked after the content slot's verticalScroll")
+            fail("expected `content()` to be invoked after the content slot's scroll container")
         }
     }
 

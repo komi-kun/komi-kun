@@ -886,9 +886,9 @@ class MigrationTest {
 
                 driver.execute(
                     null,
-                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized) " +
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, remote_memo, user_notes, user_reader_flags, user_chapter_flags, state_cover_last_modified, state_chapter_fetch_interval, state_initialized, remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers, remote_stats) " +
                         "VALUES (1,100,'https://fresh','Fresh',0,0," +
-                        "CAST('{\"tachiyomi.sy.metadata\":{\"uploader\":\"u\",\"tags\":[],\"titles\":[]}}' AS BLOB),'',0,0,0,0,0)",
+                        "CAST('{\"tachiyomi.sy.metadata\":{\"uploader\":\"u\",\"tags\":[],\"titles\":[]}}' AS BLOB),'',0,0,0,0,0,'[]','[]','[]','{}','{}')",
                     0,
                 ).await()
 
@@ -905,6 +905,186 @@ class MigrationTest {
         }
     }
 
+    // KUN -->
+    /**
+     * `72.sqm` (Mihon's tachiyomix 1.7 source API migration) rewrites the legacy Komikku/SY rows:
+     * comma-separated genres become JSON arrays, source languages map to their BCP-47 stand-ins,
+     * the single scanlator becomes a JSON list, and numeric chapter numbers become the source-style
+     * text (`10.1`, `3`, `-2`, unknown NULL). It must also carry the fork's SY columns across the
+     * table rebuild and leave the views usable.
+     */
+    @Test
+    fun `migration from version 71 converts tachiyomix 1_7 rows and keeps fork columns`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-tachiyomix-72-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                populateOldSchema(driver)
+                // Stop at 71 (before 72.sqm runs): the pre-migration columns are still here.
+                Database.Schema.migrate(driver, 49L, 71L).await()
+
+                // Explicit pre-72 rows: the seed's genre is JSON-shaped and cannot stand in for the
+                // fork's comma-separated adapter format.
+                driver.execute(
+                    null,
+                    "INSERT INTO source(id, name, language) " +
+                        "VALUES (101, 'All', 'all'), (102, 'Other', 'other'), (103, 'Upper', 'EN')",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_genre, remote_status, " +
+                        "remote_update_strategy, remote_memo, user_favorite_at, user_notes, user_reader_flags, " +
+                        "user_chapter_flags, state_chapter_fetch_interval, state_initialized, last_modified_at, " +
+                        "version, is_syncing, favorite_modified_at, user_title, user_genre, user_status) VALUES " +
+                        "(700, 100, 'https://tachi700', 'Tachi 700', 'Action, Comedy', 0, 0, CAST('{}' AS BLOB), " +
+                        "1500000000000, '', 0, 0, 0, 1, 1700000000, 7, 0, 1600000000, 'Edited', 'Drama, Romance', 7), " +
+                        "(701, 101, 'https://tachi701', 'Tachi 701', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "1500000000001, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL), " +
+                        "(702, 102, 'https://tachi702', 'Tachi 702', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "NULL, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL), " +
+                        "(703, 103, 'https://tachi703', 'Tachi 703', NULL, 0, 0, CAST('{}' AS BLOB), " +
+                        "NULL, '', 0, 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_scanlator, " +
+                        "remote_chapter_number, remote_date_upload, remote_order, remote_memo, user_read, " +
+                        "user_bookmark, user_last_page_read, state_date_fetch, last_modified_at, version, is_syncing) VALUES " +
+                        "(7001, 700, 'https://c7001', 'Ch 1', 'Group', 10.1, 1400000000000, 1, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000001, 3, 1), " +
+                        "(7002, 700, 'https://c7002', 'Ch 2', NULL, 3.0, 1400000000000, 2, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000002, 4, 0), " +
+                        "(7003, 700, 'https://c7003', 'Ch 3', '', -1.0, 1400000000000, 3, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000003, 5, 0), " +
+                        "(7004, 700, 'https://c7004', 'Ch 4', '  ', -2.0, 1400000000000, 4, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000004, 6, 0), " +
+                        "(7005, 701, 'https://c7005', 'Ch 5', 'Group', 10.1, 1400000000000, 5, CAST('{}' AS BLOB), 0, 0, 0, 1600000000000, 1700000005, 7, 0)",
+                    0,
+                ).await()
+
+                Database.Schema.migrate(driver, 71L, Database.Schema.version).await()
+
+                // Genres become JSON arrays, including the user's edited genre.
+                driver.scalarString("SELECT remote_genre FROM manga WHERE id = 700") shouldBe """["Action","Comedy"]"""
+                driver.scalarString("SELECT user_genre FROM manga WHERE id = 700") shouldBe """["Drama","Romance"]"""
+                driver.scalarLong("SELECT json_array_length(remote_genre) FROM manga WHERE id = 700") shouldBe 2
+                driver.scalarLong("SELECT count(*) FROM manga WHERE id = 701 AND remote_genre IS NULL") shouldBe 1
+
+                // Source languages map to the app's BCP-47 stand-ins and are lowercased on the manga.
+                driver.scalarString("SELECT language FROM source WHERE id = 100") shouldBe "en"
+                driver.scalarString("SELECT language FROM source WHERE id = 101") shouldBe "mul"
+                driver.scalarString("SELECT language FROM source WHERE id = 102") shouldBe "und"
+                driver.scalarString("SELECT language FROM source WHERE id = 103") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 700") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 701") shouldBe "mul"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 702") shouldBe "und"
+                driver.scalarString("SELECT remote_language FROM manga WHERE id = 703") shouldBe "en"
+
+                // The single scanlator becomes a JSON list; NULL and blank become the empty list.
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7001") shouldBe """["Group"]"""
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7002") shouldBe "[]"
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7003") shouldBe "[]"
+                driver.scalarString("SELECT remote_scanlators FROM chapter WHERE id = 7004") shouldBe "[]"
+
+                // Numeric chapter numbers are written as a source would: decimals keep their value,
+                // whole numbers drop `.0`, unknown becomes NULL and -2 is preserved on purpose.
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7001") shouldBe "10.1"
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7002") shouldBe "3"
+                driver.scalarLong("SELECT count(*) FROM chapter WHERE id = 7003 AND remote_number IS NULL") shouldBe 1
+                driver.scalarString("SELECT remote_number FROM chapter WHERE id = 7004") shouldBe "-2"
+
+                // New columns get their defaults, and chapters inherit their manga's language.
+                driver.scalarLong("SELECT remote_content_access FROM chapter WHERE id = 7001") shouldBe 0
+                driver.scalarString("SELECT remote_stats FROM chapter WHERE id = 7001") shouldBe "{}"
+                driver.scalarLong("SELECT remote_has_music FROM chapter WHERE id = 7001") shouldBe 0
+                driver.scalarString("SELECT remote_language FROM chapter WHERE id = 7001") shouldBe "en"
+                driver.scalarString("SELECT remote_language FROM chapter WHERE id = 7005") shouldBe "mul"
+
+                // Fork (SY) columns survive the table rebuilds untouched.
+                driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 700") shouldBe 1700000000
+                driver.scalarLong("SELECT version FROM manga WHERE id = 700") shouldBe 7
+                driver.scalarLong("SELECT is_syncing FROM manga WHERE id = 700") shouldBe 0
+                driver.scalarLong("SELECT favorite_modified_at FROM manga WHERE id = 700") shouldBe 1600000000
+                driver.scalarString("SELECT user_title FROM manga WHERE id = 700") shouldBe "Edited"
+                driver.scalarLong("SELECT user_status FROM manga WHERE id = 700") shouldBe 7
+                driver.scalarLong("SELECT last_modified_at FROM chapter WHERE id = 7001") shouldBe 1700000001
+                driver.scalarLong("SELECT version FROM chapter WHERE id = 7001") shouldBe 3
+                driver.scalarLong("SELECT is_syncing FROM chapter WHERE id = 7001") shouldBe 1
+
+                // The recreated views still read the migrated data.
+                driver.scalarLong("SELECT count(*) FROM libraryView WHERE id = 700") shouldBe 1
+                driver.scalarLong("SELECT totalCount FROM libraryView WHERE id = 700") shouldBe 4
+                driver.scalarLong("SELECT count(*) FROM updatesView WHERE mangaId = 700") shouldBe 4
+                driver.foreignKeyViolations() shouldBe 0
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
+    // KUN -->
+    /**
+     * Ported SY commits 23cdd4381d and 17fc66c7b8 live in 73.sqm and 74.sqm (renumbered because the
+     * fork's 54.sqm is unrelated). Upgrading past them must add the merge column and the chapter
+     * indexes without depending on a rebuild.
+     */
+    @Test
+    fun `migrations 73 and 74 add the merge column and chapter indexes`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-indexes-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                Database.Schema.migrate(driver, 49L, 73L).await()
+                driver.columnCount("merge", "copy_read_state") shouldBe 0
+                ("merged_entry_manga_id_index" in driver.indexList("merged_entry").map { it.first }) shouldBe false
+                ("chapter_remote_url_index" in driver.indexList("chapter").map { it.first }) shouldBe false
+                ("chapter_manga_id_last_modified_at_index" in driver.indexList("chapter").map { it.first }) shouldBe false
+
+                Database.Schema.migrate(driver, 73L, Database.Schema.version).await()
+
+                driver.columnCount("merge", "copy_read_state") shouldBe 1
+                ("merged_entry_manga_id_index" in driver.indexList("merged_entry").map { it.first }) shouldBe true
+                ("chapter_remote_url_index" in driver.indexList("chapter").map { it.first }) shouldBe true
+                ("chapter_manga_id_last_modified_at_index" in driver.indexList("chapter").map { it.first }) shouldBe true
+
+                // The index names alone would pass if an index pointed at the wrong columns; check
+                // their actual column order and compare them with a freshly created schema.
+                val expectedColumns = mapOf(
+                    "merged_entry_manga_id_index" to listOf("manga_id"),
+                    "chapter_remote_url_index" to listOf("remote_url"),
+                    "chapter_manga_id_last_modified_at_index" to listOf("manga_id", "last_modified_at"),
+                )
+                expectedColumns.forEach { (index, columns) ->
+                    driver.indexColumns(index) shouldBe columns
+                    driver.indexSql(index) shouldBe "CREATE INDEX $index ON " +
+                        if (index == "merged_entry_manga_id_index") {
+                            "merged_entry(manga_id)"
+                        } else if (index == "chapter_remote_url_index") {
+                            "chapter(remote_url)"
+                        } else {
+                            "chapter(manga_id, last_modified_at)"
+                        }
+                }
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    expectedColumns.keys.forEach { index ->
+                        driver.indexColumns(index) shouldBe fresh.indexColumns(index)
+                        driver.indexSql(index) shouldBe fresh.indexSql(index)
+                    }
+                } finally {
+                    fresh.close()
+                }
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
+    // KUN -->
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",
@@ -931,6 +1111,21 @@ class MigrationTest {
         },
         0,
     ).value
+
+    private fun SqlDriver.indexColumns(index: String): List<String> = executeQuery(
+        null,
+        "SELECT name FROM pragma_index_info('$index') ORDER BY seqno",
+        { cursor ->
+            val columns = mutableListOf<String>()
+            while (cursor.next().value) columns += cursor.getString(0)!!
+            QueryResult.Value<List<String>>(columns.toList())
+        },
+        0,
+    ).value
+
+    private fun SqlDriver.indexSql(index: String): String? = scalarString(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = '$index'",
+    )?.trimEnd(';')
     // KUN <--
 
     private fun populateOldSchema(driver: SqlDriver) = runBlocking {

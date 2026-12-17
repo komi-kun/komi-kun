@@ -1187,7 +1187,11 @@ class ReaderViewModel(
 
         return try {
             source.getChapterUrl(chapter.toSChapter())
-        } catch (e: Exception) {
+            // KMK -->
+            // Throwable, not Exception: an Error from the extension (TODO(), a class missing from the app) would crash
+            // the reader when sharing the chapter or opening it in WebView
+        } catch (e: Throwable) {
+            // KMK <--
             logcat(LogPriority.ERROR, e)
             null
         }

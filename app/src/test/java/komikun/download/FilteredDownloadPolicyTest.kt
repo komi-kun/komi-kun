@@ -33,7 +33,7 @@ class FilteredDownloadPolicyTest {
         mangaId = MANGA_ID,
         read = read,
         bookmark = bookmark,
-        scanlator = scanlator,
+        scanlators = listOfNotNull(scanlator),
     )
 
     private fun hidden(

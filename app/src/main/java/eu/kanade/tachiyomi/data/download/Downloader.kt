@@ -532,7 +532,9 @@ class Downloader(
                     throw Exception(context.stringResource(MR.strings.page_list_empty_error))
                 }
                 // Don't trust index from source
-                val reIndexedPages = pages.mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
+                val reIndexedPages = pages.mapIndexed { index, page ->
+                    Page(index, page.url, page.imageUrl, page.musicKey)
+                }
                 download.pages = reIndexedPages
                 reIndexedPages
             }
@@ -547,7 +549,7 @@ class Downloader(
 
             // Start downloading images, consider we can have downloaded images already
             coroutineScope {
-                pageList.forEach { page ->
+                pageList.forEachIndexed { index, page ->
                     slots.acquire()
                     // Released on completion, since a page canceled before it starts never runs its body
                     launch(Dispatchers.IO) {
@@ -564,7 +566,7 @@ class Downloader(
                         // KUN -->
                         // Recognise on the session's own scope/permit, so it overlaps the remaining
                         // downloads and never holds a download slot.
-                        val downloadedPage = getOrDownloadImage(page, download, tmpDir, dataSaver)
+                        val downloadedPage = getOrDownloadImage(page, index + 1, download, tmpDir, dataSaver)
                         if (downloadedPage != null) inlineOcr?.submit(page, downloadedPage)
                         // KUN <--
                         notifier.onProgressChange(download)
@@ -687,6 +689,7 @@ class Downloader(
      * Gets the image from the filesystem if it exists or downloads it otherwise.
      *
      * @param page the page to download.
+     * @param pageNumber the position of the page in the chapter, from 1.
      * @param download the download of the page.
      * @param tmpDir the temporary directory of the download.
      */
@@ -697,6 +700,7 @@ class Downloader(
     // the whole chapter `ERROR`.
     private suspend fun getOrDownloadImage(
         page: Page,
+        pageNumber: Int,
         download: Download,
         tmpDir: UniFile,
         dataSaver: DataSaver,
@@ -707,7 +711,7 @@ class Downloader(
         }
 
         val digitCount = (download.pages?.size ?: 0).toString().length.coerceAtLeast(3)
-        val filename = "%0${digitCount}d".format(Locale.ENGLISH, page.number)
+        val filename = "%0${digitCount}d".format(Locale.ENGLISH, pageNumber)
 
         // Try to find the image file
         val imageFile = tmpDir.listFiles()?.firstOrNull {
@@ -722,10 +726,13 @@ class Downloader(
                     ?: downloadImage(page, download.source, tmpDir, filename, dataSaver)
             }
 
-            // When the page is ready, set page path, progress (just in case) and status
-            page.uri = file.uri
+            // When the page is ready, set progress (just in case) and status
             page.progress = 100
             page.status = Page.State.Ready
+            // KUN -->
+            // Keep the file uri on the page for callers/tests that still inspect it.
+            page.uri = file.uri
+            // KUN <--
             // Handed back so the inline OCR run reads the bytes just written, not the chapter.
             file
         } catch (e: Throwable) {

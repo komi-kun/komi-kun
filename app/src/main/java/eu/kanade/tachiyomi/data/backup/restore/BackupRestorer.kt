@@ -114,7 +114,23 @@ class BackupRestorer(
      */
     private var sourceMapping: Map<Long, String> = emptyMap()
 
-    suspend fun restore(uri: Uri, options: RestoreOptions) {
+    // KUN -->
+    private var replacesMangaCategories = false
+    private var savedSearchOrderComplete = true
+    // KUN <--
+
+    suspend fun restore(
+        uri: Uri,
+        options: RestoreOptions,
+        // KUN -->
+        replacesMangaCategories: Boolean = false,
+        savedSearchOrderComplete: Boolean = true,
+        // KUN <--
+    ) {
+        // KUN -->
+        this.replacesMangaCategories = restoreReplacesMangaCategories(isSync, options, replacesMangaCategories)
+        this.savedSearchOrderComplete = savedSearchOrderComplete
+        // KUN <--
         val startTime = System.currentTimeMillis()
 
         restoreFromFile(uri, options)
@@ -240,7 +256,7 @@ class BackupRestorer(
             .filter {
                 sourceManager.get(it.sourceId) == null && stubSourceRepository.getStubSource(it.sourceId) == null
             }
-            .forEach { stubSourceRepository.upsertStubSource(it.sourceId, lang = "", name = it.name) }
+            .forEach { stubSourceRepository.upsertStubSource(it.sourceId, language = it.language, name = it.name) }
     }
 
     context(scope: CoroutineScope)
@@ -270,7 +286,9 @@ class BackupRestorer(
         // KMK <--
     ) = launch {
         ensureActive()
-        savedSearchRestorer.restoreSavedSearches(backupSavedSearches)
+        // KUN -->
+        savedSearchRestorer.restoreSavedSearches(backupSavedSearches, orderIsComplete = savedSearchOrderComplete)
+        // KUN <--
         // KMK -->
         feedRestorer.restoreFeeds(backupFeeds)
         // KMK <--
@@ -360,6 +378,7 @@ class BackupRestorer(
                         restoreTracking,
                         restoreHistory,
                         restoreCustomInfo,
+                        replacesCategories = replacesMangaCategories,
                     )
                     // KUN <--
                     true
@@ -384,6 +403,7 @@ class BackupRestorer(
                                 restoreTracking,
                                 restoreHistory,
                                 restoreCustomInfo,
+                                replacesCategories = replacesMangaCategories,
                             )
                             // KUN <--
                         } catch (e: Exception) {
@@ -504,3 +524,8 @@ class BackupRestorer(
         return File("")
     }
 }
+
+// KUN -->
+internal fun restoreReplacesMangaCategories(isSync: Boolean, options: RestoreOptions, requested: Boolean): Boolean =
+    isSync && options.categories && requested
+// KUN <--

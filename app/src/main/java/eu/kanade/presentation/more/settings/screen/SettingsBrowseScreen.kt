@@ -19,11 +19,15 @@ import mihon.core.navigation.ExtensionStoresRoute
 import mihon.core.navigation.LocalNavigator
 import mihon.core.navigation.SavedSearchesRoute
 import mihon.core.navigation.SourceCategoryRoute
+import mihon.core.navigation.TitleFilterPatternsRoute
+import mihon.core.navigation.TitleFilterSourceOverridesRoute
 import mihon.domain.extension.interactor.GetExtensionStoreCountAsFlow
 import mihon.domain.extension.model.ContentWarning
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.manga.model.ContentRating
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kun.KUNMR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
@@ -43,6 +47,10 @@ data object SettingsBrowseScreen : SearchableSettings {
 
         val sourcePreferences = remember { context.appGraph.sourcePreferences }
         val getExtensionStoreCountAsFlow = remember { context.appGraph.getExtensionStoreCountAsFlow }
+        // KUN -->
+        val titleFilterPreferences = remember { context.appGraph.titleFilterPreferences }
+        val titleFilterConfig = titleFilterPreferences.globalConfig()
+        // KUN <--
 
         val reposCount by getExtensionStoreCountAsFlow().collectAsState(0)
 
@@ -165,6 +173,40 @@ data object SettingsBrowseScreen : SearchableSettings {
                     ),
                 ),
             ),
+            // KUN -->
+            Preference.PreferenceGroup(
+                title = stringResource(KUNMR.strings.pref_title_filter_title),
+                preferenceItems = listOf(
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = titleFilterPreferences.stripLeadingBrackets,
+                        title = stringResource(KUNMR.strings.pref_title_filter_strip_leading_brackets),
+                        subtitle = stringResource(KUNMR.strings.pref_title_filter_strip_leading_brackets_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = titleFilterPreferences.stripTrailingBrackets,
+                        title = stringResource(KUNMR.strings.pref_title_filter_strip_trailing_brackets),
+                        subtitle = stringResource(KUNMR.strings.pref_title_filter_strip_trailing_brackets_summary),
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(KUNMR.strings.pref_title_filter_patterns),
+                        subtitle = stringResource(
+                            KUNMR.strings.pref_title_filter_patterns_summary,
+                            titleFilterConfig.patterns.size,
+                        ),
+                        onClick = {
+                            navigator.push(TitleFilterPatternsRoute(sourceId = null))
+                        },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(KUNMR.strings.pref_title_filter_source_overrides),
+                        subtitle = stringResource(KUNMR.strings.pref_title_filter_source_overrides_summary),
+                        onClick = {
+                            navigator.push(TitleFilterSourceOverridesRoute)
+                        },
+                    ),
+                ),
+            ),
+            // KUN <--
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.pref_category_extensions),
                 preferenceItems = listOf(
@@ -188,6 +230,25 @@ data object SettingsBrowseScreen : SearchableSettings {
                             if (added.any { it != ContentWarning.SAFE }) {
                                 (context as FragmentActivity).authenticate(
                                     title = context.stringResource(MR.strings.pref_allowed_content_warnings),
+                                )
+                            } else {
+                                true
+                            }
+                        },
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = sourcePreferences.maxContentRating,
+                        entries = mapOf(
+                            ContentRating.Everyone to stringResource(MR.strings.content_rating_everyone),
+                            ContentRating.Teen to stringResource(MR.strings.content_rating_teen),
+                            ContentRating.Mature to stringResource(MR.strings.content_rating_mature),
+                            ContentRating.Adults to stringResource(MR.strings.content_rating_adults),
+                        ),
+                        title = stringResource(MR.strings.pref_max_content_rating),
+                        onValueChanged = { newValue ->
+                            if (newValue > sourcePreferences.maxContentRating.get()) {
+                                (context as FragmentActivity).authenticate(
+                                    title = context.stringResource(MR.strings.pref_max_content_rating),
                                 )
                             } else {
                                 true

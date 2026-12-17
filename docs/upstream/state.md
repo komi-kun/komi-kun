@@ -6,32 +6,40 @@ history: update it when the position or the outstanding item changes, and keep
 
 ## 1. Position
 
-Verified against the remotes on **2026-12-09** (each head recorded as of that date):
+Verified against the remotes on **2026-12-17** (each head recorded as of that date):
 
 | Ref | Commit | Committer date |
 |---|---|---|
-| fork `master` | `79689c92c4` (contains the 2026-11 sync `34ad08dc14`) | 2026-12-08 |
-| `mihon/main` | `0ea2a8a7f9` | 2026-12-08 |
-| `tachiyomiSY/master` | `012985ecf9` | 2026-12-08 |
-| `komikku/master` | `a4e8a62831` | 2026-12-07 |
+| fork `master` | `2d0595bff8` (contains the 2026-11 sync `34ad08dc14` and the 2026-12 sync #120–#123) | 2026-12-09 |
+| `mihon/main` | `e432937015` | 2026-12-16 |
+| `tachiyomiSY/master` | `17fc66c7b8` | 2026-12-16 |
+| `komikku/master` | `d8119342ea` | 2026-12-11 |
 
 **The 2026-11 sync has landed.** `chore/upstream-sync-2026-11` was **squash-merged** into `master` as
 `34ad08dc14` ("chore: forward the upstream chain and port Navigation 3 (#116)", 2026-11-29), on top of
-`74ab61d574`; it is an ancestor of `master` `79689c92c4`. Only the squash is in `master` — the branch's
+`74ab61d574`; it is an ancestor of `master` `2d0595bff8`. Only the squash is in `master` — the branch's
 individual commits are not ancestors, so their rows are `O` in `cherrypick_log.md` by content, not by
 ancestry.
 
-The current work is the branch `chore/upstream-sync-2026-12`, based on `master` `79689c92c4` (§2.2).
-Generated against `master`, the branch's Mihon and SY rows are **hand-marked** in the log (the window is
-not in `master` yet, so the script cannot see the picks); for the branch itself the log is generated with
-`--target chore/upstream-sync-2026-12`. `in history as mihon` cannot fire either way, because
-`mihon/main` is not an ancestor of `master` (vendored history). What does fire for a merged port is
-`hash of`: its `(cherry picked from commit <sha>)` trailer reaches `master` when the port message carried
-it. A blank row is therefore never evidence that a change is missing — adjudicate presence by content, per
-"Verify presence by content, not by the log" in the `upstream-port` skill, and never from the Status
-column alone.
+**The 2026-12 sync has landed.** `chore/upstream-sync-2026-12` was **squash-merged** into `master` as
+`a51b9a6543` ("chore: upstream sync 2026-12 (#120)", 2026-12-09), on top of `79689c92c4`. It moved the
+ported heads from baseline mihon `f8e30a8608` → `0ea2a8a7f9`, tachiyomiSY `5c77cad303` → `012985ecf9`
+and komikku `15610e67e4` → `a4e8a62831`. Same-day follow-ups on `master` were PR #121 `bbf8e94bbe`
+(deferred items, including komikku `e1622b99af` as a `Partial` port and `b32a72ab35` as `O`), PR #122
+`d5a3d8585a` (immersion deps sync) and PR #123 `2d0595bff8` (SY metadata→memo `dc7fe8dedb` as `O`,
+migration `71.sqm`).
 
-## 2. Windows — 2026-11 (landed) and 2026-12 (in review)
+The open work is the branch `chore/upstream-sync-2026-12b`, based on `master` `2d0595bff8` (§2.3).
+`cherrypick_log.md` is generated with `--target chore/upstream-sync-2026-12b` for this branch: the
+window is not in `master` yet, so the script cannot see the picks against `master`, while on the branch
+its `hash of` detector sees the picks whose commits carry the `(cherry picked from commit <sha>)`
+trailer. `in history as mihon` cannot fire either way, because `mihon/main` is not an ancestor of
+`master` (vendored history). What does fire for a merged port is `hash of`: its trailer reaches `master`
+when the port message carried it (the #120 squash carries its 117 upstream trailers). A blank row is
+therefore never evidence that a change is missing — adjudicate presence by content, per "Verify presence
+by content, not by the log" in the `upstream-port` skill, and never from the Status column alone.
+
+## 2. Windows — 2026-11, 2026-12 and 2026-12b
 
 ### 2.1 The 2026-11-27 window — landed as `34ad08dc14`
 
@@ -82,14 +90,15 @@ window is `fd572f012a` (PR #102), and the three rows it deferred landed in `29d6
 `219fcf5bbf` are **not** ancestors of `master`, so those rows are `O` in `cherrypick_log.md` by content,
 not by ancestry, and nothing in them is reopened here.
 
-### 2.2 The 2026-12 window — `chore/upstream-sync-2026-12`
+### 2.2 The 2026-12 window — landed as `a51b9a6543`
 
 Based on `master` `79689c92c4`: **100+ upstream commits** — the Mihon, TachiyomiSY and Komikku picks
 since the last sync, each with its `(cherry picked from commit …)` trailer — interleaved with fork-native
-adaptation, spotless and log commits (114 commits over `79689c92c4` before this documentation change;
-115 including it, per `git rev-list --count 79689c92c4..HEAD`). `cherrypick_log.md`'s new window (the 210 upstream commits
-surfaced since the 2026-11-29 snapshot) is fully audited — every new row carries a status and an
-`AI checked 2026-12-09` note:
+adaptation, spotless and log commits (114 commits over `79689c92c4` before the documentation change;
+115 including it, per `git rev-list --count 79689c92c4..HEAD`), squash-merged into `master` as
+`a51b9a6543` ("chore: upstream sync 2026-12 (#120)", 2026-12-09). `cherrypick_log.md`'s new window (the
+210 upstream commits surfaced since the 2026-11-29 snapshot) is fully audited — every new row carries a
+status and an `AI checked 2026-12-09` note:
 
 | Upstream | rows | `O` | `?` | `X` |
 |---|--:|--:|--:|--:|
@@ -111,6 +120,39 @@ identity filter keeps out of `cherrypick_log.md`, so they have no row.)
   `@ProtoNumber(11001)` (upstream SY's `items`) — upstream TachiyomiSY's own numbers, kept so a
   SyncYomi server that implements SY's schema sees all three (see `AGENTS.md` → "Backup protobuf
   field numbers").
+
+The `dc7fe8dedb` deferral in §5.1 was later resolved by PR #123 `2d0595bff8`, which ported it as `O`
+(SY metadata folded into the memo, migration `71.sqm`).
+
+### 2.3 The 2026-12b window — `chore/upstream-sync-2026-12b`
+
+Based on `master` `2d0595bff8`: **68 new upstream rows** — mihon 32, tachiyomiSY 15, komikku 21,
+after the Renovate filter excludes 15 Renovate-authored commits in the same ranges (mihon 3,
+komikku 12, including komikku `3c20b27c2e`). All are audited with an `AI checked 2026-12-17` note:
+**41 ported** as 41 upstream picks (each with its `(cherry picked from commit …)` trailer) plus 2
+formatting follow-ups (`59d4f9f988`, `47b79514bc`) — the upstream-sync branch tip `03a936670a`
+(before the later integration merge) has **47** commits over `2d0595bff8`: 41 upstream picks,
+2 formatting follow-ups, 2 review-fix commits and 2 docs commits —
+**24 already present** in the fork, and **3 `X`** (`e432937015`, `01ef70abfd`, `d8119342ea`, §5). No
+new row is `?` or blank, and there are no substantive deferrals.
+
+- SQLDelight migrations: `72.sqm` is the tachiyomix 1.7 schema rebuild (mihon `f8d0357e2b`, upstream
+  `22.sqm` renumbered), preserving the fork's SY/KUN columns, triggers and views; `73.sqm` adds the
+  merged `copy_read_state` column and index (SY `23cdd4381d`, upstream `54.sqm`); `74.sqm` adds the
+  chapter-update indexes (SY `17fc66c7b8`, upstream `54.sqm`).
+- Backup protobuf: Mihon's new fields are `BackupManga` `114-127`, `BackupChapter` `14-25`,
+  `BackupSource` `3`, plus the new `BackupExternalLink` / `BackupExtraInfo` models (tachiyomix 1.7;
+  `AGENTS.md` now records Mihon ownership as `1-25`, `100-127`). SY's `BackupSavedSearch.order` = `5`
+  and `BackupMergeSettings.copyReadState` = `4` keep their own SY model numbering.
+- `source-api`: the old online `ResolvableSource` is kept alongside the new root-level API so existing
+  extensions keep compiling.
+- Adaptations: the SyncYomi known-fields/categories port is merged into the fork's
+  `CapabilityProbe`/`SyncManager`; Lanraragi TANK native previews are merged with the KMK delegation;
+  global search is adapted to the fork's ViewModels; `AdaptiveSheet` switches to `ModalBottomSheet`
+  with the tablet sheet follow-ups (`29947eb09a`, `41b409b3ac`, `8fe05991c8`); chapter thumbnails are
+  adapted to the fork's `MangaCoverFetcher`; the failing-extension `Throwable` handling is adapted
+  across the fork ViewModels; the komikku state-based text fields / `SliderState` page preview changes
+  are picked as `91f2daaccf` (with `47b79514bc`) and `20c7af75dd`.
 
 ## 3. PR #80 — `chore/upstream-port-2026-10` (landed)
 
@@ -137,16 +179,22 @@ landed later as `29d651b880` (PR #105, §2).
   `source-local/`) is recorded in `cherrypick_log.md`'s note on those rows — treat that note as
   authoritative rather than this prose; the earlier "53"/"50" disagreement came from counting only
   `app/` versus a stale total.
-- **Dependency rows still behind `mihon/main` `0ea2a8a7f9`.** Every one is Renovate-authored, so
+- **Dependency rows still behind `mihon/main` `e432937015`.** Every one is Renovate-authored, so
   `config.json`'s identity filter keeps them out of the log — they have to be read from the catalogs, not
   from `cherrypick_log.md`. The fork pins its own versions and is deliberately behind the current
-  `mihon/main` on: Gradle 9.9.2 (mihon 9.9.3), AGP 9.5.2 (9.5.3), Kotlin 2.4.21 (2.5.0), metro 1.6.0
+  `mihon/main` on: Gradle 9.9.2 (mihon 9.9.4), AGP 9.5.2 (9.5.3), Kotlin 2.4.21 (2.5.0), metro 1.6.0
   (1.6.1), `compose-bom` 2026.11.01 (2026.12.00), `conscrypt-android` 2.5.3 (2.10.0), `firebase-bom`
-  34.15.0 (35.2.0), `google-services` 4.5.0 (4.6.0), `jsoup` 1.23.2 (1.24.1) and `androidx-webkit` 1.16.0
-  (1.18.0). `spotless` 8.12.0 and `navigation3` 1.2.2 are level. The versions the 2026-11 window landed
-  (Gradle 9.9.2, spotless 8.12.0, AGP 9.5.2, metro 1.6.0, lifecycle 2.11.1, `compose-bom` 2026.11.01,
-  `navigation3` 1.2.2) were level at `mihon/main` `f8e30a8608`; `mihon/main` has since advanced on the
-  first five.
+  34.15.0 (35.3.0), `google-services` 4.5.0 (4.6.0), `jsoup` 1.23.2 (1.24.1), `androidx-webkit` 1.16.0
+  (1.18.0), `coil` 3.5.0 (3.7.0), `aboutLibraries` 15.0.3 (15.3.0), `image-decoder` 17 (18),
+  `materialKolor` 5.0.0-alpha07 (5.0.1) and `markdown` 0.39.2 (0.46.0). `spotless` 8.12.0,
+  `navigation3` 1.2.2, `lifecycle` 2.11.1, `okhttp` 5.5.1 and `sqldelight` 2.4.1 are level. The
+  versions the 2026-11 window landed (Gradle 9.9.2, spotless 8.12.0, AGP 9.5.2, metro 1.6.0,
+  lifecycle 2.11.1, `compose-bom` 2026.11.01, `navigation3` 1.2.2) were level at `mihon/main`
+  `f8e30a8608`; `mihon/main` has since advanced on Gradle, AGP, metro and `compose-bom` (Gradle 9.9.4
+  `786a041f90`, `coil` 3.7.0 `09dc01dfb6` and `firebase-bom` 35.3.0 `503dfcbc7f` are the new upstream
+  Renovate commits in this window, kept out of the log by the identity filter; komikku's Renovate rows
+  — e.g. `android.gradle` 9.4.1 `a877f16a9a`, `compose-bom` 2026.12.00 `d693ee5e0e`, Gradle 9.8.2
+  `1b2f792515`, `materialKolor` 5.0.1 `2f0c649612` — are excluded the same way).
 - **webgpuviewer fork AAR.** `32eb14c763`, `ede052af17`, `70c73c728b` and the two `imagedecoder` bumps are not
   picks: the fork vendors its own `komi-kun/webgpuviewer` AAR in `maven/` and tracks it through the
   `immersion-deps-sync` skill, so Maven bumps upstream do not apply.
@@ -175,11 +223,18 @@ Each already carries a note in `cherrypick_log.md`; the reasons are:
   `versionCode` 83 and ships nightlies, so neither is a pick.
 - `7a5632c013` and `e8977b4a66` ("Keep tab badges visible…" and its revert): the pair cancels out, and the
   fork keeps the re-applied version that landed as `b19c8abeba` / `2e3ea2a3f5`.
+- `e432937015` (mihon, "Rewrite the agent instructions"): upstream's own `AGENTS.md`, not this fork's
+  guide (same class as `4df41cef63`); the fork's guide is komi-kun-specific.
+- `01ef70abfd` (komikku, "Stop a burst of transactions from deadlocking Dispatchers.IO"): the fork has
+  no `AndroidDatabaseHandler` / transaction dispatcher; it uses `sqldelight-androidx-driver` 0.2.2.
+- `d8119342ea` (komikku, pull-request skill): the upstream repo's `.claude/skills/pull-request` skill;
+  the fork has no such skill or layout.
 
 ### 5.1 This sync's deferrals (2026-12)
 
-The 51 non-`O` rows of the 2026-12 window (§2.2) — 15 `?` and 36 `X` — grouped by reason; each carries
-an `AI checked 2026-12-09` note in `cherrypick_log.md`:
+The 51 rows that were not `O` at the 2026-12 review (§2.2) — 15 `?` and 36 `X` — grouped by reason;
+each carries an `AI checked 2026-12-09` note in `cherrypick_log.md` (`dc7fe8dedb` was updated on
+2026-12-17 after PR #123 ported it):
 
 - **Dependency / tooling (11 `X` + 25 Renovate).** The fork pins its own, so these are not picks:
   `692fac7c94`, `0bc04f2123`, `e303b2c901` (mihon tooling/CI), `2c3fd3509b`, `a7d9aca6f4`,
@@ -209,12 +264,14 @@ an `AI checked 2026-12-09` note in `cherrypick_log.md`:
   `f688c2278f` — **need a decision** if the fork ever adopts the SY-placement layout or rewrites the
   script, so re-open them then rather than re-litigating now.
 
-A follow-up PR on branch `chore/upstream-deferred-2026-12` has now handled the 14 remaining `?` deferrals
-above — the 15th, `776c4e7b00`, already landed as `O` in PR #120 — and `cherrypick_log.md` records the
-final disposition on each row: one `Partial` port (`e1622b99af`, whose retry-of-a-failed-decode invariant
-was taken into the KUN `HttpPageLoader.retryPage` while its per-page lock and permit stay fork-native),
-`b32a72ab35` confirmed already present and marked `O`, and the remaining 12 SKIP (fork-ahead, fork-owned,
-or test / formatting churn).
+PR #121 `bbf8e94bbe` ("chore: upstream deferred items 2026-12", from branch
+`chore/upstream-deferred-2026-12`) landed the 14 remaining `?` deferrals above — the 15th, `776c4e7b00`,
+already landed as `O` in PR #120 — and `cherrypick_log.md` records the final disposition on each row:
+one `Partial` port (`e1622b99af`, whose retry-of-a-failed-decode invariant was taken into the KUN
+`HttpPageLoader.retryPage` while its per-page lock and permit stay fork-native), `b32a72ab35` confirmed
+already present and marked `O`, and the remaining 12 SKIP (fork-ahead, fork-owned, or test / formatting
+churn). PR #123 `2d0595bff8` then ported `dc7fe8dedb` (SY metadata→memo, migration `71.sqm`), which is
+recorded `O` in the log; the `FlatMetadata` deferral text above describes what stood at #120.
 
 ## 6. `library_removal` is redundant — the fork's removal sync came first
 

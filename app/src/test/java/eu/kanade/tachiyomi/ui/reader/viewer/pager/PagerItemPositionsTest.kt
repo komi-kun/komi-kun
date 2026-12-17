@@ -175,7 +175,7 @@ class PagerItemPositionsTest {
 
     private fun chapterAndUnloadedNext(): Pair<ReaderChapter, ReaderChapter> {
         val current = chapter(id = 1, number = 2.0, pageCount = 4)
-        val next = ReaderChapter(Chapter.create().copy(id = 2, chapterNumber = 1.0))
+        val next = ReaderChapter(Chapter.create().copy(id = 2, number = "1"))
         return current to next
     }
 
@@ -186,7 +186,7 @@ class PagerItemPositionsTest {
     }
 
     private fun chapter(id: Long, number: Double, pageCount: Int): ReaderChapter {
-        val chapter = ReaderChapter(Chapter.create().copy(id = id, chapterNumber = number))
+        val chapter = ReaderChapter(Chapter.create().copy(id = id, number = number.toString()))
         chapter.state = ReaderChapter.State.Loaded(pageList(chapter, pageCount))
         return chapter
     }
