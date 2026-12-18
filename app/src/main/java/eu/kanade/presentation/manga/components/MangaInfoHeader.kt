@@ -750,7 +750,16 @@ private fun ColumnScope.MangaContentInfo(
         DropdownMenuItem(
             text = { Text(text = stringResource(KMR.strings.action_library_search)) },
             onClick = {
-                librarySearch(searchSelected)
+                // KUN -->
+                librarySearch(
+                    TitleFilterUi.librarySearchQuery(
+                        selectedQuery = searchSelected,
+                        title = title,
+                        sourceId = source.id,
+                        preferences = context.appGraph.titleFilterPreferences,
+                    ),
+                )
+                // KUN <--
                 showMenu = false
             },
         )
@@ -799,7 +808,11 @@ private fun ColumnScope.MangaContentInfo(
                     tagSelected = title
                     searchSelected = title
                     // KUN -->
-                    filteredTitle = context.appGraph.titleFilterPreferences.filter(title, source.id)
+                    filteredTitle = TitleFilterUi.filteredTitle(
+                        title = title,
+                        sourceId = source.id,
+                        preferences = context.appGraph.titleFilterPreferences,
+                    )
                     // KUN <--
                     showMenu = true
                     // KMK <--

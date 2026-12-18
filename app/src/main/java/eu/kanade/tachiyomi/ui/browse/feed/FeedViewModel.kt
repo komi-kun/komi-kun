@@ -22,12 +22,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -333,15 +335,29 @@ class FeedViewModel(
                     }
 
                     val result = withIOContext {
+                        val localMangas = page
+                            .map { it.toDomainManga(itemUI.source!!.id) }
+                            .distinctBy { it.url }
+                            .let { networkToLocalManga(it) }
+                        // KMK -->
+                        // KUN -->
+                        // Resolve membership before filtering so a Hitomi favourite filed under
+                        // another language source is hidden too.
+                        val visible = if (!hideInLibraryFeedItems.get()) {
+                            localMangas
+                        } else {
+                            val shown = mutableListOf<DomainManga>()
+                            for (manga in localMangas) {
+                                val resolved = getManga.awaitForMembership(manga.url, manga.source) ?: manga
+                                if (!resolved.favorite) shown += manga
+                            }
+                            shown
+                        }
+                        // KUN <--
                         itemUI.copy(
-                            results = page
-                                .map { it.toDomainManga(itemUI.source!!.id) }
-                                .distinctBy { it.url }
-                                .let { networkToLocalManga(it) }
-                                // KMK -->
-                                .filter { !hideInLibraryFeedItems.get() || !it.favorite },
-                            // KMK <--
+                            results = visible,
                         )
+                        // KMK <--
                     }
 
                     mutableState.update { state ->
@@ -371,16 +387,22 @@ class FeedViewModel(
         }.getOrElse { FilterList() }
     }
 
+    // KUN -->
+    /**
+     * Membership stream used by [getManga]: a Hitomi-family source resolves across the family, and
+     * a missing row falls back to the current listing row instead of retaining a stale one.
+     */
+    internal fun membershipFlow(initialManga: DomainManga): Flow<DomainManga> =
+        getManga.subscribeForMembership(initialManga.url, initialManga.source)
+            .map { it ?: initialManga }
+
     @Composable
     fun getManga(initialManga: DomainManga): State<DomainManga> {
         return produceState(initialValue = initialManga) {
-            getManga.subscribe(initialManga.url, initialManga.source)
-                .collectLatest { manga ->
-                    if (manga == null) return@collectLatest
-                    value = manga
-                }
+            membershipFlow(initialManga).collectLatest { value = it }
         }
     }
+    // KUN <--
     // KUN -->
     // No onCleared() needed: Dispatchers.IO.limitedParallelism requires no explicit shutdown.
     // KUN <--
