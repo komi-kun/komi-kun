@@ -795,6 +795,18 @@ SELECT * FROM manga WHERE source_id = :sourceId;
 -- which canonicalize each row's URL in Kotlin (rows written before canonicalisation still match).
 getBySourceIds:
 SELECT * FROM manga WHERE source_id IN :sourceIds;
+
+-- Legacy aliases of one Hitomi gallery under a source: rows whose stored URL still carries the same
+-- gallery id (`-<id>.html` or `/<id>.html`, any case, possibly followed by a query/fragment or a
+-- trailing slash). Narrowed in SQL so a canonical lookup whose exact row is missing does not map
+-- every row of the source; the caller still verifies the canonical identity and the ranking.
+getHitomiLegacyCandidates:
+SELECT * FROM manga
+WHERE source_id = :sourceId
+AND (
+    lower(remote_url) LIKE :slashPattern
+    OR lower(remote_url) LIKE :dashPattern
+);
 -- KUN <--
 
 getAll:

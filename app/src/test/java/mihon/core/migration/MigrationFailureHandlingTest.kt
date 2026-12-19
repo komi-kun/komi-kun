@@ -12,8 +12,10 @@ import kotlin.time.Duration.Companion.seconds
  * The migration runner must fail closed: a failed migration stops normal downstream migrations so
  * they never run against a half-migrated database, and the persisted progress only advances to the
  * last successful normal migration so the failed one (and the pending ones after it) are retried on
- * the next launch. A failure return value and a thrown exception are both failures. Repair
- * migrations explicitly opt out of the stop and still run, without turning the run into a success.
+ * the next launch. A failure return value and a thrown exception are both failures; an `isAlways`
+ * migration's `false` return is the documented "disabled" answer, while an exception there fails the
+ * run too. Repair migrations explicitly opt out of the stop and still run, without turning the run
+ * into a success.
  */
 class MigrationFailureHandlingTest {
 
@@ -331,6 +333,105 @@ class MigrationFailureHandlingTest {
             stored shouldBe 93
         }
     }
+
+    @Test
+    fun `a throwing always-run migration fails the upgrade and stops normal migrations until retried`() =
+        runBlocking<Unit> {
+            val executed = mutableListOf<String>()
+            val progress = mutableListOf<Int>()
+            var stored = 85
+            var completed = 0
+            var failAlways = true
+            val migrations = listOf(
+                migration(Migration.ALWAYS) {
+                    executed += "always"
+                    if (failAlways) error("setup failed") else true
+                },
+                migration(86f) {
+                    executed += "86"
+                    true
+                },
+                migration(87f) {
+                    executed += "87"
+                    true
+                },
+                migration(93f, runsAfterFailure = true) {
+                    executed += "93"
+                    true
+                },
+            )
+            suspend fun launch(): Boolean {
+                val factory = MigrationJobFactory(
+                    MigrationContext(dryrun = false, previousVersion = stored),
+                    Migrator.scope,
+                ) { version ->
+                    progress += version
+                    stored = version
+                }
+                val strategy = MigrationStrategyFactory(factory) {
+                    stored = 93
+                    completed++
+                }.create(old = stored, new = 93)
+                return strategy(migrations).await()
+            }
+
+            // A thrown setup error is a failure, not the "feature disabled" false answer: normal
+            // migrations do not run against the half-set-up state and no version is persisted.
+            launch() shouldBe false
+            executed shouldContainExactly listOf("always", "93")
+            progress shouldBe emptyList()
+            stored shouldBe 85
+            completed shouldBe 0
+
+            executed.clear()
+            failAlways = false
+            launch() shouldBe true
+            executed shouldContainExactly listOf("always", "86", "87", "93")
+            progress shouldContainExactly listOf(86, 87)
+            stored shouldBe 93
+            eventually(2.seconds) { completed shouldBe 1 }
+        }
+
+    @Test
+    fun `a throwing always-run migration fails a fresh install and stores the target only on retry`() =
+        runBlocking<Unit> {
+            val executed = mutableListOf<String>()
+            var stored = 0
+            var completed = 0
+            var failAlways = true
+            val migrations = listOf(
+                migration(Migration.ALWAYS) {
+                    executed += "always"
+                    if (failAlways) error("setup failed") else true
+                },
+                migration(86f) { true },
+            )
+            suspend fun launch(): Boolean {
+                val factory = MigrationJobFactory(
+                    MigrationContext(dryrun = false, previousVersion = stored),
+                    Migrator.scope,
+                ) { version ->
+                    stored = version
+                }
+                val strategy = MigrationStrategyFactory(factory) {
+                    stored = 93
+                    completed++
+                }.create(old = 0, new = 93)
+                return strategy(migrations).await()
+            }
+
+            launch() shouldBe false
+            executed shouldContainExactly listOf("always")
+            stored shouldBe 0
+            completed shouldBe 0
+
+            executed.clear()
+            failAlways = false
+            launch() shouldBe true
+            executed shouldContainExactly listOf("always")
+            stored shouldBe 93
+            eventually(2.seconds) { completed shouldBe 1 }
+        }
 
     @Test
     fun `a shared version group is not persisted until its last migration succeeds`() {

@@ -530,4 +530,70 @@ class HitomiBackupCoalescingTest {
         val union = coalesceHitomiBackupMangas(listOf(stale, winner), completeChapterList = false).single()
         assertEquals(listOf("/c1", "/c2"), union.chapters.map { it.url })
     }
+
+    @Test
+    fun `merge settings fall back to a lower-authority duplicate when the winner carries none`() {
+        val staleSettings = BackupMergeSettings(
+            chapterSortMode = 9,
+            infoMangaUrl = "/info",
+            infoMangaSourceId = 1L,
+            copyReadState = true,
+        )
+        val winner = BackupManga(
+            source = delegated,
+            url = canonical,
+            version = 5,
+            lastModifiedAt = 100,
+        )
+        val stale = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacyUrl,
+            version = 2,
+            lastModifiedAt = 20,
+            mergeSettings = staleSettings,
+        )
+
+        assertEquals(
+            staleSettings,
+            coalesceHitomiBackupMangas(listOf(winner, stale)).single().mergeSettings,
+        )
+
+        // With settings nowhere the merged entry has none either.
+        val staleWithoutSettings = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacyUrl,
+            version = 2,
+            lastModifiedAt = 20,
+        )
+        assertEquals(
+            null,
+            coalesceHitomiBackupMangas(listOf(winner, staleWithoutSettings)).single().mergeSettings,
+        )
+    }
+
+    @Test
+    fun `hitomi duplicate identity count matches the entries coalescing drops`() {
+        val identities = listOf(
+            delegated to canonical,
+            HitomiIdentity.OLD_SOURCE_ID to legacyUrl,
+            delegated to canonical,
+            english to canonical,
+            english to "/manga/other-slug-123.html",
+            42L to "/same",
+            42L to "/same",
+        )
+
+        assertEquals(3, countHitomiDuplicateIdentities(identities))
+
+        val entries = listOf(
+            BackupManga(source = delegated, url = canonical, version = 5, lastModifiedAt = 100),
+            BackupManga(source = HitomiIdentity.OLD_SOURCE_ID, url = legacyUrl, version = 2, lastModifiedAt = 20),
+            BackupManga(source = delegated, url = canonical, version = 5, lastModifiedAt = 100),
+            BackupManga(source = english, url = canonical, version = 5, lastModifiedAt = 100),
+            BackupManga(source = english, url = "/manga/other-slug-123.html", version = 5, lastModifiedAt = 100),
+            BackupManga(source = 42L, url = "/same", version = 5, lastModifiedAt = 100),
+            BackupManga(source = 42L, url = "/same", version = 5, lastModifiedAt = 100),
+        )
+        assertEquals(entries.size - 3, coalesceHitomiBackupMangas(entries).size)
+    }
 }

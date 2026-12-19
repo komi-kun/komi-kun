@@ -5,6 +5,7 @@ import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
+import eu.kanade.tachiyomi.data.sync.mangaTombstoneKey
 import exh.EXHMigrations
 import exh.source.MERGED_SOURCE_ID
 import komikun.hitomi.HitomiIdentity
@@ -198,8 +199,14 @@ class MangaRestorer(
             if (preservedNextUpdate != null) update.apply { nextUpdate = preservedNextUpdate } else update
         }
         // KUN -->
-        // A restored chapter is live locally again: cancel any queued raw/canonical Hitomi chapter
-        // tombstone so the next sync cannot delete the chapter we just restored.
+        // A restored manga or chapter is live locally again: cancel any queued raw/canonical Hitomi
+        // tombstone so the next sync cannot delete what we just restored. A restore is explicit, so
+        // it cancels even a tombstone newer than the restored copy (backup timestamps can be older).
+        val restoredMangaKeys = entries.map { entry ->
+            val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
+            mangaTombstoneKey(source, url)
+        }
+        syncPreferences.cancelDeletedManga(restoredMangaKeys)
         val restoredChapterKeys = entries.flatMap { entry ->
             val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
             entry.chapters.map { chapterTombstoneKey(source, url, it.url) }

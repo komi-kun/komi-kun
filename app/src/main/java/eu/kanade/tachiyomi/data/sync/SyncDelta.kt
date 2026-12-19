@@ -257,6 +257,19 @@ internal data class PendingSourceCategoryDeletion(val uid: Long, val atSeconds: 
         }
     }
 }
+
+/**
+ * A live local row observed by the per-sync tombstone sweep: its tombstone key and the row's own
+ * `lastModifiedAt`. The sweep cancels a queued tombstone only when this time is strictly newer than
+ * the tombstone's action time (see `SyncPreferences.cancelDeletedChaptersForNewerRows`), so a
+ * deletion queued while the sweep still held a pre-deletion snapshot survives.
+ */
+internal data class LiveTombstoneKey(
+    /** The raw tombstone key of the live row, before any Hitomi alias expansion. */
+    val key: String,
+    /** The row's own modification time (Unix seconds); 0 or less when it has none. */
+    val lastModifiedAt: Long,
+)
 // KUN <--
 
 // KUN -->

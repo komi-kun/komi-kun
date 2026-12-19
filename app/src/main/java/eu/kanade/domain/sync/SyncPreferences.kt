@@ -5,6 +5,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.sync.ItemId
+import eu.kanade.tachiyomi.data.sync.LiveTombstoneKey
 import eu.kanade.tachiyomi.data.sync.PendingChapterDeletion
 import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
 import eu.kanade.tachiyomi.data.sync.PendingSourceCategoryDeletion
@@ -281,6 +282,33 @@ class SyncPreferences(
         val candidateAt = atSeconds(candidate) ?: Long.MIN_VALUE
         if (candidateAt > currentAt) this[key] = candidate
     }
+
+    /**
+     * Expands live row keys to the same raw/canonical tombstone key space as the pending queue and
+     * maps each target to the newest modification time seen for it (0 when the row has none).
+     */
+    private fun liveRowTimesByTombstoneKey(
+        liveRows: Collection<LiveTombstoneKey>,
+        deletionKeys: (String) -> List<String>,
+    ): Map<String, Long> {
+        val times = HashMap<String, Long>()
+        liveRows.forEach { row ->
+            val at = row.lastModifiedAt
+            deletionKeys(row.key).forEach { target ->
+                val current = times[target]
+                if (current == null || at > current) times[target] = at
+            }
+        }
+        return times
+    }
+
+    /**
+     * Whether a live row modified at this time is provably newer than a queued tombstone. A row
+     * without a positive time is never newer; an untimed tombstone counts as time 0, so only a
+     * live row that is known to have been modified after it cancels it.
+     */
+    private fun Long.isNewerThanTombstone(tombstoneAtSeconds: Long?): Boolean =
+        this > 0 && this > (tombstoneAtSeconds ?: 0L)
     // KUN <--
 
     // SY -->
@@ -384,7 +412,9 @@ class SyncPreferences(
         synchronized(tombstoneLock) {
             val pending = pendingDeletedChapterKeys.get()
             val kept = pending.filterNot { encoded ->
-                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot true
+                // An unreadable entry is kept as it is: filterNot drops only an entry the predicate
+                // says to remove, so `false` preserves it.
+                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot false
                 parsed.key in rememberedKeys
             }
             val newest = expanded.toMutableMap()
@@ -481,6 +511,35 @@ class SyncPreferences(
         }
     }
 
+    /**
+     * Cancels a queued chapter tombstone for a live local row only when the live row is strictly
+     * newer than the deletion the tombstone records.
+     *
+     * A snapshot of live rows taken before a concurrent deletion committed still names the row with
+     * the same modification time the deletion queues, so an equal (or older) live row leaves the
+     * fresh tombstone queued. A row re-added or touched afterwards is newer and cancels the stale
+     * tombstone, raw and canonical Hitomi aliases matched on either side. An untimed tombstone
+     * counts as time 0 and an untimed live row never cancels anything, so legacy entries are only
+     * cancelled by a row known to be newer. An unreadable queued entry is left untouched.
+     *
+     * Explicit restores use [cancelDeletedChapters] instead: the user asked for that row back, so
+     * it cancels the tombstone even when the restored copy carries an older backup timestamp.
+     */
+    internal fun cancelDeletedChaptersForNewerRows(liveRows: Collection<LiveTombstoneKey>) {
+        if (liveRows.isEmpty()) return
+        val liveAtByTarget = liveRowTimesByTombstoneKey(liveRows, ::chapterDeletionKeys)
+        synchronized(tombstoneLock) {
+            val pending = pendingDeletedChapterKeys.get()
+            val remaining = pending.filterNot { encoded ->
+                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot false
+                val liveAt = chapterDeletionKeys(parsed.key).mapNotNull(liveAtByTarget::get).maxOrNull()
+                    ?: return@filterNot false
+                liveAt.isNewerThanTombstone(parsed.atSeconds)
+            }
+            if (remaining.size != pending.size) pendingDeletedChapterKeys.set(remaining.toSet())
+        }
+    }
+
     /** The queued manga deletions, decoded; an entry that cannot be read is left out and re-sent never. */
     internal fun pendingMangaDeletions(): List<PendingMangaDeletion> =
         pendingDeletedMangaKeys.get().mapNotNull(::parsePendingMangaDeletion)
@@ -515,7 +574,9 @@ class SyncPreferences(
             // entries are preserved rather than thrown away with the replaced keys.
             val pending = pendingDeletedMangaKeys.get()
             val kept = pending.filterNot { encoded ->
-                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot true
+                // An unreadable entry is kept as it is: filterNot drops only an entry the predicate
+                // says to remove, so `false` preserves it.
+                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
                 parsed.key in rememberedKeys
             }
             val newest = expanded.toMutableMap()
@@ -541,6 +602,27 @@ class SyncPreferences(
             val remaining = pending.filterNot { encoded ->
                 val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
                 mangaDeletionKeys(parsed.key).any { it in targets }
+            }
+            if (remaining.size != pending.size) pendingDeletedMangaKeys.set(remaining.toSet())
+        }
+    }
+
+    /**
+     * Cancels a queued manga tombstone for a live local row only when the live row is strictly
+     * newer than the deletion it records; see [cancelDeletedChaptersForNewerRows] for the exact
+     * comparison, the untimed/legacy rule and why the live sweep must not cancel an equal-time
+     * tombstone. Explicit restores use [cancelDeletedManga] instead.
+     */
+    internal fun cancelDeletedMangaForNewerRows(liveRows: Collection<LiveTombstoneKey>) {
+        if (liveRows.isEmpty()) return
+        val liveAtByTarget = liveRowTimesByTombstoneKey(liveRows, ::mangaDeletionKeys)
+        synchronized(tombstoneLock) {
+            val pending = pendingDeletedMangaKeys.get()
+            val remaining = pending.filterNot { encoded ->
+                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
+                val liveAt = mangaDeletionKeys(parsed.key).mapNotNull(liveAtByTarget::get).maxOrNull()
+                    ?: return@filterNot false
+                liveAt.isNewerThanTombstone(parsed.atSeconds)
             }
             if (remaining.size != pending.size) pendingDeletedMangaKeys.set(remaining.toSet())
         }

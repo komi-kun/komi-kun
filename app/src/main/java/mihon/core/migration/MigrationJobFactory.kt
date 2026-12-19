@@ -44,6 +44,8 @@ class MigrationJobFactory(
                     // `isAlways` migrations are unversioned setup tasks. A false result means the
                     // feature is disabled (for example the updater in debug builds), not a failed
                     // migration: it must not stop normal migrations or move the stored version.
+                    // A thrown exception is a real failure: the chain stops, the next launch retries
+                    // and no later normal migration runs against the half-set-up state.
                     migration.isAlways -> {
                         logcat {
                             "Running migration: { name = ${migration::class.simpleName}, version = ${migration.version} }"
@@ -56,6 +58,7 @@ class MigrationJobFactory(
                             logcat(LogPriority.ERROR, e) {
                                 "Migration failed: { name = ${migration::class.simpleName}, version = ${migration.version} }"
                             }
+                            allApplied = false
                         }
                     }
                     // Repair migrations run after a failure too, and are never counted as applied

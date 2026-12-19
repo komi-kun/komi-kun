@@ -227,20 +227,86 @@ class SyncHitomiTombstoneQueueTest {
             ),
         )
         val liveManga = listOf(
-            Manga.create().copy(source = HitomiIdentity.OLD_SOURCE_ID, url = "/doujinshi/slug-123.html"),
-            Manga.create().copy(source = 1L, url = "/live"),
-            Manga.create().copy(source = delegated, url = canonical456),
+            Manga.create().copy(
+                id = 1L,
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = "/doujinshi/slug-123.html",
+                lastModifiedAt = 800L,
+            ),
+            Manga.create().copy(id = 2L, source = 1L, url = "/live", lastModifiedAt = 800L),
+            Manga.create().copy(id = 3L, source = delegated, url = canonical456, lastModifiedAt = 800L),
         )
-        val liveKeys = liveMangaTombstoneKeys(liveManga)
+        val liveRows = liveMangaTombstoneRows(liveManga)
         assertEquals(
             setOf(legacyManga123, "1|/live", "$delegated|$canonical456"),
-            liveKeys.toSet(),
+            liveRows.map { it.key }.toSet(),
+        )
+        assertEquals(setOf(800L), liveRows.map { it.lastModifiedAt }.toSet())
+
+        prefs.cancelDeletedMangaForNewerRows(liveRows)
+
+        // Both Hitomi alias forms and the live non-Hitomi row are cancelled because the live row is
+        // newer; deleted rows and the unreadable entry stay queued.
+        assertEquals(setOf(deletedTombstone, "garbage"), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    @Test
+    fun `a tombstone as new as the live row is not cancelled by the live sweep`() {
+        val prefs = syncPreferences(
+            chapterKeys = setOf("@500|$legacyChapter", "@900|$nonHitomiChapter"),
+            mangaKeys = setOf("@500|$legacyManga123", "@900|1|/other"),
+        )
+        val liveManga = listOf(
+            Manga.create().copy(
+                id = 1L,
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = "/doujinshi/slug-123.html",
+                lastModifiedAt = 500L,
+            ),
+            Manga.create().copy(id = 2L, source = 1L, url = "/other", lastModifiedAt = 500L),
+        )
+        val chapters = listOf(
+            Chapter.create().copy(id = 10L, mangaId = 1L, url = "/m/ch1", lastModifiedAt = 500L),
         )
 
-        prefs.cancelDeletedManga(liveKeys)
+        prefs.cancelDeletedMangaForNewerRows(liveMangaTombstoneRows(liveManga))
+        prefs.cancelDeletedChaptersForNewerRows(liveChapterTombstoneRows(liveManga, chapters))
 
-        // Both Hitomi alias forms and the live non-Hitomi row are cancelled; deleted rows stay.
-        assertEquals(setOf(deletedTombstone, "garbage"), prefs.pendingDeletedMangaKeys.get())
+        // A snapshot taken just before a deletion saw the row with the same time the tombstone was
+        // queued; cancelling on equal time would lose the fresh deletion, so both stay queued. The
+        // tombstone newer than its live row (900 > 500) stays queued too.
+        assertEquals(setOf("@500|$legacyManga123", "@900|1|/other"), prefs.pendingDeletedMangaKeys.get())
+        assertEquals(setOf("@500|$legacyChapter", "@900|$nonHitomiChapter"), prefs.pendingDeletedChapterKeys.get())
+    }
+
+    @Test
+    fun `an untimed tombstone is cancelled only by a live row with a known newer time`() {
+        val prefs = syncPreferences(
+            chapterKeys = setOf(legacyChapter, "$delegated|$canonical456\u001f/m/ch2"),
+            mangaKeys = setOf(legacyManga123, "1|/untimed-manga"),
+        )
+        val liveManga = listOf(
+            Manga.create().copy(
+                id = 1L,
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = "/doujinshi/slug-123.html",
+                lastModifiedAt = 0L,
+            ),
+            Manga.create().copy(id = 2L, source = delegated, url = canonical456, lastModifiedAt = 700L),
+            Manga.create().copy(id = 3L, source = 1L, url = "/untimed-manga", lastModifiedAt = 700L),
+        )
+        val liveChapters = listOf(
+            Chapter.create().copy(id = 10L, mangaId = 1L, url = "/m/ch1", lastModifiedAt = 0L),
+            Chapter.create().copy(id = 11L, mangaId = 2L, url = "/m/ch2", lastModifiedAt = 700L),
+        )
+
+        prefs.cancelDeletedMangaForNewerRows(liveMangaTombstoneRows(liveManga))
+        prefs.cancelDeletedChaptersForNewerRows(liveChapterTombstoneRows(liveManga, liveChapters))
+
+        // LastModifiedAt 0 cannot prove the row is newer than any tombstone, so the untimed legacy
+        // Hitomi aliases stay; an untimed tombstone with a live row at 700 is cancelled.
+        assertEquals(setOf(legacyManga123), prefs.pendingDeletedMangaKeys.get())
+        assertEquals(setOf(legacyChapter), prefs.pendingDeletedChapterKeys.get())
     }
 
     @Test
@@ -337,20 +403,50 @@ class SyncHitomiTombstoneQueueTest {
             ),
         )
         val mangas = listOf(
-            Manga.create().copy(id = 1L, source = HitomiIdentity.OLD_SOURCE_ID, url = "/doujinshi/slug-123.html"),
+            Manga.create().copy(
+                id = 1L,
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = "/doujinshi/slug-123.html",
+                lastModifiedAt = 800L,
+            ),
         )
         val chapters = listOf(
-            Chapter.create().copy(id = 10L, mangaId = 1L, url = "/m/ch1"),
-            Chapter.create().copy(id = 11L, mangaId = 99L, url = "/m/ch1"),
+            Chapter.create().copy(id = 10L, mangaId = 1L, url = "/m/ch1", lastModifiedAt = 800L),
+            Chapter.create().copy(id = 11L, mangaId = 99L, url = "/m/ch1", lastModifiedAt = 800L),
         )
-        val liveKeys = liveChapterTombstoneKeys(mangas, chapters)
-        assertEquals(listOf(legacyChapter), liveKeys)
+        val liveRows = liveChapterTombstoneRows(mangas, chapters)
+        assertEquals(listOf(legacyChapter), liveRows.map { it.key })
+        assertEquals(listOf(800L), liveRows.map { it.lastModifiedAt })
 
-        prefs.cancelDeletedChapters(liveKeys)
+        prefs.cancelDeletedChaptersForNewerRows(liveRows)
 
-        // The live chapter's raw and canonical aliases are cancelled; the deleted row and the
-        // unreadable entry stay queued untouched.
+        // The live chapter is newer than its tombstone, so its raw and canonical aliases are
+        // cancelled; the deleted row and the unreadable entry stay queued untouched.
         assertEquals(setOf("@500|$deletedChapter", "garbage"), prefs.pendingDeletedChapterKeys.get())
+    }
+
+    @Test
+    fun `remembering deletions keeps unreadable and future-format entries while merging aliases and times`() {
+        val futureChapter = "%future-format|$canonicalChapter"
+        val futureManga = "!future-format|$canonicalManga123"
+        val prefs = syncPreferences(
+            chapterKeys = setOf("garbage", futureChapter, "@900|$canonicalChapter"),
+            mangaKeys = setOf("garbage", futureManga, "@900|$canonicalManga123"),
+        )
+
+        prefs.rememberDeletedChapters(listOf(PendingChapterDeletion(legacyChapter, 500)))
+        prefs.rememberDeletedManga(listOf(PendingMangaDeletion(legacyManga123, 500)))
+
+        // The unreadable and future-format entries stay byte for byte; the older legacy deletion
+        // queues its canonical alias at 500 and never downgrades the existing canonical 900 entry.
+        assertEquals(
+            setOf("garbage", futureChapter, "@500|$legacyChapter", "@900|$canonicalChapter"),
+            prefs.pendingDeletedChapterKeys.get(),
+        )
+        assertEquals(
+            setOf("garbage", futureManga, "@500|$legacyManga123", "@900|$canonicalManga123"),
+            prefs.pendingDeletedMangaKeys.get(),
+        )
     }
 
     @Test

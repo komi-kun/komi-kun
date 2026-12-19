@@ -3,7 +3,9 @@ package tachiyomi.data
 
 import app.cash.sqldelight.async.coroutines.await
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.kotest.matchers.shouldBe
 import komikun.hitomi.HitomiIdentity
@@ -13,6 +15,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.domain.manga.model.Manga
@@ -825,6 +829,76 @@ class HitomiRepositoryUrlTest {
         }
     }
 
+    @Test
+    fun `a canonical favorite lookup runs only the indexed exact query among many source rows`() = runBlocking {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            Database.Schema.create(delegate).await()
+            repeat(200) { index ->
+                delegate.insertLegacyManga(
+                    id = (index + 1).toLong(),
+                    sourceId = HITOMI_ID,
+                    url = "/doujinshi/slug-${1_000 + index}.html",
+                )
+            }
+            delegate.insertLegacyManga(
+                id = 500L,
+                sourceId = HITOMI_ID,
+                url = canonicalUrl(999),
+                favoriteAt = 1_000,
+            )
+            val driver = RecordingSqlDriver(delegate)
+            val repository = MangaRepositoryImpl(DatabaseBindings.providesDatabase(driver))
+
+            driver.statements.clear()
+            val found = repository.getMangaByUrlAndSourceId(canonicalUrl(999), HITOMI_ID)
+
+            found?.id shouldBe 500L
+            found?.favorite shouldBe true
+            // The exact unique-index lookup alone answers it: no whole-source scan is issued.
+            assertEquals(1, driver.statements.size)
+            assertTrue(driver.statements.single().contains("remote_url = ?"))
+        } finally {
+            delegate.close()
+        }
+    }
+
+    @Test
+    fun `a legacy hitomi lookup narrows its candidates instead of scanning the source`() = runBlocking {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            Database.Schema.create(delegate).await()
+            repeat(200) { index ->
+                delegate.insertLegacyManga(
+                    id = (index + 1).toLong(),
+                    sourceId = HITOMI_ID,
+                    url = "/doujinshi/slug-${1_000 + index}.html",
+                )
+            }
+            delegate.insertLegacyManga(
+                id = 500L,
+                sourceId = HITOMI_ID,
+                url = "/doujinshi/legacy-slug-999.html",
+                favoriteAt = 1_000,
+            )
+            val driver = RecordingSqlDriver(delegate)
+            val repository = MangaRepositoryImpl(DatabaseBindings.providesDatabase(driver))
+
+            driver.statements.clear()
+            val found = repository.getMangaByUrlAndSourceId(canonicalUrl(999), HITOMI_ID)
+
+            found?.id shouldBe 500L
+            found?.favorite shouldBe true
+            // The exact lookup misses, then the legacy candidate query filters by gallery id in SQL;
+            // no statement is a full-source `getBySource` scan.
+            assertEquals(2, driver.statements.size)
+            assertTrue(driver.statements.all { it.contains("remote_url") })
+            assertTrue(driver.statements.any { it.contains("lower(remote_url) LIKE") })
+        } finally {
+            delegate.close()
+        }
+    }
+
     private suspend fun SqlDriver.insertLegacyManga(
         id: Long,
         sourceId: Long,
@@ -906,6 +980,31 @@ class HitomiRepositoryUrlTest {
         { cursor -> QueryResult.Value(if (cursor.next().value) cursor.getLong(0) else null) },
         0,
     ).value
+
+    private class RecordingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+        val statements = mutableListOf<String>()
+
+        override fun <R> executeQuery(
+            identifier: Int?,
+            sql: String,
+            mapper: (SqlCursor) -> QueryResult<R>,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            statements += sql
+            return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+        }
+
+        override fun execute(
+            identifier: Int?,
+            sql: String,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<Long> {
+            statements += sql
+            return delegate.execute(identifier, sql, parameters, binders)
+        }
+    }
 
     private fun canonicalUrl(id: Long) = "https://hitomi.la/galleries/$id.html"
 

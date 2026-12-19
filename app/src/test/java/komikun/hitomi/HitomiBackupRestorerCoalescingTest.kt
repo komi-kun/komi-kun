@@ -1,5 +1,6 @@
 package komikun.hitomi
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import androidx.core.app.NotificationCompat
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -92,8 +94,8 @@ class HitomiBackupRestorerCoalescingTest {
             mockk<NotificationCompat.Builder>(relaxed = true)
 
         val backupDecoder = mockk<BackupDecoder>()
-        every { backupDecoder.decodeMetadata(any()) } returns
-            BackupDecoder.Metadata(entryCount = entries.size, backup = Backup())
+        every { backupDecoder.decodeRestoreMetadata(any()) } returns
+            BackupDecoder.Metadata(entryCount = entries.size, backup = Backup(), hitomiDuplicates = 1)
         var decodeCalls = 0
         every { backupDecoder.decodeEntries(any(), any()) } answers {
             if (decodeCalls++ == 0) entries.asFlow() else emptyFlow()
@@ -162,6 +164,108 @@ class HitomiBackupRestorerCoalescingTest {
         assertTrue(restored.favorite)
         assertEquals(listOf("/hc1"), restored.chapters.map { it.url })
         assertEquals(listOf("/hc1"), restored.history.map { it.url })
+    }
+
+    @Test
+    fun `progress reports use the coalesced denominator before the hitomi chunk is reached`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val nonHitomi = (0 until 100).map { index ->
+            BackupManga(source = 1L, url = "/m/$index", title = "/m/$index")
+        }
+        val complete = BackupManga(
+            source = delegated,
+            url = canonical,
+            title = "Live",
+            favorite = true,
+            version = 5,
+            lastModifiedAt = 100,
+        )
+        val stale = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacy,
+            title = "Stale",
+            favorite = false,
+            version = 2,
+            lastModifiedAt = 20,
+        )
+        val entries = nonHitomi + complete + stale
+        assertEquals(102, entries.size)
+
+        val reports = mutableListOf<Pair<Int, Int>>()
+        val notifier = mockk<BackupNotifier>(relaxed = true)
+        coEvery { notifier.showRestoreProgress(any(), any(), any(), any()) } answers {
+            reports += (invocation.args[1] as Int) to (invocation.args[2] as Int)
+            mockk<NotificationCompat.Builder>(relaxed = true)
+        }
+
+        val backupDecoder = mockk<BackupDecoder>()
+        every { backupDecoder.decodeRestoreMetadata(any()) } returns
+            BackupDecoder.Metadata(entryCount = entries.size, backup = Backup(), hitomiDuplicates = 1)
+        var decodeCalls = 0
+        every { backupDecoder.decodeEntries(any(), any()) } answers {
+            if (decodeCalls++ == 0) entries.asFlow() else emptyFlow()
+        }
+
+        val mangaRestorer = mockk<MangaRestorer>(relaxed = true)
+        coEvery { mangaRestorer.getExistingMatcher() } returns ({ _: BackupManga -> false })
+        every { mangaRestorer.isDeferred(any()) } returns false
+        val restoredChunkSizes = mutableListOf<Int>()
+        val chunkSlot = slot<List<BackupManga>>()
+        coEvery {
+            mangaRestorer.restore(
+                capture(chunkSlot),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+            )
+        } answers {
+            restoredChunkSizes += chunkSlot.captured.size
+        }
+
+        val restorer = BackupRestorer(
+            notifier = notifier,
+            isSync = true,
+            removeMissingChaptersBefore = 1_000L,
+            context = mockk<Context>(relaxed = true),
+            downloadCache = mockk<DownloadCache>(relaxed = true),
+            categoriesRestorer = mockk<CategoriesRestorer>(relaxed = true),
+            preferenceRestorer = mockk<PreferenceRestorer>(relaxed = true),
+            extensionStoreRestorer = mockk<ExtensionStoreRestorer>(relaxed = true),
+            mangaRestorer = mangaRestorer,
+            backupDecoder = backupDecoder,
+            sourceManager = mockk<SourceManager>(relaxed = true),
+            stubSourceRepository = mockk<StubSourceRepository>(relaxed = true),
+            savedSearchRestorer = mockk<SavedSearchRestorer>(relaxed = true),
+            feedRestorer = mockk<FeedRestorer>(relaxed = true),
+            sourceCategoriesRestorer = mockk<SourceCategoriesRestorer>(relaxed = true),
+        )
+
+        restorer.restore(
+            uri = mockk<Uri>(),
+            options = RestoreOptions(
+                libraryEntries = true,
+                categories = false,
+                appSettings = false,
+                extensionStores = false,
+                sourceSettings = false,
+                savedSearchesFeeds = false,
+                sourceCategories = false,
+                tracking = false,
+                history = false,
+                customInfo = false,
+            ),
+        )
+
+        // 102 decoded entries coalesce to 101 (one Hitomi duplicate). The 100 non-Hitomi entries
+        // restore as the first chunk, before Hitomi entries are emitted, so that very first report
+        // must already carry the coalesced total 101 rather than 102.
+        assertEquals(listOf(100, 1), restoredChunkSizes)
+        assertEquals(listOf(100 to 101, 101 to 101), reports)
     }
 
     @Test
@@ -266,8 +370,8 @@ class HitomiBackupRestorerCoalescingTest {
                 ),
             )
             val backupDecoder = mockk<BackupDecoder>()
-            every { backupDecoder.decodeMetadata(any()) } returns
-                BackupDecoder.Metadata(entryCount = entries.size, backup = Backup())
+            every { backupDecoder.decodeRestoreMetadata(any()) } returns
+                BackupDecoder.Metadata(entryCount = entries.size, backup = Backup(), hitomiDuplicates = 1)
             every { backupDecoder.decodeEntries(any(), any()) } answers {
                 val include = secondArg<(Int) -> Boolean>()
                 flow {
@@ -320,5 +424,35 @@ class HitomiBackupRestorerCoalescingTest {
         } finally {
             driver.close()
         }
+    }
+
+    @Test
+    fun `restore metadata counts hitomi duplicates while decoding only entry identities`() {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val entries = listOf(
+            BackupManga(source = delegated, url = canonical, title = "Live", version = 5, lastModifiedAt = 100),
+            BackupManga(
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = "/doujinshi/slug-123.html",
+                title = "Stale",
+                version = 2,
+            ),
+            BackupManga(source = 42L, url = "/other", title = "Other"),
+            BackupManga(source = 42L, url = "/other", title = "Non-Hitomi duplicate"),
+        )
+        val bytes = ProtoBuf.encodeToByteArray(Backup.serializer(), Backup(backupManga = entries))
+        val resolver = mockk<ContentResolver>()
+        every { resolver.openInputStream(any()) } answers { java.io.ByteArrayInputStream(bytes) }
+        val context = mockk<Context>()
+        every { context.contentResolver } returns resolver
+        val decoder = BackupDecoder(context, ProtoBuf)
+
+        val metadata = decoder.decodeRestoreMetadata(mockk<Uri>())
+
+        // Every entry is counted once; only the canonical/legacy Hitomi pair collapses, while the
+        // identical non-Hitomi entries are passed through untouched by coalescing.
+        assertEquals(4, metadata.entryCount)
+        assertEquals(1, metadata.hitomiDuplicates)
     }
 }

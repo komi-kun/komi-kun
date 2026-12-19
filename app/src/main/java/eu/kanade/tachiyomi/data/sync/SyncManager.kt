@@ -442,13 +442,18 @@ class SyncManager(
         // deleted rows are not live and stay queued. This covers every non-source re-add path
         // (restore, import, direct insert) as well as source updates, and runs before the sync
         // sends its pending tombstones.
+        //
+        // A queued tombstone is only cancelled when the live row is strictly newer than it: a sync
+        // run that snapshotted these rows just before a concurrent deletion queued its tombstone
+        // still sees the same time, so the fresh tombstone survives. An explicit restore cancels
+        // its own tombstones unconditionally in MangaRestorer.
         val liveManga = syncRepository.getAllManga()
-        syncPreferences.cancelDeletedManga(liveMangaTombstoneKeys(liveManga))
+        syncPreferences.cancelDeletedMangaForNewerRows(liveMangaTombstoneRows(liveManga))
         val liveChapters = liveManga.map { it.id }
             .distinct()
             .chunked(MAX_BOUND_IDS)
             .flatMap { ids -> chapterRepository.getChaptersByMangaIds(ids) }
-        syncPreferences.cancelDeletedChapters(liveChapterTombstoneKeys(liveManga, liveChapters))
+        syncPreferences.cancelDeletedChaptersForNewerRows(liveChapterTombstoneRows(liveManga, liveChapters))
         // KUN <--
 
         // KUN -->
@@ -1645,23 +1650,24 @@ internal fun nonFavoriteUnfavoriteAllowed(
 }
 
 /**
- * The raw tombstone keys of every live local manga row. `SyncPreferences.cancelDeletedManga`
- * expands each key to its canonical Hitomi alias, so a live row cancels both forms while a deleted
- * row (absent from this list) keeps its queued tombstones.
+ * The live local manga rows as tombstone keys with their own modification times.
+ * `SyncPreferences.cancelDeletedMangaForNewerRows` expands each key to raw and canonical Hitomi
+ * aliases and cancels only a queued tombstone this row is strictly newer than, so a fresh deletion
+ * tombstone is never lost to a pre-deletion snapshot.
  */
-internal fun liveMangaTombstoneKeys(mangas: List<Manga>): List<String> =
-    mangas.map { mangaTombstoneKey(it.source, it.url) }
+internal fun liveMangaTombstoneRows(mangas: List<Manga>): List<LiveTombstoneKey> =
+    mangas.map { LiveTombstoneKey(mangaTombstoneKey(it.source, it.url), it.lastModifiedAt) }
 
 /**
- * The raw tombstone keys of every live local chapter row, built from the owning manga's row
- * identity. `SyncPreferences.cancelDeletedChapters` expands each key to raw and canonical Hitomi
- * aliases, so a live chapter cancels both forms while a deleted chapter's tombstone stays queued.
+ * The live local chapter rows as tombstone keys with their own modification times, built from the
+ * owning manga's row identity. `SyncPreferences.cancelDeletedChaptersForNewerRows` expands each key
+ * to raw and canonical Hitomi aliases and cancels only an older queued tombstone.
  */
-internal fun liveChapterTombstoneKeys(mangas: List<Manga>, chapters: List<Chapter>): List<String> {
+internal fun liveChapterTombstoneRows(mangas: List<Manga>, chapters: List<Chapter>): List<LiveTombstoneKey> {
     val mangaById = mangas.associateBy { it.id }
     return chapters.mapNotNull { chapter ->
         val manga = mangaById[chapter.mangaId] ?: return@mapNotNull null
-        chapterTombstoneKey(manga.source, manga.url, chapter.url)
+        LiveTombstoneKey(chapterTombstoneKey(manga.source, manga.url, chapter.url), chapter.lastModifiedAt)
     }
 }
 // KUN <--

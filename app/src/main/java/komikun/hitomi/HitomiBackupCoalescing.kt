@@ -50,6 +50,22 @@ internal fun coalesceHitomiBackupMangas(
     return result
 }
 
+/**
+ * Counts how many Hitomi identities [coalesceHitomiBackupMangas] will collapse away: an entry whose
+ * normalized `(source, canonical url)` identity an earlier Hitomi entry already claimed. Non-Hitomi
+ * entries and different Hitomi language source ids are never duplicates. Used to size restore
+ * progress before any chunk is restored, without materializing the entries.
+ */
+internal fun countHitomiDuplicateIdentities(identities: Iterable<Pair<Long, String>>): Int {
+    val seen = HashSet<Pair<Long, String>>()
+    var duplicates = 0
+    identities.forEach { (source, url) ->
+        if (!HitomiIdentity.isHitomiSourceId(source)) return@forEach
+        if (!seen.add(HitomiIdentity.normalizeIdentity(source, url))) duplicates++
+    }
+    return duplicates
+}
+
 private fun mergeHitomiGroup(
     identity: Pair<Long, String>,
     entries: List<BackupManga>,

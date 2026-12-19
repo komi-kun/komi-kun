@@ -515,6 +515,43 @@ class HitomiRestoreRepositoryCoalescingTest {
         merged.mergeSettings shouldBe winnerSettings
     }
 
+    @Test
+    fun `restored coalescer falls back to another duplicate's settings when the winner has none`() {
+        val staleSettings = RestoredMergeSettings(9, "/info", 1L, true)
+        val winner = RestoredManga(
+            manga = Manga.create().copy(
+                source = delegated,
+                url = canonical,
+                version = 5L,
+                lastModifiedAt = 100L,
+            ),
+            chapters = emptyList(),
+            categoryIds = null,
+            history = emptyList(),
+            tracks = emptyList(),
+            excludedScanlators = emptyList(),
+            mergeSettings = null,
+        )
+        val stale = RestoredManga(
+            manga = Manga.create().copy(
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = legacy,
+                version = 2L,
+                lastModifiedAt = 20L,
+            ),
+            chapters = emptyList(),
+            categoryIds = null,
+            history = emptyList(),
+            tracks = emptyList(),
+            excludedScanlators = emptyList(),
+            mergeSettings = staleSettings,
+        )
+
+        coalesceRestoredMangas(listOf(winner, stale)).single().mergeSettings shouldBe staleSettings
+        coalesceRestoredMangas(listOf(winner, stale.copy(mergeSettings = null)))
+            .single().mergeSettings shouldBe null
+    }
+
     private fun hitomiManga(
         source: Long,
         url: String,

@@ -10,6 +10,7 @@ import io.mockk.every
 import io.mockk.mockk
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.coalesceHitomiBackupMangas
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -18,6 +19,9 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.sync.repository.SyncRepository
 import kotlin.time.Instant
@@ -298,6 +302,91 @@ class SyncManagerHitomiTest {
             mangaRestorer.updateManga(match { it.id == 1L && !it.favorite })
         }
     }
+
+    @Test
+    fun `syncData cancels stale live tombstones before the sync and keeps fresh deletion tombstones`() =
+        runBlocking {
+            val delegated = HitomiIdentity.SOURCE_IDS.first()
+            val canonical = "https://hitomi.la/galleries/123.html"
+            val liveManga = Manga.create().copy(
+                id = 1L,
+                source = delegated,
+                url = canonical,
+                lastModifiedAt = 800L,
+            )
+            val staleChapterKey = chapterTombstoneKey(delegated, canonical, "/stale")
+            val freshChapterKey = chapterTombstoneKey(delegated, canonical, "/fresh")
+            val liveChapters = listOf(
+                Chapter.create().copy(id = 10L, mangaId = 1L, url = "/stale", lastModifiedAt = 800L),
+                Chapter.create().copy(id = 11L, mangaId = 1L, url = "/fresh", lastModifiedAt = 800L),
+            )
+            val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+                pendingDeletedMangaKeys.set(
+                    setOf(
+                        // Live row is at 800: 700 is stale and cancelled, 800 is a deletion queued
+                        // after a pre-deletion snapshot and must survive.
+                        "@700|$delegated|$canonical",
+                        "@800|$delegated|$canonical",
+                        "garbage",
+                    ),
+                )
+                pendingDeletedChapterKeys.set(
+                    setOf(
+                        "@500|$staleChapterKey",
+                        "@800|$freshChapterKey",
+                        "future-format-entry",
+                    ),
+                )
+            }
+            val syncRepository = mockk<SyncRepository>(relaxed = true)
+            coEvery { syncRepository.getAllManga() } returns listOf(liveManga)
+            coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+            val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+            coEvery { chapterRepository.getChaptersByMangaIds(any()) } returns liveChapters
+            val backupCreator = mockk<BackupCreator>(relaxed = true)
+            every { backupCreator.backupMangas(any(), any()) } returns emptyFlow()
+            coEvery { backupCreator.backupCategories(any()) } returns emptyList()
+            coEvery { backupCreator.backupFeeds(any()) } returns emptyList()
+            coEvery { backupCreator.backupSourceCategories(any()) } returns emptyList()
+            val factory = mockk<BackupCreator.Factory>()
+            every { factory.create(any()) } returns backupCreator
+            val getCategories = mockk<GetCategories>()
+            coEvery { getCategories.await() } returns emptyList()
+            val manager = SyncManager(
+                context = mockk(relaxed = true),
+                syncRepository = syncRepository,
+                chapterRepository = chapterRepository,
+                historyRepository = mockk(relaxed = true),
+                categoryRepository = mockk(relaxed = true),
+                mangaRepository = mockk(relaxed = true),
+                syncPreferences = prefs,
+                getCategories = getCategories,
+                pruneCategoryReferences = mockk(relaxed = true),
+                downloadManager = mockk(relaxed = true),
+                sourceManager = mockk(relaxed = true),
+                savedSearchRepository = mockk(relaxed = true),
+                sourceCategoryRepository = mockk(relaxed = true),
+                backupCreatorFactory = factory,
+                notifier = mockk(relaxed = true),
+                restorer = mockk<MangaRestorer>(relaxed = true),
+                pendingTombstones = mockk(relaxed = true),
+                chapterActions = mockk(relaxed = true),
+            )
+
+            // No sync service is configured, so the run returns failed right after the sweep: the
+            // tombstone queues are the only observable effect, and deleting the sweep calls leaves
+            // them untouched.
+            manager.syncData()
+
+            assertEquals(
+                setOf("@800|$delegated|$canonical", "garbage"),
+                prefs.pendingDeletedMangaKeys.get(),
+            )
+            assertEquals(
+                setOf("@800|$freshChapterKey", "future-format-entry"),
+                prefs.pendingDeletedChapterKeys.get(),
+            )
+        }
 
     private fun syncManager(
         syncRepository: SyncRepository,

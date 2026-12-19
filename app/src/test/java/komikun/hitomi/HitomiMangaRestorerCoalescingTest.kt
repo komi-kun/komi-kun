@@ -179,9 +179,17 @@ class HitomiMangaRestorerCoalescingTest {
         val legacyChapter = "${HitomiIdentity.OLD_SOURCE_ID}|$legacy\u001f/ch1"
         val canonicalChapter = "$delegated|$canonical\u001f/ch1"
         val unrelated = "1|/other\u001f/ch1"
+        val legacyManga = "${HitomiIdentity.OLD_SOURCE_ID}|$legacy"
+        val canonicalManga = "$delegated|$canonical"
+        val unrelatedManga = "1|/other"
         val prefs = SyncPreferences(InMemoryPreferenceStore())
+        // The tombstone is newer than the restored row (which carries no time): an explicit restore
+        // must still cancel it, unlike the live-row sweep which only cancels older tombstones.
         prefs.pendingDeletedChapterKeys.set(
             setOf("@500|$legacyChapter", "@500|$canonicalChapter", "@500|$unrelated"),
+        )
+        prefs.pendingDeletedMangaKeys.set(
+            setOf("@500|$legacyManga", "@500|$canonicalManga", "@500|$unrelatedManga"),
         )
         val restoreRepository = mockk<RestoreRepository>(relaxed = true)
         val getCategories = mockk<GetCategories>()
@@ -218,7 +226,80 @@ class HitomiMangaRestorerCoalescingTest {
             backupCategories = emptyList(),
         )
 
-        // Both aliases of the restored chapter's queued tombstone are gone; the unrelated entry stays.
+        // Both aliases of the restored chapter's and manga's queued tombstone are gone; unrelated
+        // entries stay queued.
         assertEquals(setOf("@500|$unrelated"), prefs.pendingDeletedChapterKeys.get())
+        assertEquals(setOf("@500|$unrelatedManga"), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    @Test
+    fun `manga restorer keeps complete chapter list coalescing only when the pruning snapshot is set`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val restoreRepository = mockk<RestoreRepository>(relaxed = true)
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val fetchInterval = mockk<FetchInterval>(relaxed = true)
+        val sourceManager = mockk<SourceManager>()
+        coEvery { sourceManager.getOrStub(any()) } returns StubSource(1L, "en", "Source")
+        val restorer = MangaRestorer(
+            restoreRepository = restoreRepository,
+            getCategories = getCategories,
+            fetchInterval = fetchInterval,
+            sourceManager = sourceManager,
+            syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
+        )
+        restorer.isSync = true
+        val entriesSlot = slot<List<RestoredManga>>()
+        coEvery {
+            restoreRepository.restoreManga(
+                capture(entriesSlot),
+                isSync = true,
+                restoreCategories = true,
+                removeMissingChaptersBefore = 1_000L,
+                update = any(),
+            )
+        } returns Unit
+        coEvery {
+            restoreRepository.restoreManga(
+                capture(entriesSlot),
+                isSync = true,
+                restoreCategories = true,
+                removeMissingChaptersBefore = null,
+                update = any(),
+            )
+        } returns Unit
+        val complete = BackupManga(
+            source = delegated,
+            url = canonical,
+            title = "Live",
+            favorite = true,
+            version = 5,
+            lastModifiedAt = 100,
+            chapters = listOf(BackupChapter(url = "/c1", name = "/c1", version = 5, lastModifiedAt = 50)),
+        )
+        val stale = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacy,
+            title = "Stale",
+            favorite = false,
+            version = 2,
+            lastModifiedAt = 20,
+            chapters = listOf(
+                BackupChapter(url = "/c1", name = "/c1", version = 1, lastModifiedAt = 10),
+                BackupChapter(url = "/c2", name = "/c2", version = 1, lastModifiedAt = 10),
+            ),
+        )
+
+        // With a complete sync chapter list, the stale duplicate's /c2 is tombstoned and dropped.
+        restorer.removeMissingChaptersBefore = 1_000L
+        restorer.restore(backupMangas = listOf(complete, stale), backupCategories = emptyList())
+        assertEquals(listOf("/c1"), entriesSlot.captured.single().chapters.map { it.url })
+
+        // Without it (a manual backup) both entries' disjoint chapters are kept.
+        restorer.removeMissingChaptersBefore = null
+        restorer.restore(backupMangas = listOf(complete, stale), backupCategories = emptyList())
+        assertEquals(listOf("/c1", "/c2"), entriesSlot.captured.single().chapters.map { it.url })
     }
 }

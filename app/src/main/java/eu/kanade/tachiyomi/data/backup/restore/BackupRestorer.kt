@@ -162,7 +162,13 @@ class BackupRestorer(
     }
 
     private suspend fun restoreFromFile(uri: Uri, options: RestoreOptions) {
-        val (entryCount, backup) = backupDecoder.decodeMetadata(uri)
+        // KUN -->
+        // Count Hitomi duplicates in the same pass so the progress denominator is the coalesced
+        // entry total from the very first report, not only after the Hitomi chunk has been merged.
+        val metadata = backupDecoder.decodeRestoreMetadata(uri)
+        val entryCount = metadata.entryCount
+        val backup = metadata.backup
+        // KUN <--
 
         // Store source mapping for error messages
         val backupMaps = backup.backupSources
@@ -170,7 +176,9 @@ class BackupRestorer(
 
         if (options.libraryEntries) {
             restoreSourceNames(backupMaps)
-            restoreAmount += entryCount
+            // KUN -->
+            restoreAmount += entryCount - metadata.hitomiDuplicates
+            // KUN <--
         }
         if (options.categories) {
             restoreAmount += 1
@@ -388,8 +396,8 @@ class BackupRestorer(
                     hitomiEntries,
                     completeChapterList = completeChapterList,
                 )
-                val dropped = hitomiEntries.size - coalesced.size
-                if (dropped > 0) restoreAmount -= dropped
+                // The duplicate count was already applied to `restoreAmount` from the metadata
+                // pass, so the denominator is correct before this chunk is emitted.
                 coalesced.forEach { emit(it) }
             }
             backupDecoder.decodeEntries(uri, deferredIndices::get).collect { emit(it) }

@@ -97,13 +97,28 @@ class MangaRepositoryImpl(
                 .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
                 .awaitAsOneOrNull()
         }
-        // Mirror the Flow lookup exactly: rank every Hitomi family row under this source (favorite,
-        // then canonical URL, then id) instead of short-circuiting on an exact canonical row. A
-        // favorite legacy row must not be skipped for a non-favorite canonical shadow row.
-        return database.mangaQueries
-            .getBySource(sourceId, MangaMapper::mapManga)
+        // Indexed exact lookup first (UNIQUE(source_id, remote_url)): a canonical favourite row wins
+        // the favorite > canonical-url > id ranking outright, so the common canonical restore
+        // lookup reads one index row instead of mapping every row of the source.
+        val exact = database.mangaQueries
+            .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
+            .awaitAsOneOrNull()
+        if (exact != null && exact.favorite) return exact
+        // A legacy alias row can still win (a favourite alias outranks an exact non-favourite row),
+        // so narrow the remaining candidates in SQL by the gallery id rather than loading the whole
+        // source; selectLegacyHitomiRow applies the exact identity check and the favorite > canonical
+        // > id ranking. A query with no parseable gallery id can only match its unique exact row,
+        // which is already known, so there is no fallback to run.
+        val galleryId = HitomiUrl.hlIdFromUrl(canonicalUrl) ?: return exact
+        val candidates = database.mangaQueries
+            .getHitomiLegacyCandidates(
+                sourceId = sourceId,
+                slashPattern = "%/$galleryId.html%",
+                dashPattern = "%-$galleryId.html%",
+                mapper = MangaMapper::mapManga,
+            )
             .awaitAsList()
-            .selectLegacyHitomiRow(canonicalUrl)
+        return candidates.selectLegacyHitomiRow(canonicalUrl)
     }
 
     override fun getMangaByUrlAndSourceIdAsFlow(url: String, sourceId: Long): Flow<Manga?> {
