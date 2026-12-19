@@ -6,6 +6,7 @@ import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.OrphanedDownloadCleanerImpl
+import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.SChapter
 import io.kotest.matchers.shouldBe
@@ -17,6 +18,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.core.common.preference.InMemoryPreferenceStore.InMemoryPreference
 import tachiyomi.domain.chapter.interactor.ShouldUpdateDbChapter
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
@@ -153,6 +155,88 @@ class SyncChaptersWithSourceTest {
             )
         }
     }
+
+    // KUN -->
+    private fun interactor(syncPreferences: SyncPreferences) = SyncChaptersWithSource(
+        downloadManager = downloadManager,
+        downloadProvider = downloadProvider,
+        chapterRepository = chapterRepository,
+        shouldUpdateDbChapter = ShouldUpdateDbChapter(),
+        updateManga = updateManga,
+        getExcludedScanlators = GetExcludedScanlators(mangaRepository),
+        libraryPreferences = libraryPreferences,
+        syncPreferences = syncPreferences,
+        mangaMergeRepository = mangaMergeRepository,
+        upsertHistory = upsertHistory,
+        orphanedDownloadCleaner = orphanedDownloadCleaner,
+    )
+
+    private fun v2SyncPreferences() = SyncPreferences(
+        InMemoryPreferenceStore(
+            sequenceOf(
+                InMemoryPreference("sync_service", 1, 0),
+                InMemoryPreference("__APP_STATE_sync_server_supports_v2", true, false),
+                InMemoryPreference("__APP_STATE_sync_v2_probed_host", "https://sync.tachiyomi.org", ""),
+                InMemoryPreference("sync_library_entries", true, true),
+            ),
+        ),
+    )
+
+    @Test
+    fun `a removed chapter tombstone is queued before the delete with the removed row's time`() = runBlocking<Unit> {
+        val prefs = v2SyncPreferences()
+        val droppedWithTime = droppedChapter.copy(lastModifiedAt = 700L)
+        coEvery { chapterRepository.getChapterByMangaId(MANGA_ID) } returns listOf(droppedWithTime)
+        val removedKey = chapterTombstoneKey(SOURCE_ID, manga.url, DROPPED_URL)
+        var queuedWhenDeleted: Set<String> = emptySet()
+        coEvery { chapterRepository.updateFromRemote(any(), any(), any()) } answers {
+            queuedWhenDeleted = prefs.pendingDeletedChapterKeys.get()
+            listOf(replacementChapter.copy(lastModifiedAt = 800L))
+        }
+
+        interactor(prefs).await(listOf(replacementSourceChapter), manga, source)
+
+        // The tombstone is written before the row is deleted: updateFromRemote already saw it queued
+        // with the removed row's own time.
+        queuedWhenDeleted shouldBe setOf("@700|$removedKey")
+        // Cancelling the added replacement must not touch the removed chapter's tombstone.
+        prefs.pendingDeletedChapterKeys.get() shouldBe setOf("@700|$removedKey")
+    }
+
+    @Test
+    fun `a re-added chapter cancels a queued tombstone older than the live row`() = runBlocking<Unit> {
+        val replacementKey = chapterTombstoneKey(SOURCE_ID, manga.url, REPLACEMENT_URL)
+        val prefs = SyncPreferences(InMemoryPreferenceStore())
+        prefs.pendingDeletedChapterKeys.set(setOf("@300|$replacementKey"))
+        var reads = 0
+        coEvery { chapterRepository.getChapterByMangaId(MANGA_ID) } answers {
+            if (reads++ == 0) emptyList() else listOf(replacementChapter.copy(lastModifiedAt = 700L))
+        }
+        coEvery { chapterRepository.updateFromRemote(any(), any(), any()) } returns listOf(replacementChapter)
+
+        interactor(prefs).await(listOf(replacementSourceChapter), manga, source)
+
+        prefs.pendingDeletedChapterKeys.get() shouldBe emptySet()
+    }
+
+    @Test
+    fun `a queued tombstone as new as the re-added chapter row survives the cancel`() = runBlocking<Unit> {
+        val replacementKey = chapterTombstoneKey(SOURCE_ID, manga.url, REPLACEMENT_URL)
+        val prefs = SyncPreferences(InMemoryPreferenceStore())
+        // A deletion queued after the same row was seen still carries the row's own time (700): the
+        // insert reads the database row back with that time, so equal time must not cancel.
+        prefs.pendingDeletedChapterKeys.set(setOf("@700|$replacementKey"))
+        var reads = 0
+        coEvery { chapterRepository.getChapterByMangaId(MANGA_ID) } answers {
+            if (reads++ == 0) emptyList() else listOf(replacementChapter.copy(lastModifiedAt = 700L))
+        }
+        coEvery { chapterRepository.updateFromRemote(any(), any(), any()) } returns listOf(replacementChapter)
+
+        interactor(prefs).await(listOf(replacementSourceChapter), manga, source)
+
+        prefs.pendingDeletedChapterKeys.get() shouldBe setOf("@700|$replacementKey")
+    }
+    // KUN <--
 
     private fun interactor(withRealCleaner: Boolean = false) = SyncChaptersWithSource(
         downloadManager = downloadManager,
