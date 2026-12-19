@@ -256,5 +256,273 @@ class MigrationFailureHandlingTest {
             stored shouldBe 93
         }
     }
+
+    @Test
+    fun `an always-run migration returning false does not block later normal migrations`() {
+        runBlocking {
+            val executed = mutableListOf<String>()
+            val progress = mutableListOf<Int>()
+            var stored = 85
+            var completed = 0
+            val migrations = listOf(
+                migration(Migration.ALWAYS) {
+                    executed += "always"
+                    false
+                },
+                migration(86f) {
+                    executed += "86"
+                    true
+                },
+                migration(87f) {
+                    executed += "87"
+                    true
+                },
+            )
+            val factory = MigrationJobFactory(
+                MigrationContext(dryrun = false, previousVersion = stored),
+                Migrator.scope,
+            ) { version ->
+                progress += version
+                stored = version
+            }
+            val strategy = MigrationStrategyFactory(factory) {
+                stored = 87
+                completed++
+            }.create(old = stored, new = 87)
+
+            strategy(migrations).await() shouldBe true
+
+            // The always-run task is not a versioned migration: its false result must not stop the
+            // normal chain or prevent the upgrade from completing.
+            executed shouldContainExactly listOf("always", "86", "87")
+            progress shouldContainExactly listOf(86, 87)
+            stored shouldBe 87
+            eventually(2.seconds) { completed shouldBe 1 }
+        }
+    }
+
+    @Test
+    fun `a fresh install completes when an always-run migration returns false`() {
+        runBlocking {
+            val executed = mutableListOf<Float>()
+            var stored = 0
+            var completed = 0
+            val factory = MigrationJobFactory(
+                MigrationContext(dryrun = false, previousVersion = 0),
+                Migrator.scope,
+            ) { version ->
+                stored = version
+            }
+            val strategy = MigrationStrategyFactory(factory) {
+                stored = 93
+                completed++
+            }.create(old = 0, new = 93)
+            val migrations = listOf(
+                migration(Migration.ALWAYS) {
+                    executed += Migration.ALWAYS
+                    false
+                },
+            )
+
+            strategy(migrations).await() shouldBe true
+
+            executed shouldContainExactly listOf(Migration.ALWAYS)
+            eventually(2.seconds) { completed shouldBe 1 }
+            stored shouldBe 93
+        }
+    }
+
+    @Test
+    fun `a shared version group is not persisted until its last migration succeeds`() {
+        runBlocking {
+            val executed = mutableListOf<String>()
+            val progress = mutableListOf<Int>()
+            val progressDuringFirst = mutableListOf<Int>()
+            val progressDuringSecond = mutableListOf<Int>()
+            var stored = 79
+            var completed = 0
+            val migrations = listOf(
+                migration(80f) {
+                    progressDuringFirst += progress
+                    executed += "80a"
+                    true
+                },
+                migration(80f) {
+                    progressDuringSecond += progress
+                    executed += "80b"
+                    true
+                },
+                migration(81f) {
+                    executed += "81"
+                    true
+                },
+            )
+            val factory = MigrationJobFactory(
+                MigrationContext(dryrun = false, previousVersion = stored),
+                Migrator.scope,
+            ) { version ->
+                progress += version
+                stored = version
+            }
+            val strategy = MigrationStrategyFactory(factory) {
+                stored = 81
+                completed++
+            }.create(old = stored, new = 81)
+
+            strategy(migrations).await() shouldBe true
+
+            executed shouldContainExactly listOf("80a", "80b", "81")
+            // The version 80 group is persisted once, only after its final migration succeeds.
+            progressDuringFirst shouldBe emptyList()
+            progressDuringSecond shouldBe emptyList()
+            progress shouldContainExactly listOf(80, 81)
+            stored shouldBe 81
+            eventually(2.seconds) { completed shouldBe 1 }
+        }
+    }
+
+    @Test
+    fun `a false second migration of a shared version group retries the whole group next launch`() {
+        runBlocking {
+            val executed = mutableListOf<String>()
+            val progress = mutableListOf<Int>()
+            var stored = 79
+            var completed = 0
+            var failSecond = true
+            val migrations = listOf(
+                migration(80f) {
+                    executed += "80a"
+                    true
+                },
+                migration(80f) {
+                    executed += "80b"
+                    !failSecond
+                },
+                migration(81f) {
+                    executed += "81"
+                    true
+                },
+                migration(93f, runsAfterFailure = true) {
+                    executed += "93"
+                    true
+                },
+            )
+            suspend fun launch(): Boolean {
+                val factory = MigrationJobFactory(
+                    MigrationContext(dryrun = false, previousVersion = stored),
+                    Migrator.scope,
+                ) { version ->
+                    progress += version
+                    stored = version
+                }
+                val strategy = MigrationStrategyFactory(factory) {
+                    stored = 93
+                    completed++
+                }.create(old = stored, new = 93)
+                return strategy(migrations).await()
+            }
+
+            launch() shouldBe false
+            executed shouldContainExactly listOf("80a", "80b", "93")
+            // The first 80f migration succeeded, but the group failed so version 80 is not persisted.
+            progress shouldBe emptyList()
+            stored shouldBe 79
+            completed shouldBe 0
+
+            executed.clear()
+            failSecond = false
+            launch() shouldBe true
+            executed shouldContainExactly listOf("80a", "80b", "81", "93")
+            progress shouldContainExactly listOf(80, 81)
+            stored shouldBe 93
+            eventually(2.seconds) { completed shouldBe 1 }
+        }
+    }
+
+    @Test
+    fun `an exception in a shared version group stops later versions and still runs repair`() {
+        runBlocking {
+            val executed = mutableListOf<String>()
+            val progress = mutableListOf<Int>()
+            var stored = 79
+            var completed = 0
+            val migrations = listOf(
+                migration(80f) {
+                    executed += "80a"
+                    true
+                },
+                migration(80f) {
+                    executed += "80b"
+                    error("boom")
+                },
+                migration(81f) {
+                    executed += "81"
+                    true
+                },
+                migration(93f, runsAfterFailure = true) {
+                    executed += "93"
+                    true
+                },
+            )
+            val factory = MigrationJobFactory(
+                MigrationContext(dryrun = false, previousVersion = stored),
+                Migrator.scope,
+            ) { version ->
+                progress += version
+                stored = version
+            }
+            val strategy = MigrationStrategyFactory(factory) {
+                stored = 93
+                completed++
+            }.create(old = stored, new = 93)
+
+            strategy(migrations).await() shouldBe false
+
+            executed shouldContainExactly listOf("80a", "80b", "93")
+            progress shouldBe emptyList()
+            stored shouldBe 79
+            completed shouldBe 0
+        }
+    }
+
+    @Test
+    fun `a failing repair migration does not complete the run or advance the stored version`() {
+        runBlocking {
+            val progress = mutableListOf<Int>()
+            var stored = 90
+            var completed = 0
+            var failRepair = true
+            val migrations = listOf(
+                migration(91f) { true },
+                migration(93f, runsAfterFailure = true) { !failRepair },
+            )
+            suspend fun launch(): Boolean {
+                val factory = MigrationJobFactory(
+                    MigrationContext(dryrun = false, previousVersion = stored),
+                    Migrator.scope,
+                ) { version ->
+                    progress += version
+                    stored = version
+                }
+                val strategy = MigrationStrategyFactory(factory) {
+                    stored = 93
+                    completed++
+                }.create(old = stored, new = 93)
+                return strategy(migrations).await()
+            }
+
+            launch() shouldBe false
+            progress shouldContainExactly listOf(91)
+            stored shouldBe 91
+            completed shouldBe 0
+
+            // The repair is retried on the next launch (91 was already persisted and is not rerun).
+            failRepair = false
+            launch() shouldBe true
+            progress shouldContainExactly listOf(91)
+            eventually(2.seconds) { completed shouldBe 1 }
+            stored shouldBe 93
+        }
+    }
 }
 // KUN <--

@@ -18,9 +18,12 @@ import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.data.track.TrackRepositoryImpl
 import tachiyomi.domain.backup.model.RestoredHistory
 import tachiyomi.domain.backup.model.RestoredManga
+import tachiyomi.domain.backup.model.RestoredMergeSettings
+import tachiyomi.domain.backup.model.RestoredMergedEntry
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.toMangaUpdate
+import tachiyomi.domain.track.model.Track
 import kotlin.time.Instant
 
 class HitomiRestoreRepositoryCoalescingTest {
@@ -439,6 +442,77 @@ class HitomiRestoreRepositoryCoalescingTest {
         val unfavorited = coalesceRestoredMangas(listOf(favorite, laterUnfavorite)).single().manga
         unfavorited.favorite shouldBe false
         unfavorited.favoriteModifiedAt shouldBe 200L
+    }
+
+    @Test
+    fun `restored coalescer unions tracks and merged entries and keeps winner settings`() {
+        fun track(trackerId: Long, score: Double) = Track(
+            id = -1,
+            mangaId = -1,
+            trackerId = trackerId,
+            remoteId = trackerId,
+            libraryId = null,
+            title = "Track $trackerId",
+            lastChapterRead = 1.0,
+            totalChapters = 2,
+            status = 1,
+            score = score,
+            remoteUrl = "",
+            startDate = null,
+            finishDate = null,
+            private = false,
+        )
+        val winnerSettings = RestoredMergeSettings(
+            chapterSortMode = 2,
+            infoMangaUrl = "/info",
+            infoMangaSourceId = 1L,
+            copyReadState = true,
+        )
+        val winner = RestoredManga(
+            manga = Manga.create().copy(
+                source = delegated,
+                url = canonical,
+                version = 5L,
+                lastModifiedAt = 100L,
+            ),
+            chapters = emptyList(),
+            categoryIds = null,
+            history = emptyList(),
+            tracks = listOf(track(trackerId = 1, score = 8.0)),
+            excludedScanlators = emptyList(),
+            mergedEntries = listOf(
+                RestoredMergedEntry("/x", 1L, fetchChapterUpdates = true, downloadChapters = false, chapterPriority = 1),
+            ),
+            mergeSettings = winnerSettings,
+        )
+        val stale = RestoredManga(
+            manga = Manga.create().copy(
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = legacy,
+                version = 2L,
+                lastModifiedAt = 20L,
+            ),
+            chapters = emptyList(),
+            categoryIds = null,
+            history = emptyList(),
+            tracks = listOf(track(trackerId = 2, score = 5.0), track(trackerId = 1, score = 1.0)),
+            excludedScanlators = emptyList(),
+            mergedEntries = listOf(
+                RestoredMergedEntry("/y", 1L, fetchChapterUpdates = false, downloadChapters = true, chapterPriority = 2),
+                RestoredMergedEntry("/x", 1L, fetchChapterUpdates = false, downloadChapters = true, chapterPriority = 9),
+            ),
+            mergeSettings = RestoredMergeSettings(9, "", 0L, false),
+        )
+
+        val merged = coalesceRestoredMangas(listOf(stale, winner), completeChapterList = false).single()
+
+        merged.tracks.map { it.trackerId }.toSet() shouldBe setOf(1L, 2L)
+        merged.tracks.single { it.trackerId == 1L }.score shouldBe 8.0
+        merged.tracks.single { it.trackerId == 2L }.score shouldBe 5.0
+        merged.mergedEntries.map { it.mangaUrl } shouldBe listOf("/y", "/x")
+        merged.mergedEntries.single { it.mangaUrl == "/x" }.chapterPriority shouldBe 1
+        merged.mergedEntries.single { it.mangaUrl == "/y" }.chapterPriority shouldBe 2
+        merged.mergeSettings shouldBe winnerSettings
     }
 
     private fun hitomiManga(

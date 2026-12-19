@@ -18,14 +18,15 @@ interface SourceMigrationRepository {
      * `(source, name)`) instead of failing the unique constraint. Children, history, merge entries
      * and the user fields follow the surviving row.
      *
-     * When [rewritePendingHistory] is true (the ordinary migration), queued `pending_history_deletion`
-     * rows are also folded onto the target identity. A repair run passes false so queued whole
-     * tombstones stay opaque until the repair migration cleans them under its own rules.
+     * Queued `pending_history_deletion` rows stay opaque by default: a pre-delegation upgrade must
+     * not canonicalize or fold tombstone identities written by a build that lost their provenance.
+     * Only a caller that explicitly opts in with [rewritePendingHistory] true folds them onto the
+     * target identity.
      */
     suspend fun migrateHitomiSource(
         newId: Long,
         oldId: Long,
-        rewritePendingHistory: Boolean = true,
+        rewritePendingHistory: Boolean = false,
     )
 
     /**

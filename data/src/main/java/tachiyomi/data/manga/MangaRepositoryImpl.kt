@@ -92,12 +92,14 @@ class MangaRepositoryImpl(
     // KUN -->
     override suspend fun getMangaByUrlAndSourceId(url: String, sourceId: Long): Manga? {
         val canonicalUrl = HitomiUrl.canonicalizeUrlForSource(sourceId, url)
-        val exact = database.mangaQueries
-            .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
-            .awaitAsOneOrNull()
-        if (exact != null || !HitomiIdentity.isHitomiSourceId(sourceId)) return exact
-        // Rows written before URL canonicalisation (e.g. a legacy backup restore) can still carry
-        // a non-canonical Hitomi URL, so match them by gallery identity in a deterministic order.
+        if (!HitomiIdentity.isHitomiSourceId(sourceId)) {
+            return database.mangaQueries
+                .getMangaByUrlAndSource(sourceId, canonicalUrl, MangaMapper::mapManga)
+                .awaitAsOneOrNull()
+        }
+        // Mirror the Flow lookup exactly: rank every Hitomi family row under this source (favorite,
+        // then canonical URL, then id) instead of short-circuiting on an exact canonical row. A
+        // favorite legacy row must not be skipped for a non-favorite canonical shadow row.
         return database.mangaQueries
             .getBySource(sourceId, MangaMapper::mapManga)
             .awaitAsList()

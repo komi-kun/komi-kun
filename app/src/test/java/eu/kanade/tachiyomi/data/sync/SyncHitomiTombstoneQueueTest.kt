@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.sync
 
 import eu.kanade.domain.sync.SyncPreferences
+import io.kotest.matchers.shouldBe
 import komikun.hitomi.HitomiIdentity
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.InMemoryPreferenceStore.InMemoryPreference
+import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
 
 /**
@@ -239,6 +241,116 @@ class SyncHitomiTombstoneQueueTest {
 
         // Both Hitomi alias forms and the live non-Hitomi row are cancelled; deleted rows stay.
         assertEquals(setOf(deletedTombstone, "garbage"), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    @Test
+    fun `remembering duplicate legacy and canonical chapter deletions keeps the newest time in either order`() {
+        val canonicalFirst = syncPreferences()
+        canonicalFirst.rememberDeletedChapters(
+            listOf(
+                PendingChapterDeletion(canonicalChapter, 900),
+                PendingChapterDeletion(legacyChapter, 100),
+            ),
+        )
+        canonicalFirst.pendingDeletedChapterKeys.get() shouldBe setOf("@100|$legacyChapter", "@900|$canonicalChapter")
+
+        val legacyFirst = syncPreferences()
+        legacyFirst.rememberDeletedChapters(
+            listOf(
+                PendingChapterDeletion(legacyChapter, 100),
+                PendingChapterDeletion(canonicalChapter, 900),
+            ),
+        )
+        legacyFirst.pendingDeletedChapterKeys.get() shouldBe setOf("@100|$legacyChapter", "@900|$canonicalChapter")
+    }
+
+    @Test
+    fun `an existing newer chapter tombstone is preserved and an older one upgraded`() {
+        val prefs = syncPreferences(
+            chapterKeys = setOf(
+                "@300|$legacyChapter",
+                "@900|$canonicalChapter",
+                "@200|1|/other\u001f/m/ch1",
+            ),
+        )
+
+        prefs.rememberDeletedChapters(listOf(PendingChapterDeletion(legacyChapter, 500)))
+
+        prefs.pendingDeletedChapterKeys.get() shouldBe setOf(
+            "@500|$legacyChapter",
+            "@900|$canonicalChapter",
+            "@200|1|/other\u001f/m/ch1",
+        )
+    }
+
+    @Test
+    fun `remembering duplicate legacy and canonical manga deletions keeps the newest time in either order`() {
+        val canonicalFirst = syncPreferences()
+        canonicalFirst.rememberDeletedManga(
+            listOf(
+                PendingMangaDeletion(canonicalManga123, 900),
+                PendingMangaDeletion(legacyManga123, 100),
+            ),
+        )
+        canonicalFirst.pendingDeletedMangaKeys.get() shouldBe
+            setOf("@100|$legacyManga123", "@900|$canonicalManga123")
+
+        val legacyFirst = syncPreferences()
+        legacyFirst.rememberDeletedManga(
+            listOf(
+                PendingMangaDeletion(legacyManga123, 100),
+                PendingMangaDeletion(canonicalManga123, 900),
+            ),
+        )
+        legacyFirst.pendingDeletedMangaKeys.get() shouldBe
+            setOf("@100|$legacyManga123", "@900|$canonicalManga123")
+    }
+
+    @Test
+    fun `an existing newer manga tombstone is preserved and an older one upgraded`() {
+        val prefs = syncPreferences(
+            mangaKeys = setOf(
+                "@300|$legacyManga123",
+                "@900|$canonicalManga123",
+                "@200|1|/other",
+            ),
+        )
+
+        prefs.rememberDeletedManga(listOf(PendingMangaDeletion(legacyManga123, 500)))
+
+        prefs.pendingDeletedMangaKeys.get() shouldBe setOf(
+            "@500|$legacyManga123",
+            "@900|$canonicalManga123",
+            "@200|1|/other",
+        )
+    }
+
+    @Test
+    fun `live chapter rows cancel raw and canonical queued tombstones and keep deleted ones`() {
+        val deletedChapter = "1|/deleted\u001f/m/ch1"
+        val prefs = syncPreferences(
+            chapterKeys = setOf(
+                "@500|$legacyChapter",
+                "@500|$canonicalChapter",
+                "@500|$deletedChapter",
+                "garbage",
+            ),
+        )
+        val mangas = listOf(
+            Manga.create().copy(id = 1L, source = HitomiIdentity.OLD_SOURCE_ID, url = "/doujinshi/slug-123.html"),
+        )
+        val chapters = listOf(
+            Chapter.create().copy(id = 10L, mangaId = 1L, url = "/m/ch1"),
+            Chapter.create().copy(id = 11L, mangaId = 99L, url = "/m/ch1"),
+        )
+        val liveKeys = liveChapterTombstoneKeys(mangas, chapters)
+        assertEquals(listOf(legacyChapter), liveKeys)
+
+        prefs.cancelDeletedChapters(liveKeys)
+
+        // The live chapter's raw and canonical aliases are cancelled; the deleted row and the
+        // unreadable entry stay queued untouched.
+        assertEquals(setOf("@500|$deletedChapter", "garbage"), prefs.pendingDeletedChapterKeys.get())
     }
 
     @Test

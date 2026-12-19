@@ -2,8 +2,10 @@ package komikun.hitomi
 
 import tachiyomi.domain.backup.model.RestoredHistory
 import tachiyomi.domain.backup.model.RestoredManga
+import tachiyomi.domain.backup.model.RestoredMergedEntry
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.track.model.Track
 import kotlin.time.Instant
 
 /**
@@ -62,6 +64,11 @@ private fun mergeRestoredGroup(
     }
     val chapterEntries = if (completeChapterList) tiedWithWinner else entries
     val library = mergeFavorite(entries, winnerManga)
+    val settings = entries.filter { it.mergeSettings != null }
+        .reduceOrNull { best, candidate ->
+            if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+        }
+        ?.mergeSettings
 
     return winner.copy(
         manga = winnerManga.copy(
@@ -74,12 +81,49 @@ private fun mergeRestoredGroup(
         chapters = mergeChapters(chapterEntries.flatMap { it.chapters }),
         categoryIds = mergeCategoryIds(entries),
         history = mergeHistory(entries, canonicalSource, canonicalUrl),
-        // Put the winner last so the restorer's last-wins duplicate handling keeps its row.
-        tracks = entries
-            .filterNot { it === winner }
-            .flatMap { it.tracks } + winner.tracks,
+        tracks = mergeTracks(entries, winner, canonicalSource, canonicalUrl),
         excludedScanlators = entries.flatMap { it.excludedScanlators }.distinct(),
+        mergedEntries = mergeMergedEntries(entries, winner, canonicalSource, canonicalUrl),
+        mergeSettings = settings,
     )
+}
+
+private fun mergeTracks(
+    entries: List<RestoredManga>,
+    winner: RestoredManga,
+    canonicalSource: Long,
+    canonicalUrl: String,
+): List<Track> {
+    val trackerIds = LinkedHashSet<Long>()
+    entries.forEach { entry -> entry.tracks.forEach { trackerIds += it.trackerId } }
+    return trackerIds.mapNotNull { trackerId ->
+        val owners = entries.filter { entry -> entry.tracks.any { it.trackerId == trackerId } }
+        val chosen = owners.firstOrNull { it === winner }
+            ?: owners.reduce { best, candidate ->
+                if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+            }
+        chosen.tracks.first { it.trackerId == trackerId }
+    }
+}
+
+private fun mergeMergedEntries(
+    entries: List<RestoredManga>,
+    winner: RestoredManga,
+    canonicalSource: Long,
+    canonicalUrl: String,
+): List<RestoredMergedEntry> {
+    fun RestoredMergedEntry.identity(): Pair<Long, String> =
+        HitomiIdentity.normalizeIdentity(mangaSourceId, mangaUrl)
+    val identities = LinkedHashSet<Pair<Long, String>>()
+    entries.forEach { entry -> entry.mergedEntries.forEach { identities += it.identity() } }
+    return identities.mapNotNull { identity ->
+        val owners = entries.filter { entry -> entry.mergedEntries.any { it.identity() == identity } }
+        val chosen = owners.firstOrNull { it === winner }
+            ?: owners.reduce { best, candidate ->
+                if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+            }
+        chosen.mergedEntries.first { it.identity() == identity }
+    }
 }
 
 private fun compareAuthority(

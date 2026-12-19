@@ -3,6 +3,9 @@ package komikun.hitomi
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupMergeSettings
+import eu.kanade.tachiyomi.data.backup.models.BackupMergedEntry
+import eu.kanade.tachiyomi.data.backup.models.BackupTracking
 
 /**
  * Coalesces duplicate Hitomi entries in a backup or sync payload into one canonical record per
@@ -15,7 +18,10 @@ import eu.kanade.tachiyomi.data.backup.models.BackupManga
  * separate identities. The input list and its objects are never mutated: Hitomi results are new
  * instances, and the output keeps the first occurrence order.
  */
-internal fun coalesceHitomiBackupMangas(mangas: List<BackupManga>): List<BackupManga> {
+internal fun coalesceHitomiBackupMangas(
+    mangas: List<BackupManga>,
+    completeChapterList: Boolean = false,
+): List<BackupManga> {
     val result = ArrayList<BackupManga>(mangas.size)
     val slots = HashMap<Pair<Long, String>, Int>()
     val groups = HashMap<Pair<Long, String>, MutableList<BackupManga>>()
@@ -39,7 +45,7 @@ internal fun coalesceHitomiBackupMangas(mangas: List<BackupManga>): List<BackupM
 
     for ((identity, entries) in groups) {
         val slot = slots.getValue(identity)
-        result[slot] = mergeHitomiGroup(identity, entries)
+        result[slot] = mergeHitomiGroup(identity, entries, completeChapterList)
     }
     return result
 }
@@ -47,22 +53,78 @@ internal fun coalesceHitomiBackupMangas(mangas: List<BackupManga>): List<BackupM
 private fun mergeHitomiGroup(
     identity: Pair<Long, String>,
     entries: List<BackupManga>,
+    completeChapterList: Boolean,
 ): BackupManga {
     val (canonicalSource, canonicalUrl) = identity
     val winner = entries.reduce { best, candidate ->
         if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
     }
     val library = mergeLibraryState(entries, winner)
+    // For an authoritative complete chapter list, only entries tied with the winner may contribute
+    // chapters: a lower-authority stale duplicate's extra chapters are tombstones on the server and
+    // must not be resurrected when the payload is coalesced before the restore.
+    val chapterEntries = if (completeChapterList) {
+        entries.filter { it.version == winner.version && it.lastModifiedAt == winner.lastModifiedAt }
+    } else {
+        entries
+    }
+    val settings = entries.filter { it.mergeSettings != null }
+        .reduceOrNull { best, candidate ->
+            if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+        }
+        ?.mergeSettings
     return winner.mergedCopy(
         source = canonicalSource,
         url = canonicalUrl,
-        chapters = mergeChapters(entries.flatMap { it.chapters }),
+        chapters = mergeChapters(chapterEntries.flatMap { it.chapters }),
         history = mergeHistory(entries, canonicalSource, canonicalUrl),
         categories = entries.flatMap { it.categories }.distinct(),
+        tracking = mergeTracking(entries, winner, canonicalSource, canonicalUrl),
+        excludedScanlators = entries.flatMap { it.excludedScanlators }.distinct(),
+        mergedEntries = mergeMergedEntries(entries, winner, canonicalSource, canonicalUrl),
+        mergeSettings = settings,
         favorite = library.favorite,
         favoriteModifiedAt = library.favoriteModifiedAt,
         dateAdded = library.dateAdded,
     )
+}
+
+private fun mergeTracking(
+    entries: List<BackupManga>,
+    winner: BackupManga,
+    canonicalSource: Long,
+    canonicalUrl: String,
+): List<BackupTracking> {
+    val ids = LinkedHashSet<Int>()
+    entries.forEach { entry -> entry.tracking.forEach { ids += it.syncId } }
+    return ids.mapNotNull { trackerId ->
+        val owners = entries.filter { entry -> entry.tracking.any { it.syncId == trackerId } }
+        val chosen = owners.firstOrNull { it === winner }
+            ?: owners.reduce { best, candidate ->
+                if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+            }
+        chosen.tracking.first { it.syncId == trackerId }
+    }
+}
+
+private fun mergeMergedEntries(
+    entries: List<BackupManga>,
+    winner: BackupManga,
+    canonicalSource: Long,
+    canonicalUrl: String,
+): List<BackupMergedEntry> {
+    fun BackupMergedEntry.identity(): Pair<Long, String> =
+        HitomiIdentity.normalizeIdentity(mangaSourceId, mangaUrl)
+    val identities = LinkedHashSet<Pair<Long, String>>()
+    entries.forEach { entry -> entry.mergedEntries.forEach { identities += it.identity() } }
+    return identities.mapNotNull { identity ->
+        val owners = entries.filter { entry -> entry.mergedEntries.any { it.identity() == identity } }
+        val chosen = owners.firstOrNull { it === winner }
+            ?: owners.reduce { best, candidate ->
+                if (compareAuthority(candidate, best, canonicalSource, canonicalUrl) > 0) candidate else best
+            }
+        chosen.mergedEntries.first { it.identity() == identity }
+    }
 }
 
 private fun compareAuthority(
@@ -221,6 +283,10 @@ private fun BackupManga.mergedCopy(
     chapters: List<BackupChapter>,
     history: List<BackupHistory>,
     categories: List<Long>,
+    tracking: List<BackupTracking>,
+    excludedScanlators: List<String>,
+    mergedEntries: List<BackupMergedEntry>,
+    mergeSettings: BackupMergeSettings?,
     favorite: Boolean,
     favoriteModifiedAt: Long?,
     dateAdded: Long,

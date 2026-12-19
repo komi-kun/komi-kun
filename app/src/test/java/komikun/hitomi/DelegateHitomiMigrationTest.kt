@@ -335,22 +335,27 @@ class DelegateHitomiMigrationTest {
                 driver.scalarLong("SELECT read_duration FROM history WHERE id = 201") shouldBe 30L
                 driver.scalarLong("SELECT count(*) FROM history WHERE id = 202") shouldBe 0L
 
-                // Pending history tombstones move to the delegated source, canonicalise the manga URL
-                // and collapse colliding keys with the latest removal time.
-                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID") shouldBe 0L
-                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId") shouldBe 3L
+                // Pre-90 pending history tombstones stay opaque: the old migration must not move,
+                // canonicalise or fold identities whose provenance was lost before the fix.
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion") shouldBe 4L
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID") shouldBe 3L
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId") shouldBe 1L
                 driver.scalarLong(
-                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
-                        "AND manga_url = '${canonical(111)}' AND chapter_url = '/chapter/1'",
-                ) shouldBe 250L
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID " +
+                        "AND manga_url = '/manga/old-slug-111.html' AND chapter_url = '/chapter/1' AND removed_at_ms = 100",
+                ) shouldBe 1L
                 driver.scalarLong(
-                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
-                        "AND manga_url = '${canonical(222)}' AND chapter_url = '/chapter/8'",
-                ) shouldBe 300L
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId " +
+                        "AND manga_url = '${canonical(111)}' AND chapter_url = '/chapter/1' AND removed_at_ms = 250",
+                ) shouldBe 1L
                 driver.scalarLong(
-                    "SELECT removed_at_ms FROM pending_history_deletion WHERE source_id = $delegatedId " +
-                        "AND manga_url = '${canonical(999)}' AND chapter_url = '/c/999'",
-                ) shouldBe 50L
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID " +
+                        "AND manga_url = '/manga/222.html' AND chapter_url = '/chapter/8' AND removed_at_ms = 300",
+                ) shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID " +
+                        "AND manga_url = '/manga/gone-999.html' AND chapter_url = '/c/999' AND removed_at_ms = 50",
+                ) shouldBe 1L
 
                 // Source category assignments move with collision handling and keep the category
                 // sync state untouched (the assignment triggers must not bump state_version).
@@ -393,7 +398,8 @@ class DelegateHitomiMigrationTest {
                 driver.sourceCategoryState() shouldBe categoryStateAfterMigration
                 driver.scalarLong("SELECT version FROM manga WHERE id = 1") shouldBe 5L
                 driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 1") shouldBe 200L
-                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId") shouldBe 3L
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion") shouldBe 4L
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId") shouldBe 1L
                 driver.scalarLong("SELECT count(*) FROM saved_search WHERE _id = 11") shouldBe 1L
                 driver.scalarLong(
                     "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (" +
@@ -418,6 +424,57 @@ class DelegateHitomiMigrationTest {
                 driver.scalarLong("SELECT state_version FROM source_category WHERE id = 2") shouldBe categoryVersionBefore + 1
 
                 driver.foreignKeyViolations() shouldBe 0L
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `migrateHitomiSource keeps pending history tombstones opaque unless explicitly asked to rewrite`() {
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                tachiyomi.data.Database.Schema.create(driver).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO pending_history_deletion(source_id, manga_url, chapter_url, removed_at_ms) VALUES " +
+                        "($HITOMI_OLD_ID, '/manga/slug-777.html', '/c/777', 777), " +
+                        "(100, '/manga/other.html', '/c/other', 888)",
+                    0,
+                ).await()
+                val repository = SourceMigrationRepositoryImpl(
+                    DatabaseBindings.providesDatabase(driver),
+                    lazyOf(driver),
+                )
+
+                repository.migrateHitomiSource(newId = delegatedId, oldId = HITOMI_OLD_ID)
+
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion") shouldBe 2L
+                driver.scalarLong(
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $HITOMI_OLD_ID " +
+                        "AND manga_url = '/manga/slug-777.html' AND removed_at_ms = 777",
+                ) shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = 100 " +
+                        "AND manga_url = '/manga/other.html' AND removed_at_ms = 888",
+                ) shouldBe 1L
+
+                // An explicit opt-in still folds the tombstone onto the target canonical identity.
+                repository.migrateHitomiSource(
+                    newId = delegatedId,
+                    oldId = HITOMI_OLD_ID,
+                    rewritePendingHistory = true,
+                )
+                driver.scalarLong("SELECT count(*) FROM pending_history_deletion") shouldBe 2L
+                driver.scalarLong(
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = $delegatedId " +
+                        "AND manga_url = '${canonical(777)}' AND chapter_url = '/c/777' AND removed_at_ms = 777",
+                ) shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM pending_history_deletion WHERE source_id = 100 " +
+                        "AND manga_url = '/manga/other.html' AND removed_at_ms = 888",
+                ) shouldBe 1L
             } finally {
                 driver.close()
             }

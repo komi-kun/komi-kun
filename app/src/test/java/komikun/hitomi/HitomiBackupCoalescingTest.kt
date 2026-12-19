@@ -3,6 +3,9 @@ package komikun.hitomi
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupMergeSettings
+import eu.kanade.tachiyomi.data.backup.models.BackupMergedEntry
+import eu.kanade.tachiyomi.data.backup.models.BackupTracking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotSame
@@ -447,5 +450,84 @@ class HitomiBackupCoalescingTest {
             lastModifiedAt = 20,
         )
         assertEquals("first", coalesceHitomiBackupMangas(listOf(tiedA, tiedB)).single().title)
+    }
+
+    @Test
+    fun `coalescing unions tracking excluded scanlators and merged entries without dropping disjoint data`() {
+        val winnerSettings = BackupMergeSettings(
+            chapterSortMode = 2,
+            infoMangaUrl = "/info",
+            infoMangaSourceId = 1L,
+            copyReadState = true,
+        )
+        val winner = BackupManga(
+            source = delegated,
+            url = canonical,
+            version = 5,
+            lastModifiedAt = 100,
+            tracking = listOf(BackupTracking(syncId = 1, score = 8F)),
+            excludedScanlators = listOf("a"),
+            mergedEntries = listOf(
+                BackupMergedEntry(mangaSourceId = 1L, mangaUrl = "/x", chapterPriority = 1),
+            ),
+            mergeSettings = winnerSettings,
+        )
+        val stale = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacyUrl,
+            version = 2,
+            lastModifiedAt = 20,
+            tracking = listOf(
+                BackupTracking(syncId = 2, score = 5F),
+                BackupTracking(syncId = 1, score = 1F),
+            ),
+            excludedScanlators = listOf("b", "a"),
+            mergedEntries = listOf(
+                BackupMergedEntry(mangaSourceId = 1L, mangaUrl = "/y", chapterPriority = 2),
+                BackupMergedEntry(mangaSourceId = 1L, mangaUrl = "/x", chapterPriority = 9),
+            ),
+            mergeSettings = BackupMergeSettings(
+                chapterSortMode = 9,
+            ),
+        )
+
+        val merged = coalesceHitomiBackupMangas(listOf(stale, winner)).single()
+
+        assertEquals(setOf(1, 2), merged.tracking.map { it.syncId }.toSet())
+        assertEquals(8F, merged.tracking.single { it.syncId == 1 }.score)
+        assertEquals(5F, merged.tracking.single { it.syncId == 2 }.score)
+        assertEquals(listOf("b", "a"), merged.excludedScanlators)
+        assertEquals(listOf("/y", "/x"), merged.mergedEntries.map { it.mangaUrl })
+        assertEquals(1, merged.mergedEntries.single { it.mangaUrl == "/x" }.chapterPriority)
+        assertEquals(2, merged.mergedEntries.single { it.mangaUrl == "/y" }.chapterPriority)
+        assertEquals(winnerSettings, merged.mergeSettings)
+    }
+
+    @Test
+    fun `complete chapter list coalescing keeps only the authoritative chapters`() {
+        val winner = BackupManga(
+            source = delegated,
+            url = canonical,
+            version = 5,
+            lastModifiedAt = 100,
+            chapters = listOf(chapter("/c1", version = 5, lastModifiedAt = 50)),
+        )
+        val stale = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacyUrl,
+            version = 2,
+            lastModifiedAt = 20,
+            chapters = listOf(
+                chapter("/c1", version = 1, lastModifiedAt = 10),
+                chapter("/c2", version = 1, lastModifiedAt = 10),
+            ),
+        )
+
+        val complete = coalesceHitomiBackupMangas(listOf(stale, winner), completeChapterList = true).single()
+        assertEquals(listOf("/c1"), complete.chapters.map { it.url })
+
+        // A non-complete restore still unions disjoint chapter data from both duplicates.
+        val union = coalesceHitomiBackupMangas(listOf(stale, winner), completeChapterList = false).single()
+        assertEquals(listOf("/c1", "/c2"), union.chapters.map { it.url })
     }
 }

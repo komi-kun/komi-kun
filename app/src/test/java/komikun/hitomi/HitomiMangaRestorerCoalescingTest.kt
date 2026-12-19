@@ -1,5 +1,6 @@
 package komikun.hitomi
 
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.backup.model.RestoredManga
 import tachiyomi.domain.backup.repository.RestoreRepository
 import tachiyomi.domain.category.interactor.GetCategories
@@ -37,6 +39,7 @@ class HitomiMangaRestorerCoalescingTest {
             getCategories = getCategories,
             fetchInterval = fetchInterval,
             sourceManager = sourceManager,
+            syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
         )
         restorer.isSync = true
 
@@ -120,6 +123,7 @@ class HitomiMangaRestorerCoalescingTest {
             getCategories = getCategories,
             fetchInterval = fetchInterval,
             sourceManager = sourceManager,
+            syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
         )
         restorer.isSync = true
 
@@ -165,5 +169,56 @@ class HitomiMangaRestorerCoalescingTest {
         // The winning entry removed this history entry; the stale live read must not resurrect it.
         assertNull(history.readAt)
         assertEquals(5L, history.readDuration)
+    }
+
+    @Test
+    fun `restore cancels queued raw and canonical Hitomi chapter tombstones for restored chapters`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val legacyChapter = "${HitomiIdentity.OLD_SOURCE_ID}|$legacy\u001f/ch1"
+        val canonicalChapter = "$delegated|$canonical\u001f/ch1"
+        val unrelated = "1|/other\u001f/ch1"
+        val prefs = SyncPreferences(InMemoryPreferenceStore())
+        prefs.pendingDeletedChapterKeys.set(
+            setOf("@500|$legacyChapter", "@500|$canonicalChapter", "@500|$unrelated"),
+        )
+        val restoreRepository = mockk<RestoreRepository>(relaxed = true)
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val fetchInterval = mockk<FetchInterval>(relaxed = true)
+        val sourceManager = mockk<SourceManager>()
+        coEvery { sourceManager.getOrStub(any()) } returns StubSource(1L, "en", "Source")
+        val restorer = MangaRestorer(
+            restoreRepository = restoreRepository,
+            getCategories = getCategories,
+            fetchInterval = fetchInterval,
+            sourceManager = sourceManager,
+            syncPreferences = prefs,
+        )
+        restorer.isSync = true
+        coEvery {
+            restoreRepository.restoreManga(
+                any(),
+                isSync = true,
+                restoreCategories = true,
+                update = any(),
+            )
+        } returns Unit
+
+        restorer.restore(
+            backupMangas = listOf(
+                BackupManga(
+                    source = delegated,
+                    url = canonical,
+                    title = "Restored",
+                    chapters = listOf(BackupChapter(url = "/ch1", name = "/ch1")),
+                ),
+            ),
+            backupCategories = emptyList(),
+        )
+
+        // Both aliases of the restored chapter's queued tombstone are gone; the unrelated entry stays.
+        assertEquals(setOf("@500|$unrelated"), prefs.pendingDeletedChapterKeys.get())
     }
 }

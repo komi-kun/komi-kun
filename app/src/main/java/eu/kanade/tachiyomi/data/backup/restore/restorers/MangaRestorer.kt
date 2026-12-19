@@ -1,8 +1,10 @@
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
 import dev.zacsweers.metro.Inject
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
 import exh.EXHMigrations
 import exh.source.MERGED_SOURCE_ID
 import komikun.hitomi.HitomiIdentity
@@ -27,6 +29,9 @@ class MangaRestorer(
     private val getCategories: GetCategories,
     private val fetchInterval: FetchInterval,
     private val sourceManager: SourceManager,
+    // KUN -->
+    private val syncPreferences: SyncPreferences,
+    // KUN <--
 ) {
     var isSync: Boolean = false
     // KUN -->
@@ -81,7 +86,10 @@ class MangaRestorer(
         // KUN <--
     ) {
         // KUN -->
-        val coalescedBackupMangas = coalesceHitomiBackupMangas(backupMangas)
+        val coalescedBackupMangas = coalesceHitomiBackupMangas(
+            backupMangas,
+            completeChapterList = removeMissingChaptersBefore != null,
+        )
         val dbCategories = getCategories.await()
         val dbCategoriesByName = dbCategories.associateBy { it.name.trim().lowercase() }
         val dbCategoriesByUid = dbCategories.filter { it.uid != 0L }.associateBy { it.uid }
@@ -189,6 +197,15 @@ class MangaRestorer(
                 ?.takeIf { it >= currentFetchWindow.start }
             if (preservedNextUpdate != null) update.apply { nextUpdate = preservedNextUpdate } else update
         }
+        // KUN -->
+        // A restored chapter is live locally again: cancel any queued raw/canonical Hitomi chapter
+        // tombstone so the next sync cannot delete the chapter we just restored.
+        val restoredChapterKeys = entries.flatMap { entry ->
+            val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
+            entry.chapters.map { chapterTombstoneKey(source, url, it.url) }
+        }
+        syncPreferences.cancelDeletedChapters(restoredChapterKeys)
+        // KUN <--
     }
     // KMK/SY -->
     suspend fun updateManga(manga: Manga) {

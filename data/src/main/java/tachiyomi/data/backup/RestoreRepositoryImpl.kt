@@ -800,51 +800,53 @@ class RestoreRepositoryImpl(
         // protocol-level tombstone design.
         val payloadWins = isSync && incomingIsNewerOrEqual
         val (mangaSourceId, mangaUrl) = HitomiIdentity.normalizeIdentity(manga.source, manga.url)
+        // Load every pending removal these incoming entries could match in one query (per manga)
+        // instead of scanning the queue once per history entry inside the transaction.
+        val currentIdentity = HitomiIdentity.normalizeIdentity(mangaSourceId, mangaUrl)
+        val incomingChapterUrls = incomingByChapterId.keys.mapNotNull { chapterUrlsById[it] }.distinct()
         database.transaction {
+            val blockedChapterUrls = pendingDeletionChapterUrls(incomingChapterUrls, currentIdentity)
             applyHistoryEntries(
                 incomingByChapterId,
                 dbHistoryByChapterId,
                 chapterUrlsById,
-                mangaSourceId,
-                mangaUrl,
+                blockedChapterUrls,
                 allowRemoval = payloadWins,
             )
         }
     }
 
     /**
-     * Whether a queued removal matches this chapter by its exact `(source, manga url, chapter url)`
-     * identity, or for the Hitomi family by the canonical identity both sides normalize to. A
+     * The incoming chapter URLs whose queued removal matches the manga's normalized identity. A
      * legacy alias left queued after canonicalisation still protects the canonical local row.
      */
-    private suspend fun hasPendingHistoryDeletion(
-        chapterUrl: String,
-        mangaSourceId: Long,
-        mangaUrl: String,
-    ): Boolean {
-        val currentIdentity = HitomiIdentity.normalizeIdentity(mangaSourceId, mangaUrl)
-        return database.historyQueries
-            .getPendingHistoryDeletionsByChapterUrl(chapterUrl) { sourceId, rowMangaUrl, _ ->
-                HitomiIdentity.normalizeIdentity(sourceId, rowMangaUrl)
-            }
-            .awaitAsList()
-            .any { it == currentIdentity }
+    private suspend fun pendingDeletionChapterUrls(
+        chapterUrls: List<String>,
+        currentIdentity: Pair<Long, String>,
+    ): Set<String> {
+        if (chapterUrls.isEmpty()) return emptySet()
+        return chapterUrls.chunked(500).flatMap { chunk ->
+            database.historyQueries
+                .getPendingHistoryDeletionsByChapterUrls(chunk) { sourceId, rowMangaUrl, chapterUrl ->
+                    HitomiIdentity.normalizeIdentity(sourceId, rowMangaUrl) to chapterUrl
+                }
+                .awaitAsList()
+        }.filter { it.first == currentIdentity }
+            .mapTo(mutableSetOf()) { it.second }
     }
 
     private suspend fun applyHistoryEntries(
         incomingByChapterId: Map<Long, Pair<Instant?, Long>>,
         dbHistoryByChapterId: Map<Long, History>,
         chapterUrlsById: Map<Long, String>,
-        mangaSourceId: Long,
-        mangaUrl: String,
+        blockedChapterUrls: Set<String>,
         allowRemoval: Boolean,
     ) {
         incomingByChapterId.forEach { (chapterId, incoming) ->
             val (incomingReadAt, incomingDuration) = incoming
             val dbHistory = dbHistoryByChapterId[chapterId]
             val chapterUrl = chapterUrlsById[chapterId]
-            val blockedByPendingDeletion = chapterUrl != null &&
-                hasPendingHistoryDeletion(chapterUrl, mangaSourceId, mangaUrl)
+            val blockedByPendingDeletion = chapterUrl != null && chapterUrl in blockedChapterUrls
             when {
                 dbHistory == null -> {
                     // A tombstone for an entry that never existed locally has nothing to preserve.

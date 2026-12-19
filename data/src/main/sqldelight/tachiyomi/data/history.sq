@@ -144,6 +144,13 @@ SELECT source_id, manga_url, chapter_url
 FROM pending_history_deletion
 WHERE chapter_url = :chapterUrl;
 
+-- Pending removals for a batch of chapter URLs, so a restore loads the identities it needs once
+-- instead of querying the table once per incoming history entry.
+getPendingHistoryDeletionsByChapterUrls:
+SELECT source_id, manga_url, chapter_url
+FROM pending_history_deletion
+WHERE chapter_url IN :chapterUrls;
+
 countPendingHistoryDeletionsByKey:
 SELECT count(*)
 FROM pending_history_deletion

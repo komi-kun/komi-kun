@@ -3,6 +3,9 @@ package komikun.hitomi
 import android.content.Context
 import android.net.Uri
 import androidx.core.app.NotificationCompat
+import app.cash.sqldelight.async.coroutines.await
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.BackupDecoder
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.models.Backup
@@ -20,17 +23,34 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SourceCategoriesRestorer
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.data.Database
+import tachiyomi.data.DatabaseBindings
+import tachiyomi.data.backup.RestoreRepositoryImpl
+import tachiyomi.data.chapter.ChapterRepositoryImpl
+import tachiyomi.data.manga.MangaRepositoryImpl
+import tachiyomi.data.track.TrackRepositoryImpl
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.download.service.OrphanedDownloadCleaner
+import tachiyomi.domain.manga.interactor.FetchInterval
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.model.StubSource
 import tachiyomi.domain.source.repository.StubSourceRepository
 import tachiyomi.domain.source.service.SourceManager
+import kotlin.time.Instant
 
 class HitomiBackupRestorerCoalescingTest {
 
@@ -142,5 +162,163 @@ class HitomiBackupRestorerCoalescingTest {
         assertTrue(restored.favorite)
         assertEquals(listOf("/hc1"), restored.chapters.map { it.url })
         assertEquals(listOf("/hc1"), restored.history.map { it.url })
+    }
+
+    @Test
+    fun `end-to-end restore does not resurrect a chapter tombstoned by a complete chapter list`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            Database.Schema.create(driver).await()
+            val database = DatabaseBindings.providesDatabase(driver)
+            val mangaRepository = MangaRepositoryImpl(database)
+            val chapterRepository = ChapterRepositoryImpl(database)
+            val restoreRepository = RestoreRepositoryImpl(
+                database = database,
+                mangaRepository = mangaRepository,
+                chapterRepository = chapterRepository,
+                trackRepository = TrackRepositoryImpl(database),
+                orphanedDownloadCleaner = mockk<OrphanedDownloadCleaner>(relaxed = true),
+            )
+            val inserted = mangaRepository.insertNetworkManga(
+                listOf(
+                    Manga.create().copy(
+                        source = delegated,
+                        url = canonical,
+                        favorite = true,
+                        dateAdded = Instant.fromEpochMilliseconds(1_000),
+                        initialized = true,
+                        ogTitle = "Authoritative",
+                        version = 5L,
+                        lastModifiedAt = 100L,
+                    ),
+                ),
+                updateInfo = true,
+            ).single()
+            chapterRepository.addAll(
+                listOf(
+                    Chapter.create().copy(
+                        mangaId = inserted.id,
+                        url = "/c1",
+                        name = "/c1",
+                        dateFetch = Instant.fromEpochMilliseconds(1_000),
+                        version = 1L,
+                        lastModifiedAt = 500L,
+                    ),
+                    Chapter.create().copy(
+                        mangaId = inserted.id,
+                        url = "/c2",
+                        name = "/c2",
+                        dateFetch = Instant.fromEpochMilliseconds(1_000),
+                        version = 1L,
+                        lastModifiedAt = 500L,
+                    ),
+                ),
+            )
+            val getCategories = mockk<GetCategories>()
+            coEvery { getCategories.await() } returns emptyList()
+            val sourceManager = mockk<SourceManager>()
+            coEvery { sourceManager.getOrStub(any()) } returns StubSource(delegated, "en", "Hitomi")
+            val mangaRestorer = MangaRestorer(
+                restoreRepository = restoreRepository,
+                getCategories = getCategories,
+                fetchInterval = FetchInterval(GetChaptersByMangaId(chapterRepository)),
+                sourceManager = sourceManager,
+                syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
+            )
+            val notifier = mockk<BackupNotifier>(relaxed = true)
+            coEvery { notifier.showRestoreProgress(any(), any(), any(), any()) } returns
+                mockk<NotificationCompat.Builder>(relaxed = true)
+            val entries = listOf(
+                BackupManga(
+                    source = delegated,
+                    url = canonical,
+                    title = "Authoritative",
+                    favorite = true,
+                    favoriteModifiedAt = 500L,
+                    dateAdded = 1_000L,
+                    version = 5,
+                    lastModifiedAt = 100,
+                    chapters = listOf(
+                        BackupChapter(
+                            url = "/c1",
+                            name = "/c1",
+                            read = true,
+                            lastPageRead = 7,
+                            version = 5,
+                            lastModifiedAt = 50,
+                        ),
+                    ),
+                ),
+                BackupManga(
+                    source = HitomiIdentity.OLD_SOURCE_ID,
+                    url = legacy,
+                    title = "Stale duplicate",
+                    favorite = false,
+                    version = 2,
+                    lastModifiedAt = 20,
+                    chapters = listOf(
+                        BackupChapter(url = "/c1", name = "/c1", version = 1, lastModifiedAt = 10),
+                        BackupChapter(url = "/c2", name = "/c2", version = 1, lastModifiedAt = 10),
+                    ),
+                ),
+            )
+            val backupDecoder = mockk<BackupDecoder>()
+            every { backupDecoder.decodeMetadata(any()) } returns
+                BackupDecoder.Metadata(entryCount = entries.size, backup = Backup())
+            every { backupDecoder.decodeEntries(any(), any()) } answers {
+                val include = secondArg<(Int) -> Boolean>()
+                flow {
+                    entries.forEachIndexed { index, entry ->
+                        if (include(index)) emit(entry)
+                    }
+                }
+            }
+            val restorer = BackupRestorer(
+                notifier = notifier,
+                isSync = true,
+                removeMissingChaptersBefore = 1_000L,
+                context = mockk<Context>(relaxed = true),
+                downloadCache = mockk<DownloadCache>(relaxed = true),
+                categoriesRestorer = mockk<CategoriesRestorer>(relaxed = true),
+                preferenceRestorer = mockk<PreferenceRestorer>(relaxed = true),
+                extensionStoreRestorer = mockk<ExtensionStoreRestorer>(relaxed = true),
+                mangaRestorer = mangaRestorer,
+                backupDecoder = backupDecoder,
+                sourceManager = sourceManager,
+                stubSourceRepository = mockk<StubSourceRepository>(relaxed = true),
+                savedSearchRestorer = mockk<SavedSearchRestorer>(relaxed = true),
+                feedRestorer = mockk<FeedRestorer>(relaxed = true),
+                sourceCategoriesRestorer = mockk<SourceCategoriesRestorer>(relaxed = true),
+            )
+
+            restorer.restore(
+                uri = mockk<Uri>(),
+                options = RestoreOptions(
+                    libraryEntries = true,
+                    categories = false,
+                    appSettings = false,
+                    extensionStores = false,
+                    sourceSettings = false,
+                    savedSearchesFeeds = false,
+                    sourceCategories = false,
+                    tracking = false,
+                    history = false,
+                    customInfo = false,
+                ),
+            )
+
+            val chapters = chapterRepository.getChapterByMangaId(inserted.id)
+            // /c2 was tombstoned by the complete v2 chapter list; the stale duplicate in the same
+            // restore batch must not resurrect it, and the coalesced progress denominator tracks it.
+            assertEquals(listOf("/c1"), chapters.map { it.url })
+            assertTrue(chapters.single().read)
+            assertEquals(7, chapters.single().lastPageRead)
+            coVerify(exactly = 1) { notifier.showRestoreProgress(any(), 1, 1, true) }
+        } finally {
+            driver.close()
+        }
     }
 }

@@ -261,6 +261,26 @@ class SyncPreferences(
 
     /** Serialises the read-modify-write of the tombstone sets so concurrent edits are not lost. */
     private val tombstoneLock = Any()
+
+    /**
+     * Keeps the newest timestamp for one tombstone key: a timed entry always beats an untimed
+     * one, and equal timestamps keep the existing entry unchanged.
+     */
+    private fun <T> MutableMap<String, T>.mergeNewest(candidate: T, atSeconds: (T) -> Long?) {
+        val key = when (candidate) {
+            is PendingChapterDeletion -> candidate.key
+            is PendingMangaDeletion -> candidate.key
+            else -> error("unexpected tombstone type")
+        }
+        val current = this[key]
+        if (current == null) {
+            this[key] = candidate
+            return
+        }
+        val currentAt = atSeconds(current) ?: Long.MIN_VALUE
+        val candidateAt = atSeconds(candidate) ?: Long.MIN_VALUE
+        if (candidateAt > currentAt) this[key] = candidate
+    }
     // KUN <--
 
     // SY -->
@@ -355,17 +375,26 @@ class SyncPreferences(
         val expanded = linkedMapOf<String, PendingChapterDeletion>()
         deletions.forEach { deletion ->
             chapterDeletionKeys(deletion.key).forEach { key ->
-                expanded[key] = PendingChapterDeletion(key, deletion.atSeconds)
+                // Duplicate legacy and canonical inputs can carry different times for the same
+                // alias; never let the older one overwrite the newest time this device knows.
+                expanded.mergeNewest(PendingChapterDeletion(key, deletion.atSeconds)) { it.atSeconds }
             }
         }
         val rememberedKeys = expanded.keys
         synchronized(tombstoneLock) {
             val pending = pendingDeletedChapterKeys.get()
             val kept = pending.filterNot { encoded ->
-                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot false
+                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot true
                 parsed.key in rememberedKeys
             }
-            val encodedIncoming = expanded.values.mapTo(mutableSetOf()) { it.encode() }
+            val newest = expanded.toMutableMap()
+            pending.forEach { encoded ->
+                val parsed = parsePendingChapterDeletion(encoded) ?: return@forEach
+                if (parsed.key in rememberedKeys) {
+                    newest.mergeNewest(parsed) { it.atSeconds }
+                }
+            }
+            val encodedIncoming = newest.values.mapTo(mutableSetOf()) { it.encode() }
             pendingDeletedChapterKeys.set(kept.toSet() + encodedIncoming)
         }
     }
@@ -475,7 +504,9 @@ class SyncPreferences(
         val expanded = linkedMapOf<String, PendingMangaDeletion>()
         deletions.forEach { deletion ->
             mangaDeletionKeys(deletion.key).forEach { key ->
-                expanded[key] = PendingMangaDeletion(key, deletion.atSeconds)
+                // Duplicate legacy and canonical inputs can carry different times for the same
+                // alias; never let the older one overwrite the newest time this device knows.
+                expanded.mergeNewest(PendingMangaDeletion(key, deletion.atSeconds)) { it.atSeconds }
             }
         }
         val rememberedKeys = expanded.keys
@@ -484,10 +515,17 @@ class SyncPreferences(
             // entries are preserved rather than thrown away with the replaced keys.
             val pending = pendingDeletedMangaKeys.get()
             val kept = pending.filterNot { encoded ->
-                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
+                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot true
                 parsed.key in rememberedKeys
             }
-            pendingDeletedMangaKeys.set(kept.toSet() + expanded.values.mapTo(mutableSetOf()) { it.encode() })
+            val newest = expanded.toMutableMap()
+            pending.forEach { encoded ->
+                val parsed = parsePendingMangaDeletion(encoded) ?: return@forEach
+                if (parsed.key in rememberedKeys) {
+                    newest.mergeNewest(parsed) { it.atSeconds }
+                }
+            }
+            pendingDeletedMangaKeys.set(kept.toSet() + newest.values.mapTo(mutableSetOf()) { it.encode() })
         }
     }
 

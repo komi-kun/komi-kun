@@ -1,15 +1,26 @@
 package eu.kanade.tachiyomi.data.sync
 
+import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.data.backup.create.BackupCreator
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.coalesceHitomiBackupMangas
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.sync.repository.SyncRepository
+import kotlin.time.Instant
 
 /**
  * Hitomi URL normalization used by the sync favorite/non-favorite lookup: a legacy remote URL or
@@ -222,5 +233,97 @@ class SyncManagerHitomiTest {
             ),
         )
     }
+
     // KUN <--
+    @Test
+    fun `updateNonFavorites does not unfavorite a canonical local favorite from a legacy alias`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val localFavorite = Manga.create().copy(
+            id = 1L,
+            source = delegated,
+            url = canonical,
+            favorite = true,
+            dateAdded = Instant.fromEpochMilliseconds(1_000),
+            favoriteModifiedAt = 100L,
+            version = 2L,
+        )
+        val syncRepository = mockk<SyncRepository>()
+        coEvery { syncRepository.getAllManga() } returns listOf(localFavorite)
+        val mangaRestorer = mockk<MangaRestorer>(relaxed = true)
+        val manager = syncManager(syncRepository, mangaRestorer)
+
+        // The raw remote entry still carries the legacy alias, so its non-favorite cannot clear the
+        // live canonical favorite even though the coalesced entry is canonical.
+        val rawLegacy = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = "/doujinshi/slug-123.html",
+            favorite = false,
+            favoriteModifiedAt = 999L,
+            version = 10L,
+            lastModifiedAt = 200L,
+        )
+        val coalesced = BackupManga(
+            source = delegated,
+            url = canonical,
+            favorite = false,
+            favoriteModifiedAt = 999L,
+            version = 10L,
+            lastModifiedAt = 200L,
+        )
+        manager.updateNonFavorites(listOf(coalesced), listOf(rawLegacy))
+
+        coVerify(exactly = 0) { mangaRestorer.updateManga(any()) }
+
+        // A canonical raw entry is authoritative and does unfavorite a canonical favorite.
+        val rawCanonical = BackupManga(
+            source = delegated,
+            url = canonical,
+            favorite = false,
+            favoriteModifiedAt = 999L,
+            version = 10L,
+            lastModifiedAt = 200L,
+        )
+        val coalescedCanonical = BackupManga(
+            source = delegated,
+            url = canonical,
+            favorite = false,
+            favoriteModifiedAt = 999L,
+            version = 10L,
+            lastModifiedAt = 200L,
+        )
+        manager.updateNonFavorites(listOf(coalescedCanonical), listOf(rawCanonical))
+
+        coVerify(exactly = 1) {
+            mangaRestorer.updateManga(match { it.id == 1L && !it.favorite })
+        }
+    }
+
+    private fun syncManager(
+        syncRepository: SyncRepository,
+        mangaRestorer: MangaRestorer,
+    ): SyncManager {
+        val factory = mockk<BackupCreator.Factory>()
+        every { factory.create(any()) } returns mockk(relaxed = true)
+        return SyncManager(
+            context = mockk(relaxed = true),
+            syncRepository = syncRepository,
+            chapterRepository = mockk(relaxed = true),
+            historyRepository = mockk(relaxed = true),
+            categoryRepository = mockk(relaxed = true),
+            mangaRepository = mockk(relaxed = true),
+            syncPreferences = SyncPreferences(InMemoryPreferenceStore()),
+            getCategories = mockk(relaxed = true),
+            pruneCategoryReferences = mockk(relaxed = true),
+            downloadManager = mockk(relaxed = true),
+            sourceManager = mockk(relaxed = true),
+            savedSearchRepository = mockk(relaxed = true),
+            sourceCategoryRepository = mockk(relaxed = true),
+            backupCreatorFactory = factory,
+            notifier = mockk(relaxed = true),
+            restorer = mangaRestorer,
+            pendingTombstones = mockk(relaxed = true),
+            chapterActions = mockk(relaxed = true),
+        )
+    }
 }

@@ -56,10 +56,10 @@ class SourceMigrationRepositoryImpl(
             targetSourceId = newId,
             canonicalUrl = { HitomiSearchMetadata.canonicalUrl(it) },
         )
-        // Queued SyncYomi v2 history tombstones are keyed on (source_id, manga_url, chapter_url), so
-        // they follow the same canonicalisation and source move; colliding keys collapse to one row
-        // with the latest removal time. A row already under the target source with the canonical
-        // URL keeps its id. A repair run skips this so it cannot rewrite tombstones in place.
+        // Queued SyncYomi v2 history tombstones are normally left opaque: an old migration must not
+        // rewrite identities it cannot prove are safe. Only an explicit opt-in folds them onto the
+        // target identity, with colliding keys keeping the latest removal time; a row already under
+        // the target source with the canonical URL keeps its id.
         val pendingHistoryGroups = if (rewritePendingHistory) {
             planPendingHistoryGroups(
                 rows = pendingHistoryRows,

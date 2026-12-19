@@ -438,6 +438,38 @@ class HitomiRepositoryUrlTest {
     }
 
     @Test
+    fun `suspend lookup also prefers a legacy favorite over an exact canonical nonfavorite`() {
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                Database.Schema.create(driver).await()
+                val repository = MangaRepositoryImpl(DatabaseBindings.providesDatabase(driver))
+
+                driver.insertLegacyManga(
+                    id = 1,
+                    sourceId = HITOMI_ID,
+                    url = canonicalUrl(911),
+                    favoriteAt = null,
+                )
+                driver.insertLegacyManga(
+                    id = 2,
+                    sourceId = HITOMI_ID,
+                    url = "/doujinshi/legacy-slug-911.html",
+                    favoriteAt = 1_000,
+                )
+
+                val found = repository.getMangaByUrlAndSourceId(canonicalUrl(911), HITOMI_ID)
+                found?.id shouldBe 2L
+                found?.favorite shouldBe true
+                repository.getMangaByUrlAndSourceId("/imageset/listing-911.html", HITOMI_ID)?.id shouldBe 2L
+                repository.getMangaByUrlAndSourceIdAsFlow(canonicalUrl(911), HITOMI_ID).first()?.id shouldBe 2L
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
     fun `legacy fallback prefers the canonical url row at equal favorite state`() {
         runBlocking {
             val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
