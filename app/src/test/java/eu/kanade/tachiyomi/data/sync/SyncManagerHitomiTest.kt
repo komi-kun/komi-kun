@@ -2,9 +2,12 @@ package eu.kanade.tachiyomi.data.sync
 
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import komikun.hitomi.HitomiIdentity
+import komikun.hitomi.coalesceHitomiBackupMangas
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.domain.manga.model.Manga
 
@@ -110,4 +113,114 @@ class SyncManagerHitomiTest {
         assertNull(index[canonicalKey])
         assertEquals("https://hitomi.la/galleries/123.html", canonicalLooking.url)
     }
+
+    // KUN -->
+    @Test
+    fun `coalescing duplicate hitomi favorites yields a single canonical favorite`() {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacyFavorite = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = "/doujinshi/slug-123.html",
+            title = "Manga",
+            favorite = true,
+            favoriteModifiedAt = 100L,
+            version = 2,
+            lastModifiedAt = 20,
+        )
+        val canonicalFavorite = BackupManga(
+            source = delegated,
+            url = canonical,
+            title = "Manga",
+            favorite = true,
+            favoriteModifiedAt = 200L,
+            version = 5,
+            lastModifiedAt = 100,
+        )
+
+        val coalesced = coalesceHitomiBackupMangas(listOf(legacyFavorite, canonicalFavorite))
+
+        assertEquals(1, coalesced.size)
+        val merged = coalesced.single()
+        assertTrue(merged.favorite)
+        assertEquals(delegated, merged.source)
+        assertEquals(canonical, merged.url)
+        assertEquals(5L, merged.version)
+        assertEquals(200L, merged.favoriteModifiedAt)
+    }
+
+    @Test
+    fun `a legacy hitomi alias nonfavorite cannot unfavorite a canonical local favorite`() {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+
+        assertFalse(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = HitomiIdentity.OLD_SOURCE_ID,
+                remoteUrl = "/doujinshi/slug-123.html",
+                localSource = delegated,
+                localUrl = canonical,
+                localFavorite = true,
+            ),
+        )
+        assertFalse(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = delegated,
+                remoteUrl = "/manga/legacy-slug-123.html",
+                localSource = delegated,
+                localUrl = canonical,
+                localFavorite = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `a canonical hitomi nonfavorite may unfavorite a canonical local favorite`() {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+
+        assertTrue(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = delegated,
+                remoteUrl = canonical,
+                localSource = delegated,
+                localUrl = canonical,
+                localFavorite = true,
+            ),
+        )
+        // A legacy local row is not a live canonical favorite, so its exact alias may unfavorite it.
+        assertTrue(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = HitomiIdentity.OLD_SOURCE_ID,
+                remoteUrl = "/doujinshi/slug-123.html",
+                localSource = HitomiIdentity.OLD_SOURCE_ID,
+                localUrl = "/doujinshi/slug-123.html",
+                localFavorite = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `non-hitomi unfavorite keeps its exact behavior`() {
+        assertTrue(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = 42L,
+                remoteUrl = "/manga/1",
+                localSource = 42L,
+                localUrl = "/manga/1",
+                localFavorite = true,
+            ),
+        )
+        // A non-Hitomi source name that looks like a Hitomi URL is still not Hitomi.
+        assertTrue(
+            nonFavoriteUnfavoriteAllowed(
+                remoteSource = 42L,
+                remoteUrl = "/doujinshi/slug-123.html",
+                localSource = 42L,
+                localUrl = "/doujinshi/slug-123.html",
+                localFavorite = true,
+            ),
+        )
+    }
+    // KUN <--
 }

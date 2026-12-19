@@ -34,11 +34,19 @@ class SourceMigrationRepositoryImpl(
     }
 
     // KUN -->
-    override suspend fun migrateHitomiSource(newId: Long, oldId: Long) {
+    override suspend fun migrateHitomiSource(
+        newId: Long,
+        oldId: Long,
+        rewritePendingHistory: Boolean,
+    ) {
         if (newId == oldId) return
         val oldRows = loadMangaIdentities(oldId)
         val newRows = loadMangaIdentities(newId)
-        val pendingHistoryRows = loadPendingHistoryDeletions(listOf(oldId, newId))
+        val pendingHistoryRows = if (rewritePendingHistory) {
+            loadPendingHistoryDeletions(listOf(oldId, newId))
+        } else {
+            emptyList()
+        }
 
         // Both sources can carry any legacy URL form of the same gallery. Group every row by the
         // canonical gallery URL it will end on and pick the favourite, else the older, row as the
@@ -51,12 +59,16 @@ class SourceMigrationRepositoryImpl(
         // Queued SyncYomi v2 history tombstones are keyed on (source_id, manga_url, chapter_url), so
         // they follow the same canonicalisation and source move; colliding keys collapse to one row
         // with the latest removal time. A row already under the target source with the canonical
-        // URL keeps its id.
-        val pendingHistoryGroups = planPendingHistoryGroups(
-            rows = pendingHistoryRows,
-            targetSourceId = { newId },
-            canonicalUrl = { HitomiSearchMetadata.canonicalUrl(it) },
-        )
+        // URL keeps its id. A repair run skips this so it cannot rewrite tombstones in place.
+        val pendingHistoryGroups = if (rewritePendingHistory) {
+            planPendingHistoryGroups(
+                rows = pendingHistoryRows,
+                targetSourceId = { newId },
+                canonicalUrl = { HitomiSearchMetadata.canonicalUrl(it) },
+            )
+        } else {
+            emptyList()
+        }
 
         database.transaction {
             val queries = database.hitomiMigrationQueries
@@ -95,16 +107,10 @@ class SourceMigrationRepositoryImpl(
             merges += sourceMerges
             moves += sourceMoves
         }
-        val pendingHistoryGroups = planPendingHistoryGroups(
-            rows = loadPendingHistoryDeletions(HitomiIdentity.CANONICAL_SOURCE_IDS),
-            targetSourceId = { it.sourceId },
-            canonicalUrl = { HitomiUrl.canonicalUrlOrNull(it) },
-        )
 
         database.transaction {
             executeDdl(DROP_SYNC_TRIGGERS)
             applyMangaChanges(merges, moves)
-            applyPendingHistoryGroups(pendingHistoryGroups)
             executeDdl(CREATE_SYNC_TRIGGERS)
         }
     }

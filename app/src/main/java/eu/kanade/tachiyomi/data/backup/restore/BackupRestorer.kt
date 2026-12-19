@@ -25,16 +25,16 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.SourceCategoriesRestore
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.createFileInCacheDir
+import komikun.hitomi.coalesceHitomiBackupMangas
 import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.chunked
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -347,12 +347,18 @@ class BackupRestorer(
         // SY <--
 
         // New entries go first, and a merged entry goes last because it resolves its references
-        // against entries that must already be in the database. Rather than hold the entries back in
-        // memory, each group is read again in its own pass.
+        // KUN -->
+        // against entries that must already be in the database. The groups are collected and
+        // coalesced before chunking so a duplicate split across a chunk boundary is merged first.
+        // KUN <--
         val isExisting = mangaRestorer.getExistingMatcher()
         val existingIndices = BitSet()
         val deferredIndices = BitSet()
-        val newMangas = backupDecoder.decodeEntries(uri)
+        // KUN -->
+        // Collect and coalesce the whole restore list before chunking: a canonical and a legacy
+        // Hitomi duplicate split across chunks would be applied sequentially, letting a stale
+        // empty duplicate prune the chapters/history the complete entry just restored.
+        val newMangas = backupDecoder.decodeEntries(uri, include = { true })
             .withIndex()
             .filter { (index, manga) ->
                 val existing = isExisting(manga)
@@ -365,15 +371,17 @@ class BackupRestorer(
                 !existing && !deferred
             }
             .map { it.value }
-        val backupMangas = flow {
-            emitAll(newMangas)
-            emitAll(backupDecoder.decodeEntries(uri, existingIndices::get))
-            emitAll(backupDecoder.decodeEntries(uri, deferredIndices::get))
-        }
+            .toList()
+        val existingMangas = backupDecoder.decodeEntries(uri, existingIndices::get).toList()
+        val deferredMangas = backupDecoder.decodeEntries(uri, deferredIndices::get).toList()
+        val backupMangas = coalesceHitomiBackupMangas(newMangas + existingMangas + deferredMangas)
+        // KUN <--
 
         backupMangas
             .chunked(100)
-            .collect { chunk ->
+            // KUN -->
+            .forEach { chunk ->
+                // KUN <--
                 val restoredAsBatch = try {
                     ensureActive()
                     // KUN -->

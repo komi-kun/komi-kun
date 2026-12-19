@@ -1,0 +1,146 @@
+package komikun.hitomi
+
+import android.content.Context
+import android.net.Uri
+import androidx.core.app.NotificationCompat
+import eu.kanade.tachiyomi.data.backup.BackupDecoder
+import eu.kanade.tachiyomi.data.backup.BackupNotifier
+import eu.kanade.tachiyomi.data.backup.models.Backup
+import eu.kanade.tachiyomi.data.backup.models.BackupChapter
+import eu.kanade.tachiyomi.data.backup.models.BackupHistory
+import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.restore.BackupRestorer
+import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
+import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.SourceCategoriesRestorer
+import eu.kanade.tachiyomi.data.download.DownloadCache
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import tachiyomi.domain.source.repository.StubSourceRepository
+import tachiyomi.domain.source.service.SourceManager
+
+class HitomiBackupRestorerCoalescingTest {
+
+    @Test
+    fun `duplicates split across the chunk boundary are coalesced before chunking`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val nonHitomi = (0 until 99).map { index ->
+            BackupManga(source = 1L, url = "/m/$index", title = "/m/$index")
+        }
+        val complete = BackupManga(
+            source = delegated,
+            url = canonical,
+            title = "Live",
+            favorite = true,
+            version = 5,
+            lastModifiedAt = 100,
+            chapters = listOf(
+                BackupChapter(url = "/hc1", name = "/hc1", read = true, version = 5, lastModifiedAt = 100),
+            ),
+            history = listOf(BackupHistory(url = "/hc1", lastRead = 1_000, readDuration = 60)),
+        )
+        val staleEmpty = BackupManga(
+            source = HitomiIdentity.OLD_SOURCE_ID,
+            url = legacy,
+            title = "Stale",
+            favorite = false,
+            version = 2,
+            lastModifiedAt = 20,
+            chapters = emptyList(),
+            history = emptyList(),
+        )
+        val entries = nonHitomi + complete + staleEmpty
+        assertEquals(101, entries.size)
+
+        val notifier = mockk<BackupNotifier>(relaxed = true)
+        coEvery { notifier.showRestoreProgress(any(), any(), any(), any()) } returns
+            mockk<NotificationCompat.Builder>(relaxed = true)
+
+        val backupDecoder = mockk<BackupDecoder>()
+        every { backupDecoder.decodeMetadata(any()) } returns
+            BackupDecoder.Metadata(entryCount = entries.size, backup = Backup())
+        var decodeCalls = 0
+        every { backupDecoder.decodeEntries(any(), any()) } answers {
+            if (decodeCalls++ == 0) entries.asFlow() else emptyFlow()
+        }
+
+        val mangaRestorer = mockk<MangaRestorer>(relaxed = true)
+        coEvery { mangaRestorer.getExistingMatcher() } returns ({ _: BackupManga -> false })
+        every { mangaRestorer.isDeferred(any()) } returns false
+        val restoredChunks = mutableListOf<List<BackupManga>>()
+        val chunkSlot = slot<List<BackupManga>>()
+        coEvery {
+            mangaRestorer.restore(
+                capture(chunkSlot),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+            )
+        } answers {
+            restoredChunks += chunkSlot.captured.toList()
+        }
+
+        val restorer = BackupRestorer(
+            notifier = notifier,
+            isSync = true,
+            removeMissingChaptersBefore = 1_000L,
+            context = mockk<Context>(relaxed = true),
+            downloadCache = mockk<DownloadCache>(relaxed = true),
+            categoriesRestorer = mockk<CategoriesRestorer>(relaxed = true),
+            preferenceRestorer = mockk<PreferenceRestorer>(relaxed = true),
+            extensionStoreRestorer = mockk<ExtensionStoreRestorer>(relaxed = true),
+            mangaRestorer = mangaRestorer,
+            backupDecoder = backupDecoder,
+            sourceManager = mockk<SourceManager>(relaxed = true),
+            stubSourceRepository = mockk<StubSourceRepository>(relaxed = true),
+            savedSearchRestorer = mockk<SavedSearchRestorer>(relaxed = true),
+            feedRestorer = mockk<FeedRestorer>(relaxed = true),
+            sourceCategoriesRestorer = mockk<SourceCategoriesRestorer>(relaxed = true),
+        )
+
+        restorer.restore(
+            uri = mockk<Uri>(),
+            options = RestoreOptions(
+                libraryEntries = true,
+                categories = false,
+                appSettings = false,
+                extensionStores = false,
+                sourceSettings = false,
+                savedSearchesFeeds = false,
+                sourceCategories = false,
+                tracking = false,
+                history = false,
+                customInfo = false,
+            ),
+        )
+
+        // 101 entries coalesce to 100: one full chunk, not a 100 + 1 split with a stale duplicate.
+        assertEquals(1, restoredChunks.size)
+        val chunk = restoredChunks.single()
+        assertEquals(100, chunk.size)
+        val restored = chunk.last()
+        assertEquals(delegated, restored.source)
+        assertEquals(canonical, restored.url)
+        assertTrue(restored.favorite)
+        assertEquals(listOf("/hc1"), restored.chapters.map { it.url })
+        assertEquals(listOf("/hc1"), restored.history.map { it.url })
+    }
+}

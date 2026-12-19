@@ -12,6 +12,7 @@ import exh.metadata.metadata.withSyMetadata
 import exh.source.MERGED_SOURCE_ID
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
+import komikun.hitomi.coalesceRestoredMangas
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import logcat.LogPriority
@@ -125,8 +126,18 @@ class RestoreRepositoryImpl(
         // not hold the database open, and a rollback must not leave the rows with their files gone.
         val orphanedRemovals = mutableListOf<Pair<Manga, List<Chapter>>>()
         // KUN <--
+        // KUN -->
+        // Coalesce duplicate Hitomi entries before the sequential apply: a stale or empty
+        // duplicate must not prune the complete entry's chapters/history or overwrite its row.
+        val coalescedEntries = coalesceRestoredMangas(
+            entries,
+            completeChapterList = removeMissingChaptersBefore != null,
+        )
+        // KUN <--
         database.transaction {
-            entries.forEach { entry ->
+            // KUN -->
+            coalescedEntries.forEach { entry ->
+                // KUN <--
                 // A cancelled restore stops between entries and rolls the whole batch back
                 currentCoroutineContext().ensureActive()
                 // KUN -->
@@ -764,6 +775,7 @@ class RestoreRepositoryImpl(
         // Read the entry's chapters and history once and match the backup entries in memory, instead
         // of looking up the history row (and, failing that, the chapter) for every backup item.
         val chapterIdsByUrl = chapterRepository.getChapterByMangaId(manga.id).associate { it.url to it.id }
+        val chapterUrlsById = chapterIdsByUrl.entries.associate { (url, id) -> id to url }
         val dbHistoryByChapterId = database.historyQueries
             .getHistoryByMangaId(manga.id, HistoryMapper::mapHistory)
             .awaitAsList()
@@ -787,27 +799,56 @@ class RestoreRepositoryImpl(
         // section. Absent entries are therefore preserved; deletion propagation needs a
         // protocol-level tombstone design.
         val payloadWins = isSync && incomingIsNewerOrEqual
+        val (mangaSourceId, mangaUrl) = HitomiIdentity.normalizeIdentity(manga.source, manga.url)
         database.transaction {
             applyHistoryEntries(
                 incomingByChapterId,
                 dbHistoryByChapterId,
+                chapterUrlsById,
+                mangaSourceId,
+                mangaUrl,
                 allowRemoval = payloadWins,
             )
         }
     }
 
+    /**
+     * Whether a queued removal matches this chapter by its exact `(source, manga url, chapter url)`
+     * identity, or for the Hitomi family by the canonical identity both sides normalize to. A
+     * legacy alias left queued after canonicalisation still protects the canonical local row.
+     */
+    private suspend fun hasPendingHistoryDeletion(
+        chapterUrl: String,
+        mangaSourceId: Long,
+        mangaUrl: String,
+    ): Boolean {
+        val currentIdentity = HitomiIdentity.normalizeIdentity(mangaSourceId, mangaUrl)
+        return database.historyQueries
+            .getPendingHistoryDeletionsByChapterUrl(chapterUrl) { sourceId, rowMangaUrl, _ ->
+                HitomiIdentity.normalizeIdentity(sourceId, rowMangaUrl)
+            }
+            .awaitAsList()
+            .any { it == currentIdentity }
+    }
+
     private suspend fun applyHistoryEntries(
         incomingByChapterId: Map<Long, Pair<Instant?, Long>>,
         dbHistoryByChapterId: Map<Long, History>,
+        chapterUrlsById: Map<Long, String>,
+        mangaSourceId: Long,
+        mangaUrl: String,
         allowRemoval: Boolean,
     ) {
         incomingByChapterId.forEach { (chapterId, incoming) ->
             val (incomingReadAt, incomingDuration) = incoming
             val dbHistory = dbHistoryByChapterId[chapterId]
+            val chapterUrl = chapterUrlsById[chapterId]
+            val blockedByPendingDeletion = chapterUrl != null &&
+                hasPendingHistoryDeletion(chapterUrl, mangaSourceId, mangaUrl)
             when {
                 dbHistory == null -> {
                     // A tombstone for an entry that never existed locally has nothing to preserve.
-                    if (incomingReadAt != null) {
+                    if (incomingReadAt != null && !blockedByPendingDeletion) {
                         // KUN -->
                         // A removal still owed to the server is queued here even with no history row
                         // in front of it: the queue outlives the row ("clear database" drops reset
@@ -815,21 +856,16 @@ class RestoreRepositoryImpl(
                         // read exactly as `setHistoryFromRestore` refuses it below, or whether an
                         // arbitrary restore cancels a pending removal would depend on that row still
                         // being there. Only a local read cancels a queued removal.
-                        val queued = database.historyQueries
-                            .countPendingHistoryDeletionsByChapterId(chapterId)
-                            .awaitAsOne()
-                        if (queued == 0L) {
-                            database.historyQueries.upsert(
-                                chapterId = chapterId,
-                                readAt = incomingReadAt,
-                                readDuration = incomingDuration,
-                            )
-                        }
+                        database.historyQueries.upsert(
+                            chapterId = chapterId,
+                            readAt = incomingReadAt,
+                            readDuration = incomingDuration,
+                        )
                         // KUN <--
                     }
                 }
                 incomingReadAt == null -> {
-                    if (allowRemoval) {
+                    if (allowRemoval && !blockedByPendingDeletion) {
                         // lastRead == 0 means this specific entry was removed. Write NULL, never
                         // epoch 0, and keep the duration so the removal is not mistaken for a
                         // chapter that was never read. Match on the chapter id, never the history
@@ -843,13 +879,15 @@ class RestoreRepositoryImpl(
                     // Manual/losing payload: an old backup predates the local read, so skip it.
                 }
                 else -> {
-                    database.historyQueries.setHistoryFromRestore(
-                        // Never move a read timestamp backwards, even when the payload wins: an
-                        // older payload could otherwise overwrite a newer local read date.
-                        readAt = listOfNotNull(incomingReadAt, dbHistory.readAt).maxOrNull(),
-                        readDuration = incomingDuration,
-                        chapterId = chapterId,
-                    )
+                    if (!blockedByPendingDeletion) {
+                        database.historyQueries.setHistoryFromRestore(
+                            // Never move a read timestamp backwards, even when the payload wins: an
+                            // older payload could otherwise overwrite a newer local read date.
+                            readAt = listOfNotNull(incomingReadAt, dbHistory.readAt).maxOrNull(),
+                            readDuration = incomingDuration,
+                            chapterId = chapterId,
+                        )
+                    }
                 }
             }
         }

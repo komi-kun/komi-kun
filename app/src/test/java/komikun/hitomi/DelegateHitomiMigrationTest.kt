@@ -303,15 +303,19 @@ class DelegateHitomiMigrationTest {
                 driver.scalarLong("SELECT count(*) FROM manga WHERE id = 9") shouldBe 0L
                 driver.scalarLong("SELECT favorite_modified_at FROM manga WHERE id = 8") shouldBe 650L
 
+                // KUN -->
                 // Gallery 333: the favourite delegated row survived and took the old row's fields
-                // and children.
+                // and children, but kept its own non-zero filter flags.
+                // KUN <--
                 driver.scalarString("SELECT remote_url FROM manga WHERE id = 4") shouldBe canonical(333)
                 driver.scalarLong("SELECT source_id FROM manga WHERE id = 4") shouldBe delegatedId
                 driver.scalarLong("SELECT user_favorite_at FROM manga WHERE id = 4") shouldBe 4000L
                 driver.scalarLong("SELECT favorite_modified_at FROM manga WHERE id = 4") shouldBe 700L
                 driver.scalarString("SELECT user_notes FROM manga WHERE id = 4") shouldBe "target note"
-                driver.scalarLong("SELECT user_reader_flags FROM manga WHERE id = 4") shouldBe 16L
-                driver.scalarLong("SELECT user_chapter_flags FROM manga WHERE id = 4") shouldBe 32L
+                // KUN -->
+                driver.scalarLong("SELECT user_reader_flags FROM manga WHERE id = 4") shouldBe 1L
+                driver.scalarLong("SELECT user_chapter_flags FROM manga WHERE id = 4") shouldBe 2L
+                // KUN <--
                 driver.scalarLong("SELECT state_cover_last_modified FROM manga WHERE id = 4") shouldBe 500L
                 driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 4") shouldBe 500L
                 driver.scalarLong("SELECT version FROM manga WHERE id = 4") shouldBe 6L

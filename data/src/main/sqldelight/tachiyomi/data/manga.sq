@@ -615,6 +615,15 @@ SET version = version + 1,
     last_modified_at = strftime('%s', 'now')
 WHERE id = :mangaId
 AND is_syncing = 0;
+
+-- Promote a legacy Hitomi alias row to its canonical (source_id, remote_url) in place. Keeping the
+-- row id preserves its chapters, history, favorite/user state and notes; only the identity key
+-- moves, so the normal insert-network conflict update runs on the same row instead of a shadow.
+normalizeHitomiMangaIdentity:
+UPDATE manga
+SET source_id = :sourceId,
+    remote_url = :remoteUrl
+WHERE id = :mangaId;
 -- KUN <--
 
 updateRemote:
@@ -780,6 +789,13 @@ insertNetworkManga {
 -- SY -->
 getBySource:
 SELECT * FROM manga WHERE source_id = :sourceId;
+
+-- KUN -->
+-- All rows of a set of sources, used by the delegated Hitomi membership and legacy-alias lookups
+-- which canonicalize each row's URL in Kotlin (rows written before canonicalisation still match).
+getBySourceIds:
+SELECT * FROM manga WHERE source_id IN :sourceIds;
+-- KUN <--
 
 getAll:
 SELECT * FROM manga;

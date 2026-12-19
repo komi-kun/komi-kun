@@ -7,6 +7,7 @@ import exh.EXHMigrations
 import exh.source.MERGED_SOURCE_ID
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.HitomiUrl
+import komikun.hitomi.coalesceHitomiBackupMangas
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.domain.backup.model.RestoredHistory
@@ -80,6 +81,7 @@ class MangaRestorer(
         // KUN <--
     ) {
         // KUN -->
+        val coalescedBackupMangas = coalesceHitomiBackupMangas(backupMangas)
         val dbCategories = getCategories.await()
         val dbCategoriesByName = dbCategories.associateBy { it.name.trim().lowercase() }
         val dbCategoriesByUid = dbCategories.filter { it.uid != 0L }.associateBy { it.uid }
@@ -91,7 +93,9 @@ class MangaRestorer(
         val backupCategoriesList = backupCategories.sortedBy { it.order }
         // KUN <--
 
-        val entries = backupMangas.map { backupManga ->
+        // KUN -->
+        val entries = coalescedBackupMangas.map { backupManga ->
+            // KUN <--
             val manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl())
             val language = (manga.language ?: sourceManager.getOrStub(manga.source).language).lowercase()
             RestoredManga(
