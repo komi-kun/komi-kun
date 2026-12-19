@@ -388,8 +388,8 @@ class MigrationFailureHandlingTest {
             launch() shouldBe true
             executed shouldContainExactly listOf("always", "86", "87", "93")
             progress shouldContainExactly listOf(86, 87)
-            stored shouldBe 93
             eventually(2.seconds) { completed shouldBe 1 }
+            stored shouldBe 93
         }
 
     @Test
@@ -429,8 +429,8 @@ class MigrationFailureHandlingTest {
             failAlways = false
             launch() shouldBe true
             executed shouldContainExactly listOf("always")
-            stored shouldBe 93
             eventually(2.seconds) { completed shouldBe 1 }
+            stored shouldBe 93
         }
 
     @Test
@@ -535,8 +535,8 @@ class MigrationFailureHandlingTest {
             launch() shouldBe true
             executed shouldContainExactly listOf("80a", "80b", "81", "93")
             progress shouldContainExactly listOf(80, 81)
-            stored shouldBe 93
             eventually(2.seconds) { completed shouldBe 1 }
+            stored shouldBe 93
         }
     }
 
