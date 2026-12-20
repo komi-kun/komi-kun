@@ -1,0 +1,833 @@
+# Design: in-app VPN (userspace WireGuard localhost proxy) for komi-kun
+
+Status: **locked v1, implemented** · Branch: `feat/in-app-vpn` · Modules: `:core:vpn` (Apache-2.0)
++ the `komikun.network` seam in `:core:common` + app-side wiring in `:app` · Upstream reference:
+none — a komi-kun feature, not a port.
+
+This document is the feature-level design of the in-app VPN: an opt-in, app-local WireGuard
+tunnel built on **WG Tunnel 1.14.9** (`com.wgtunnel:parser/backend/backend-android-jni`, stock
+Maven Central artifacts). The tunnel runs **in userspace inside the app process** and terminates
+in **loopback proxies** — an authenticated HTTP proxy for OkHttp and an unauthenticated SOCKS5
+listener for WebViews. There is **no `VpnService`, no TUN interface, no system VPN slot and no
+consent dialog**, and no native build/fetch task in this repository. It routes only
+tunnel-designated traffic from komi-kun through a user-imported profile; the rest of the device
+is untouched. Module internals live in [`core/vpn/README.md`](../../core/vpn/README.md).
+
+---
+
+## 1. Summary
+
+- **Opt-in, default off.** `pref_vpn_enabled` defaults to `false`. While off every routing hook is
+  inert: `KunNetworkRouting` returns untouched builders, `DIRECT` routes and no-op leases; no
+  listener is opened and no profile/cipher path runs.
+- **One profile, one tunnel, manual switching.** A single active profile feeds one userspace
+  tunnel (fixed `TUNNEL_ID = 1`). Profiles are imported (SAF or paste, ≤ 256 KiB), sanitized,
+  encrypted at rest, and never activate on import.
+- **Userspace localhost proxy, not a TUN capture.** The WG Tunnel engine (`libam-go.so` +
+  `libhev-socks5-tunnel.so`) exposes two loopback listeners: an **HTTP proxy with rotating CSPRNG
+  Basic credentials** for OkHttp, and an **unauthenticated SOCKS5 listener** for WebView's
+  process-wide `PROXY_OVERRIDE` (AndroidX WebKit Option C). Every OkHttp client gets an explicit,
+  fixed proxy per generation — never a live `ProxySelector`.
+- **Fail closed everywhere.** A route that needs the tunnel but cannot honour it throws a typed
+  `KunRouteException`/`VpnRouteException` with a stable `VpnFailure` code; it never downgrades to
+  direct, never retries with stale credentials, and never replays a request across a route
+  change. Direct traffic keeps the app's existing OkHttp DoH/system DNS behaviour.
+- **Route policy.** Feature on + active profile → app-default and all sources default to the
+  proxy (`USE_VPN`), with a per-source `DIRECT` override. Named feature targets have per-target
+  defaults/toggles (sync/OCR/audio default direct; extension updates, app updates and Discord RPC
+  default proxy; Google Drive is unavailable/direct-only).
+- **No auto start/restart after a stop.** Enabling does not connect; manual disconnect latches;
+  process death does not auto-resume; an engine death goes to `ERROR` + backoff with no
+  auto-restart loop; a hostname-endpoint network change restarts once, debounced.
+- **Backup/SyncYomi isolation.** Every `pref_vpn_` key is dropped from backup creation,
+  restore and SyncYomi; encrypted profile blobs live under `noBackupFilesDir/vpn/profiles`.
+
+## 2. Goals, non-goals and deferrals
+
+**Goals**
+
+- Import wg-quick-style (and AmneziaWG-extended) profiles from file or paste (≤ 256 KiB UTF-8),
+  sanitize unsupported directives with explicit warnings, store them encrypted (AndroidKeyStore
+  AES-256-GCM) and never activate on import.
+- Route app HTTP clients per scope (`Source`, `AppDefault`, `Target`) through a fixed loopback
+  authenticated HTTP proxy when the route resolves to the active profile.
+- Route WebViews (main browser, login screens, hidden Cloudflare challenge) through the
+  unauthenticated loopback SOCKS5 listener via AndroidX WebKit `PROXY_OVERRIDE`, fail-closed.
+- Per-source override `USE_VPN`/`DIRECT` (no per-source profile), per-target route targets with
+  defaults/toggles, system-VPN coexistence warning and an optional pause policy.
+- Configurable DNS precedence (`override` > app DoH > profile numeric DNS > `NO_DNS`) and MTU.
+- Source/client regeneration when the source route or the endpoint port generation changes.
+- Keep the routing seam GPL-free (Apache-2.0) so every client-creation site calls it
+  unconditionally.
+
+**Non-goals / deferrals (explicitly not in v1)**
+
+- OpenVPN or any protocol other than WireGuard/AmneziaWG.
+- Multiple concurrent tunnels, multiple active profiles, or per-source profile selection
+  (switching is manual; a profile switch retires the old tunnel).
+- DoQ (DNS-over-QUIC); only plain numeric DNS or DoH through WG Tunnel's `TunnelDnsConfig`.
+- A transport-level proxy for Google Drive's `NetHttpTransport` (raw `HttpURLConnection`); Google
+  Drive is direct-only / unavailable as a proxy target and its target toggle is inert. There is no
+  app-side block in v1: Drive sync is simply not routed through the tunnel and follows the system
+  network (the UI copy says exactly that — see §11 and §16).
+- Per-source WebView split: WebView proxy override is process-wide (Option C caveats in §2.1).
+- Foreign-VPN owner/package exceptions; there is no replacement/foreign-VPN policy, only
+  `ALLOW_WITH_WARNING` (default) vs `BLOCK_WHEN_VPN_ACTIVE` pause.
+- Always-on VPN, auto-start on boot, auto-reconnect, auto-resume after process death, automatic
+  rollback or automatic profile switching.
+- A relay server, a Go fork, a patched AAR, or a vendored WireGuard/GoBackend implementation.
+- Transparent local DoT/DoH/DoQ proxy, system-wide kill switch, root/wg-quick hooks, or running
+  wg-quick scripts.
+- Replacing or managing the OS system VPN slot (the app never requests `VpnService` consent).
+
+**2.1 WebView Option C caveats (accepted v1 trade-offs)**
+
+- AndroidX WebKit `ProxyController.setProxyOverride` is **process-wide**; all WebViews in the
+  process share one proxy rule while any tunnel-required WebView is open. Direct and tunneled
+  WebViews conflict and are blocked (`WEBVIEW_BUSY`), not silently mixed.
+- The rule uses `socks5://127.0.0.1:<port>` with `removeImplicitRules()` and **no `addDirect()`**:
+  loopback/private/link-local addresses are proxied too (no implicit bypass), and the listener is
+  unauthenticated because WebView cannot reliably answer a proxy auth challenge. Any other app on
+  the device with network permission can reach that loopback port while the tunnel is up.
+- WebRTC/UDP is not proxied; QUIC is disabled or falls back (possibly to TCP) depending on
+  WebView; sockets/pages opened before the override or while it is unclear may survive; service
+  worker/WebView engine details are device-dependent.
+- Unsupported `WebViewFeature.PROXY_OVERRIDE`, apply/clear failure or timeout fails closed: no
+  direct fallback. A stale override state blocks direct WebViews until a confirmed clear.
+
+## 3. Architecture and module layout
+
+| Path | Contents |
+|------|----------|
+| `core/common/src/main/kotlin/komikun/network/KunNetworkRouting.kt` | **The seam** (Apache-2.0, GPL-free): `KunNetworkRouting`, `KunNetworkRoutingProvider`, `KunRouteScope.{Source,AppDefault,Target}`, `KunRouteTarget`, `KunSessionLeaseType`, `KunLease`, `KunRouteAction`, `KunRouteInfo`, `KunRequestRouteTag`, `KunWebViewProxyEndpoint`, `KunWebViewSession`, `KunRouteException`. |
+| `core/common/src/main/kotlin/komikun/network/KunScopedClientCache.kt` | Generation-aware OkHttp client cache (token-keyed; `get()` rebuilds through `builderFactory` + `scopeClient`). |
+| `core/vpn/src/main/java/komikun/vpn/{model,prefs,config,profile,policy}/` | Pure Kotlin: failure codes, `VpnPreferences`/`SourceVpnMode`, `ConfigProcessor`/`PreparedTunnelSpec`/`TunnelDnsResolution`, `DohProviderCatalog`, `VpnProfileRepository`/`ProfilePayloadFraming`, `RoutePolicy`/`RouteDecision`/`SystemVpnPolicy`. |
+| `core/vpn/src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager`, `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
+| `core/vpn/src/main/java/komikun/vpn/routing/` | Pure routing: `KunRoutingGateway`, `KunRoutedClientFactory`, `ClientRouteSnapshotPolicy`, `KunTunnelLeaseInterceptor`, `KunDirectRouteGuardInterceptor`, `LoopbackProxyAuthenticator`, `RoutingTokenPolicy`, `RequestRouteTag`, `ResponseBodyRelease`, `EndpointNetworkRestartPolicy`, `WebViewProxySessionManager`. |
+| `core/vpn/src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + `KunNetworkRoutingProvider`), `WgTunnelRuntime` (`TunnelRuntime` over WG Tunnel `Backend`/`TunnelBackend`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidKeyStoreProfileCipher`, `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver`, `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
+| `app/src/main/java/komikun/vpn/` | App side: `VpnController` (`@SingleIn(AppScope)` entry point), `AndroidVpnNotificationStrings`, `webview/VpnWebViewGate`, `ui/SettingsVpnScreen`, `ui/VpnSourceSection`, `ui/VpnUiStrings`. |
+| `app/src/main/AndroidManifest.xml` | Removes WG Tunnel's `com.wgtunnel.backend.service.VpnService` and `VpnCompanionService` with `tools:node="remove"`; keeps the AAR's special-use `TunnelService` (the persistent notification) and declares `FOREGROUND_SERVICE_SPECIAL_USE`. Verified merged manifest: no `VpnService` / `BIND_VPN_SERVICE` declarations. |
+
+Dependency flow: `app` → `:core:vpn` → `:core:common` (seam). `:core:vpn` must never depend on
+`:core:ocr` or `:core:dictionary`; neither GPL module depends on it. `:core:vpn` depends on the
+WG Tunnel Maven artifacts (MIT) and `androidx.webkit` (Apache-2.0).
+
+**Wiring order.** `VpnController` is built by Metro; constructing `VpnHost` constructs
+`WgTunnelRuntime` → `TunnelBackend(...)`, which initializes WG Tunnel's `BackendRuntime` early.
+`App.onCreate` installs the routing provider once, main process only, **after**
+`graph.inject(this)` and **before** the Injekt interop module imports:
+
+```kotlin
+if (isMainProcess) {
+    graph.vpnController.installRouting()
+}
+```
+
+(`VpnAppWiringTest` pins the order and the single reference; `NetworkEgressWiringTest` pins every
+egress site at source level.)
+
+## 4. Routing seam, scopes and route targets
+
+`KunNetworkRouting` is a no-op until `install(provider)`; `uninstall(expected)` refuses to drop a
+newer provider. Clients built before install/while the feature is off get the routing interceptor
+attached anyway, so enabling later cannot be missed by a cached client.
+
+**Scopes**
+
+| Scope | For | Examples / wiring |
+|-------|-----|------------------|
+| `Source(sourceId: () -> Long)` | Catalogue/tracker source HTTP, lazy id resolved at request time | `HttpSource.network.client` → token-keyed `sourceClient(vpnRoutingScope)` via `NetworkHelper.scopedClient`; never reads `Source.id` in a constructor |
+| `AppDefault` | App-wide egress | `NetworkHelper.client` getter (`appDefaultClientCache`), trackers (`ClientBoundApi`), updater download/check (`downloadFileWithResume`), `EHConfigurator`, paging sources (`MangaDexSimilar`, `Comick`, `Recommendation` sources use their source/helper), Coil dynamic `Call.Factory`, anything calling `NetworkHelper.scopedClient(AppDefault)` |
+| `Target(KunRouteTarget)` | Named feature targets with own defaults/toggles | `NetworkHelper.targetClient(target)` / `KunRouteScope.Target(target)` caches |
+
+**Route targets** (`KunRouteTarget`, preference key `pref_vpn_target_<lowercase>`):
+
+| Target | Default when feature on + active profile | Toggle in Settings | Wired client site |
+|--------|------------------------------------------|--------------------|-------------------|
+| `SYNC_YOMI` | **direct** | yes (`SettingsVpnScreen`) | `SyncHttp.buildSyncClient`, `SyncYomiSyncService` (token-keyed cache) |
+| `SYNC_WEBDAV` | **direct** | yes | `WebDavSyncService` (`KunScopedClientCache`) |
+| `OCR_MODELS` | **direct** | yes | `OcrBindings` → `ModelDownloader.clientProvider` (`targetClient`) |
+| `DICTIONARY_AUDIO` | **direct** | yes | `OkHttpAudioHttp` (`KunScopedClientCache` + dynamic `clientProvider`) |
+| `EXTENSION_UPDATES` | **proxy** | no (fixed default) | `ExtensionInstaller.httpClient` (`targetClient`) |
+| `APP_UPDATES` | **proxy** (declared; see note) | no | No separate production client site: app-update check/download currently uses app-default/`NetworkHelper.clientWithTimeOut` (AppDefault, also proxy by default) |
+| `DISCORD_RPC` | **proxy** | no (fixed default) | `DiscordRPCService` (`targetClient`), `DiscordWebsocket` (token-keyed cache + `WEBSOCKET` session lease) |
+| `SYNC_GOOGLE_DRIVE` | **direct only / unavailable** | inert (shown disabled) | No proxy wiring and no block guard; `RoutePolicy.isTargetAvailable = false`; `GoogleDriveSyncService` is untouched upstream `NetHttpTransport` traffic (direct, not routed through the tunnel) |
+
+A target toggled **on** resolves to `Proxy(activeProfile)` and **fails closed** if no profile is
+active or the tunnel cannot be acquired (including background starts): `RoutePolicy.resolveTargetRoute`
+returns `Fail(NO_ACTIVE_PROFILE)` with no active profile; the client interceptor throws the typed
+`KunRouteException` when the lease/start fails. Sync targets default direct; their failure mode
+is only reached after the user explicitly opts them in.
+
+**Precedence and decisions** (`RoutePolicy`, pure):
+
+- Feature off → `Direct` for sources, app-default and targets.
+- Source `DIRECT` → `Direct` (no proxy, no lease). Source `USE_VPN` (default, also for unknown
+  stored values) with active profile → `Proxy(activeProfile)`; with no active profile →
+  `Fail(NO_ACTIVE_PROFILE)`.
+- App-default: feature on + no active profile → `Fail(NO_ACTIVE_PROFILE)`; else `Proxy(activeProfile)`.
+- Target: `Direct` if feature off, target unavailable or toggle off; otherwise `Proxy`/`Fail`
+  as above.
+- WebView route: `Direct` when `pref_vpn_webview_tunneling` is off; otherwise source route (for
+  a source WebView) or app-default route (main/login WebViews), including fail-closed.
+- There is **no per-source profile override** and no `PROFILE_MISMATCH` auto-switching path;
+  the only profile resolution is the single active profile (a mismatched `profileId` hint to
+  `acquireTunnelLease` still fails closed).
+
+**Seam API surface**: `scopeClient(builder, scope)`, `routingToken(scope)`, `sourceRoute(id)`,
+`appRoute()`, `targetRoute(target)`, `acquireSessionLease(type, sourceId?)`,
+`acquireKeepAliveLease(type, sourceId?)`, `isTunnelRouteRequiredForSource(id)`,
+`isSystemVpnActive()`, `acquireWebViewSession(sourceId?)`, `webViewRoute(sourceId?)`.
+
+## 5. Client / proxy model
+
+### 5.1 Fixed loopback endpoints and ports
+
+`ProxyEndpointStore` owns one `ProxyEndpoint(host=127.0.0.1, httpPort, webViewHost=127.0.0.1,
+webViewPort, username, password, portGeneration, credentialGeneration)`:
+
+- Allocated lazily on first proxy-class client configuration (`ensureEndpoint()` in
+  `VpnHost.configureClient`); the two ports are distinct, loopback-literal, in `1024..65535`.
+  The default allocator binds two probe `ServerSocket`s on `127.0.0.1` (OS-assigned free ports),
+  closes them, validates range/distinctness, and retries up to 8 times; exhaustion throws
+  `PROXY_PORT_UNAVAILABLE`. Violations throw `PROXY_ENDPOINT_INVALID`.
+- Credentials are 32 random chars from `[A-Za-z0-9_-]` (`SecureRandom`), minimum 16. They are
+  secrets: never logged, persisted, or included in exception messages/`toString`.
+- `portGeneration` bumps on first allocation and on every `rotatePorts()`; `credentialGeneration`
+  bumps on every `rotateCredentials()`. Both start at 1.
+- **Fixed per-process ports**: the tunnel start calls `rotateCredentials()` (ports and
+  `portGeneration` stay stable); retries on bind/probe conflict call `rotatePorts()` (both ports
+  and credentials change). A port generation change regenerates clients and sources; a
+  credential rotation does not.
+
+### 5.2 Explicit proxy per client generation (never a live ProxySelector)
+
+`KunRoutedClientFactory.configureClient(builder, scope, gateway, endpoint, liveAuthenticator,
+onPoolCreated, route: KunRouteInfo? = null, tokenAtConfig: Long? = null)` is the only
+PROXY/DIRECT transport split:
+
+- Removes any previously attached routing interceptor (idempotent reconfiguration), then attaches
+  exactly one at application-interceptor index 0.
+- `VpnHost.configureClient` takes one consistent route/endpoint/token snapshot with
+  `ClientRouteSnapshotPolicy.take` (bounded `MAX_ATTEMPTS = 4` reads; retries when route or
+  endpoint port generation moves; credential rotation on the same ports does not destabilize it)
+  and passes `route`/`tokenAtConfig`; the factory then uses that snapshot for transport/proxy
+  binding and initial token instead of re-reading the gateway for them (defaults fall back to the
+  gateway when omitted; the attached interceptor still consults the gateway per request). An
+  unsettled snapshot is a fail-closed `FAIL(ROUTE_CHANGED)` with `UNSTABLE_TOKEN`
+  (`Long.MAX_VALUE`).
+- **DIRECT**: `builder.proxy(Proxy.NO_PROXY)`, `builder.proxyAuthenticator(Authenticator.NONE)`,
+  a fresh `ConnectionPool`, caller cache preserved; interceptor `KunDirectRouteGuardInterceptor`
+  (token check, route check, lazy source-id tag, direct-call tracking).
+- **PROXY / FAIL**: explicit `Proxy(Proxy.Type.HTTP, InetSocketAddress(endpoint.httpHost,
+  endpoint.httpPort))` (or dead loopback `127.0.0.1:1` for a FAIL route with no endpoint),
+  `builder.proxyAuthenticator(liveAuthenticator)`, fresh `ConnectionPool`, `builder.cache(null)`,
+  interceptor `KunTunnelLeaseInterceptor`. A PROXY route whose endpoint is missing is normalized
+  to `FAIL(PROXY_PORT_UNAVAILABLE)` in both factory and interceptor; nothing can fall back direct.
+- Never uses a live `ProxySelector`, `ProxySelector.setDefault`, `bindProcessToNetwork`,
+  `VpnService`, `allowBypass`, TUN, or per-call `Chain.withConnectionPool`. The forbidden list is
+  pinned by `NetworkEgressWiringTest`.
+
+### 5.3 Shared live authenticator (credential rotation without client rebuild)
+
+One `LoopbackProxyAuthenticator` per `VpnHost`, handed to every tunnel-bound client builder. It
+reads the current endpoint on every `407` challenge:
+
+- Answers only a `407` on `Proxy.Type.HTTP` whose host/port matches the **current** endpoint
+  (loopback literals; IPv6 expanded-form compare is numeric-only, never DNS).
+- Recomputes `Basic` from the live credentials; if the failed request already carried a
+  `Proxy-Authorization` that differs from the expected header (stale/foreign credentials), it
+  returns `null` (no replay, no loop). Caps prior attempts at `MAX_PRIOR_ATTEMPTS = 2`.
+- `toString`/messages never contain credentials or header values.
+- Because the authenticator tracks the live endpoint, a profile switch/credential rotation needs
+  no client or source rebuild; the `ConnectionPool` is still evicted and in-flight tunnel calls
+  aborted by the manager/host generation hooks.
+
+### 5.4 Routing tokens, stale-client guard and route tags
+
+- `RoutingTokenPolicy.token(action, portGeneration)`: `DIRECT` → 0; `PROXY`/`FAIL` →
+  `portGeneration * 2 + 1` (non-zero); no endpoint → `FAILED_ENDPOINT_TOKEN (Long.MIN_VALUE)`.
+  The token depends **only** on the port generation (not credentials/profile), so profile
+  switches keep existing clients valid; port rotation or route-class change moves it.
+- `KunTunnelLeaseInterceptor` checks, in order: token match (`ROUTE_CHANGED`), `FAIL` route code,
+  forced missing-endpoint failure, route moved off PROXY (`ROUTE_CHANGED`), request route tag
+  (lazy `Source` id; a throwing resolver fails `ROUTE_CHANGED`), main thread (`MAIN_THREAD_BLOCKED`),
+  bounded `acquireLease` (`runBlocking` + `withTimeoutOrNull(35_000)`, timeout →
+  `ENGINE_START_TIMEOUT`, `VpnException` → `KunRouteException`), tracked handle registration
+  (retire cancels the in-flight call; already-dead generation releases the lease and fails). It
+  attaches `KunRequestRouteTag(action, sourceId?, target?)` to the forwarded request for hidden
+  WebView/Cloudflare helpers.
+- Response handling: `101` releases the request lease once but keeps the tracked handle (the
+  upgraded call remains cancellable on retire); zero-length body releases immediately; otherwise
+  a once-only response-body wrapper releases the lease + handle at EOF/error/close.
+- `KunDirectRouteGuardInterceptor` mirrors the token/route checks for direct clients, tags
+  requests, and registers the call through `trackDirectCall` (a policy change cancels it).
+- `KunScopedClientCache` rebuilds a cached client whenever `routingToken(scope)` changes (or
+  `invalidate()`); a stale client fails closed until the next `get()` rebuilds.
+
+### 5.5 Host generations and pool eviction
+
+- `notifyRoutingPolicyChanged(affectsSources)` (master switch, source mode, target toggle,
+  WebView tunneling): bumps `routeGeneration`, optionally `sourceRouteGeneration`, cancels all
+  tracked direct calls, evicts direct and tunnel pools.
+- Endpoint `portGeneration` change: bumps both generations, evicts tunnel pools only.
+- A new live tunnel generation (UP/STARTING/DRAINING) or leaving live: evicts tunnel pools only;
+  no source regeneration, no direct-call cancellation, no generation bump.
+- `VpnHost` keeps weak sets of created direct/tunnel `ConnectionPool`s; `network-changed` and
+  `close` paths are idempotent.
+
+## 6. Source regeneration and cached clients
+
+`sourceRouteGeneration` is observed by `ExtensionManager.loadExtensions(forceReload = true)`:
+it passes `alreadyLoaded = emptyMap()` to `ExtensionLoader`, re-instantiating every extension and
+source, and bumps `loadedExtensionsRevision` when the resulting map did not change so
+`AndroidSourceManager` (which collects `loadedExtensionsFlow`) still rebuilds fresh in-repo/
+delegated sources. A source-mode change, master switch change or port rotation triggers this; a
+profile switch or credential rotation does not.
+
+| Cached consumer | Mechanism | When it rebuilds |
+|-----------------|-----------|------------------|
+| `NetworkHelper.client` | `KunScopedClientCache(AppDefault)` getter | token change (route/master/profile/port as above) |
+| `NetworkHelper.scopedClient(scope, configure)` | fresh build + `scopeClient` last | caller decides |
+| `NetworkHelper.targetClient(target)` | per-target `ConcurrentHashMap<KunRouteTarget, KunScopedClientCache>` | target token change |
+| `HttpSource` source client | `Pair(token, client)` cache keyed by `routingToken(Source)` | token change |
+| Trackers (`BaseTracker`/`ClientBoundApi`) | binds API to the `NetworkHelper.client` instance identity | client instance change |
+| Paging sources (`MangaDexSimilar`, `Comick`, `Recommendation`) | `NetworkHelper.scopedClient`/client getter | per call/getter |
+| `EHConfigurator` | `KunScopedClientCache(AppDefault)` | token change |
+| `DiscordWebsocket` / `DiscordRPCService` | `KunScopedClientCache(Target(DISCORD_RPC))` / `targetClient` | target token change |
+| `ExtensionInstaller` | `networkHelper.targetClient(EXTENSION_UPDATES)` getter | target token change |
+| `OkHttpAudioHttp` (`:core:dictionary`) | `KunScopedClientCache(Target(DICTIONARY_AUDIO))` + dynamic `clientProvider` | target token change |
+| `ModelDownloader` (`:core/ocr`) | `clientProvider = { networkHelper.targetClient(OCR_MODELS) }` | target token change |
+| `SyncHttp` / `SyncYomiSyncService` / `WebDavSyncService` | `KunScopedClientCache`/token-keyed cache `Target(SYNC_YOMI/SYNC_WEBDAV)` | target token change |
+| Coil (`App.kt` `ImageLoader`) | dynamic `Call.Factory { request -> networkHelper.value.client.newCall(request) }` | resolves current app-default client per request |
+| `SyncYomiSyncService` / EH / paging / trackers | explicitly no `by lazy` capture of one client generation | — |
+
+Leases: `Downloader` holds a `DOWNLOAD_BATCH` **keep-alive** lease for the batch (never starts the
+tunnel, never throws, released on any completion/cancel/failure); `ReaderViewModel` holds a
+`READER` **session** lease only while the current chapter is online (`pageLoader?.isLocal ==
+false`, not downloaded/local) and the source route requires the tunnel (`isTunnelRouteRequiredForSource`),
+with a lock + request generation so a chapter switch/teardown closes superseded leases; a failed
+lease acquisition is swallowed so the reader never crashes (requests still fail closed).
+`DiscordWebsocket` opens its socket only after `acquireSessionLease(WEBSOCKET)` and re-acquires
+on reconnect; `VpnWebViewGate` holds `WEBVIEW` session leases.
+
+## 7. HTTP proxy readiness, port rotation and runtime behavior
+
+`WgTunnelRuntime` uses `com.wgtunnel.backend.Backend` (`TunnelBackend(appScope, applicationProvider,
+networkMonitor)`) and `TunnelBackend`/`Tunnel` APIs, in `BackendMode.Proxy.Standard(config,
+ProxyConfig(socks5 = webView host/port no credentials, http = http host/port with credentials))`.
+
+Start sequence:
+
+1. Resolve hostname peer endpoints (`ConfigProcessor.rewritePeerEndpoints` via `HostResolver` on
+   IO, 10 s bound); rewrite to literal IPs so the engine needs no own bootstrap resolver.
+   Resolution failure → `ENDPOINT_RESOLUTION_FAILED`; invalid/empty/junk results fail closed.
+2. Attempt 1 rotates credentials; each retry rotates ports + credentials and stops the
+   half-started tunnel first (`stopBackendBestEffort`, NonCancellable, 5 s bound). `MAX_START_ATTEMPTS
+   = 3`.
+3. `clearStaleTunnel()`: if `backend.status` already has `TUNNEL_ID = 1`, stop it; if still
+   present throw retryable stale failure (`TUNNEL_ERROR` "A previous local proxy tunnel is still
+   active"). `backend.start(tunnel, mode, tunnelDnsConfig)` exceptions (engine/FGS/security/
+   IllegalState) are wrapped as secret-free `VpnRouteException(TUNNEL_ERROR)`.
+   `BackendException.Socks5PortUnavailable`/`HttpPortUnavailable`/`ListenPortUnavailable`/
+   `InternalError` are retryable port conflicts. If the active entry is missing or its
+   `ProxyConfig` differs from ours (start no-op on an existing id), treat as port conflict,
+   stop and retry with fresh ports.
+4. `awaitReady()` polls `backend.status` until
+   `TunnelReadinessPolicy.isReady(activeTunnels[1].transportState)` (only `Up.Healthy` counts;
+   15 s deadline, 150 ms poll). `Up.HandshakeFailure` or missing entry fails `TUNNEL_ERROR`
+   ("handshake failed" / "did not register"); timeout → `ENGINE_START_TIMEOUT`.
+5. `awaitProbe(endpoint)` runs `HttpProxyProbe` on IO with a 5 s deadline (150 ms retry): first
+   unauthenticated `GET http://probe.invalid/` must be `407` with `Proxy-Authenticate` offering
+   `Basic`, then the same request with `Host: probe.invalid` + `Proxy-Authorization: Basic
+   <user:pass>` must get any non-407 HTTP status. `AUTH_REJECTED`/`INVALID_ENDPOINT` fail
+   immediately; otherwise retry until deadline. Failure is a retryable PROBE attempt
+   (`PROXY_PROBE_FAILED` after attempts exhausted).
+6. Only after ready + accepted probe is the generation marked ready (`readyGeneration`), with
+   `TunnelReadinessPolicy.isReady` re-checked after the probe and after publication (a tunnel
+   that died in between fails the start with `TUNNEL_ERROR`). A status observer reports an
+   **unexpected** death (`TunnelReadinessPolicy.isReady` false: active entry missing or transport
+   no longer `Up.Healthy`) to `onRuntimeLost(generation)` once per generation, never during our
+   own `stopInProgress`; the manager moves to `ERROR` + backoff with no auto-restart.
+7. Stop is idempotent and bounded (5 s `backend.stop(1)` under NonCancellable); `close()` cancels
+   the observer, stops best-effort, and closes `AndroidNetworkMonitor`.
+
+**Notification/FGS.** `WgApplicationProvider` implements WG Tunnel's
+`AndroidApplicationProvider`: ids `VPN_NOTIFICATION_ID = 0x5610`, `PROXY_NOTIFICATION_ID =
+0x5611`, channel `komikun_vpn`; it emits `persistentNotificationSignals` on each state update.
+Title/text come from `VpnNotificationStrings` (`AndroidVpnNotificationStrings`, `KUNMR` strings)
+and never include failure details or config material; a Disconnect action targets
+`VpnActionReceiver` (`exported=false`, action `komikun.vpn.action.DISCONNECT`) →
+`VpnRuntimeHolder` → `VpnController.disconnect()`. The WG Tunnel AAR's `TunnelService`
+(special-use foreground service) is the only service left in the merged manifest; its
+`VpnService`/`VpnCompanionService` are removed with `tools:node="remove"` and no
+`BIND_VPN_SERVICE`. `App.onCreate` (main process) builds the controller before any Injekt import
+so `BackendRuntime` is initialized before a sticky `TunnelService` could run; secondary processes
+(`:error_handler`) install no provider and are outside the routing caveat.
+
+**Runtime-lost / failure types.** Start/stop errors map to `VpnFailure` codes:
+`PROXY_PORT_UNAVAILABLE`, `PROXY_PROBE_FAILED`, `PROXY_ENDPOINT_INVALID`,
+`ENDPOINT_RESOLUTION_FAILED`, `ENGINE_START_TIMEOUT`, `NETWORK_UNAVAILABLE`, `TUNNEL_ERROR`,
+`TUNNEL_SWITCHING`, `SYSTEM_VPN_ACTIVE`, etc. `VpnTunnelManager` records
+`lastFailureCode/message` in state; `VpnUiStrings` maps every `VpnFailure` to a localized string.
+
+## 8. Lifecycle state machine, leases and manager
+
+`VpnTunnelManager` serializes transitions with `transitionMutex` (waiters bounded at 30 s →
+`TUNNEL_SWITCHING`) and guards state/fields with `stateLock` (fast, non-suspending).
+
+**Phases** (`TunnelPhase`): `IDLE`, `STARTING`, `UP`, `DRAINING`, `DOWN`, `ERROR`.
+
+- `IDLE`: no tunnel; on-demand or explicit start may run.
+- `STARTING`: start in flight; a concurrent acquire waits on the transition lock then joins the
+  settled `UP` generation.
+- `UP`: serving the proxy endpoints; `connectedAtMillis` set.
+- `DRAINING`: stop in flight (idle close, disconnect, feature disable, profile switch, config or
+  network change, system-VPN block policy, runtime loss).
+- `DOWN`: stopped by an explicit user disconnect; latched (`USER_DISCONNECTED`) until explicit
+  `connect()`.
+- `ERROR`: last start/engine death failed; failure code/message recorded; backoff/circuit apply;
+  no auto-restart.
+
+`VpnTunnelState(phase, activeProfileId, profileName, generation, connectedAtMillis,
+lastFailureCode, lastFailureMessage)`; `generation` starts at 0 and increments on every start;
+every start/stop/handle/lease is bound to a generation. There is no `REVOKED` phase and no
+system-VPN consent/confirm flow.
+
+**Start gates** (all non-explicit/on-demand starts, in order): `isEnabled` (checked by callers;
+manager's `acquireTunnelLease` throws `FEATURE_DISABLED`), `onDemand` (`ON_DEMAND_DISABLED`),
+circuit breaker (≥ 3 consecutive failures → `CIRCUIT_OPEN`; only `connect()` resets), backoff
+window (`BACKOFF`), system-VPN policy (`BLOCK_WHEN_VPN_ACTIVE` + active system VPN →
+`SYSTEM_VPN_ACTIVE`; default `ALLOW_WITH_WARNING`), network availability (`NETWORK_UNAVAILABLE`).
+The user-disconnect latch (`USER_DISCONNECTED`) is checked on every path including explicit
+`connect()`? No: `connect()` clears the latch first. A missing active profile is
+`NO_ACTIVE_PROFILE`; a non-blank profile hint differing from the active id is `PROFILE_MISMATCH`.
+Config/profile load failures set `ERROR` with the config/profile code but do not increment the
+backoff/circuit counters.
+
+**Backoff/circuit**: `2 s × 2^(failures-1)` capped at 60 s; 3 consecutive failures open the
+circuit; `connect()` resets both. Unexpected stops (`onRuntimeLost`) also bump the counters.
+
+**Idle close**: when the last lease drops and the phase is `UP`, schedule close after
+`max(idleTimeoutSeconds, minHoldSeconds)` (defaults 90 s / 15 s; ranges 15..3600 s and 0..300 s).
+At expiry, re-check under the transition lock that the generation is still `UP` and lease count
+is 0, transition `DRAINING`, cancel handles, stop runtime, set `IDLE` (no latch); a new acquire
+cancels the pending timer; an explicit connect/join with zero leases reschedules rather than
+leaving a stale timer. A fresh start with zero leases also schedules idle close.
+
+**Leases** (`LeaseRegistry`, `LeaseKind`): `REQUEST` (generation-bound; `invalidateGeneration`
+force-closes only REQUEST leases of a retired generation), `SESSION` (generation-independent;
+survives profile/config switch; counted for idle; `DOWNLOAD_BATCH`/`READER`/`WEBVIEW`/`WEBSOCKET`/
+`OTHER`), `KEEP_ALIVE` (never starts the tunnel; counts only when enabled and the source/app route
+requires the proxy). `close()` is synchronous/idempotent; `releaseAll()` on explicit disconnect,
+feature disable, runtime loss, system-VPN block retire, close. `LeaseRegistry` fires
+`onCountChanged` only after releasing its lock (lock-order contract with the manager).
+
+**Lifecycle operations**:
+
+- `connect()`: clear latch + counters → `ensureTunnelUpLocked(explicit=true)` → UP (or join).
+- `disconnect()`: set latch → retire to `DOWN`, release all leases, cancel handles, stop runtime.
+- `onFeatureDisabled()`: retire to `IDLE`, release everything, clear failure; `onFeatureEnabled()`
+  does nothing (no auto-start).
+- `onActiveProfileChanged(old, new)`: reset counters; if live, retire to `IDLE` with
+  `releaseAllLeases=false` (REQUEST invalidated; SESSION/KEEP_ALIVE survive) then start the new
+  profile once when enabled/non-blank/not latched. A profile mismatch never auto-switches.
+- `onProfileConfigChanged()` (DNS/MTU/DoH/profile re-import), `onNetworkChanged()` (hostname
+  endpoint only via `EndpointNetworkRestartPolicy`): if live, reset counters, retire with
+  REQUEST invalidation, then `restartSameProfileOnceLocked()` (same enabled/non-blank/not-latched
+  guard). A failed restart stays `ERROR` + backoff, no loop.
+- `onRuntimeLost(generation)`: only for the live generation; retire to `ERROR` (release all
+  leases, cancel handles, stop best-effort), record failure; no auto-restart.
+- `onSystemVpnChanged(true)`: under `BLOCK_WHEN_VPN_ACTIVE` a live tunnel retires to `IDLE`
+  with `SYSTEM_VPN_ACTIVE`, every lease released, no auto-restart.
+- `close()`: cancel timers/handles/leases, retire, stop runtime.
+
+**Tracked handles**: `registerTrackedHandle(generation, cancel)` attaches a handle to a live
+generation; retire cancels it exactly once; registration for a dead/non-live generation cancels
+immediately; closing after retire is a no-op. The routing interceptors use it so a route
+switch/config change aborts in-flight tunnel calls (and complete callers receive the typed
+failure instead of a replay).
+
+**No rollback/auto behavior**: no automatic rollback, profile switching, reconnect after
+disconnect/process death, or sticky service restart. Process death loses state; the next launch
+is `IDLE` and requires a user/on-demand start.
+
+**System-VPN coexistence**: `AndroidVpnEnvironment` probes `ConnectivityManager` for any network
+with `TRANSPORT_VPN` (active network + conservative `allNetworks`; no own-uid/package exception —
+the proxy owns no network) and exposes `systemVpnActive: StateFlow<Boolean>` refreshed by the
+default-network callback; `isSystemVpnActive()` re-probes on demand. `SystemVpnPolicy`:
+`ALLOW_WITH_WARNING` (default; the proxy rides above the OS TUN, double tunneling possible) or
+`BLOCK_WHEN_VPN_ACTIVE` (pure `RoutePolicy.resolveSystemVpnStart` gate + live-tunnel retire).
+The settings UI warns when a system VPN is active.
+
+## 9. DNS, endpoint bootstrap and network changes
+
+**Tunnel DNS precedence** (`ConfigProcessor.buildPreparedTunnelSpec`, fail closed):
+
+1. **Numeric override** (`pref_vpn_dns_override`): comma/whitespace-separated numeric IPv4/IPv6
+   only; duplicates dropped keeping first; non-numeric token → `INVALID_DNS_OVERRIDE`. Effective
+   interface DNS is the override list.
+2. **App DoH provider** (`NetworkPreferences.dohProvider`, injected into `VpnTunnelManager` as
+   `dohProviderId: () -> Int`): when it names a known `PREF_DOH_*` id, `DohProviderCatalog` maps
+   it to `TunnelDnsConfig(defaultTransport="doh", upstream=[literal https://<bootstrap IP><path>
+   ...], serverName=<provider host>, default fake DNS)`. Bootstrap IPs are hardcoded literals
+   (IPv4 first, then bracketed IPv6); URLs are literal upstream addresses; TLS server name is the
+   provider hostname. The config's profile DNS line is kept untouched because the engine replaces
+   interface DNS with fake-DNS. **Limitations**: profile search domains are **not** forwarded in
+   DoH mode; **no DoQ**; unknown/stale provider id falls through to profile DNS (does not fail);
+   an id is always a hardcoded catalog entry (no user URL input).
+3. **Profile numeric `[Interface] DNS`**: numeric tokens are servers; hostname tokens are wg-quick
+   search domains (warned `dns_hostname_as_search_domain:<token>` on import), preserved and
+   comma-normalized in this mode. Hostname-only profile DNS never becomes a server.
+4. **None → `NO_DNS`**: the tunnel refuses to start; never falls back to system DNS.
+
+**Direct traffic** preserves the existing app OkHttp DoH configuration (`NetworkHelper`'s
+`dohProvider` builder chain) and system DNS; the proxy route resolves names through the tunnel
+engine, not the app's OkHttp DNS.
+
+**Endpoint hostnames**: a peer `Endpoint` hostname is warned at import (`hostname_endpoint:<host>`)
+and resolved on the **underlying/host network** before the engine starts (`HostResolver.DEFAULT`
+= `InetAddress.getAllByName`, bounded 10 s on IO), rewritten to the first IPv4 (else first IPv6
+bracketed) with ports/peer order preserved, so the userspace engine never needs its own system
+bootstrap resolver. Empty/junk/throwing resolution → `ENDPOINT_RESOLUTION_FAILED` (resolver
+exception never chained; message names the host only). Numeric endpoints are untouched and never
+cause a restart on network change.
+
+**Network-change restart**: `AndroidNetworkMonitor` feeds `networkState` snapshots keyed by
+`System.identityHashCode(Network)` from the default-network callback; `VpnHost` debounces 1.5 s
+after a key change and reloads the active prepared config; `EndpointNetworkRestartPolicy.shouldRestart`
+(hostname endpoint + enabled + not latched + live phase) gates `manager.onNetworkChanged()`
+(one retire + restart, REQUEST leases invalidated, SESSION/KEEP_ALIVE survive). Numeric endpoints
+are a no-op. Because hostname bootstrap ran on the old network, this is the only safe way to
+re-resolve under the new one.
+
+## 10. WebView (Option C): process-wide SOCKS5 override
+
+- **Stock WebView + AndroidX WebKit `PROXY_OVERRIDE`** pointed at the tunnel's dedicated
+  loopback SOCKS5 port. Only `AndroidWebViewProxyDriver` touches `ProxyController` (pinned by
+  `NetworkEgressWiringTest`).
+  - `isSupported()` = `WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)`; any
+    exception returns false.
+  - `setProxy(host, port)` validates loopback literal/port range, brackets IPv6, builds
+    `ProxyConfig.Builder().addProxyRule("socks5://<host>:<port>").removeImplicitRules().build()`
+    (no `addDirect()`), and calls `ProxyController.getInstance().setProxyOverride(config,
+    executor, callback)`. `clearProxy()` calls `clearProxyOverride(executor, callback)`. Both
+    run on a single daemon executor (`komikun-webview-proxy`) with a 5 s timeout and callback
+    generation tokens (stale callbacks ignored); failures throw `WebViewProxyDriverException`.
+    A device whose WebView rejects `socks5://` throws and the manager fails closed
+    (`WEBVIEW_PROXY_FAILED`).
+- **`WebViewProxySessionManager`**:
+  - `acquire(sourceId)` serializes driver operations under `operationLock`; sessions are
+    refcounted: multiple proxy sessions share one process-wide override; the override is applied
+    when the first proxy session opens or when the endpoint `portGeneration` changed
+    (`appliedPortGeneration`); when the last proxy session closes, cleanup is scheduled
+    asynchronously to clear the override; a new acquire awaits a pending cleanup first, and a
+    cleanup that races a newly created session checks state under the operation lock.
+  - `DIRECT` route: no proxy override, no lease; multiple direct sessions allowed; conflicts with
+    active proxy sessions (`WEBVIEW_BUSY`); if an override is active/uncertain, drives a confirmed
+    clear (otherwise `WEBVIEW_PROXY_FAILED`) and re-checks the route after the suspend.
+  - `PROXY` route: requires driver support (`WEBVIEW_PROXY_UNAVAILABLE` otherwise), no direct
+    session (`WEBVIEW_BUSY`), acquires a `WEBVIEW` session lease first (any failure releases it),
+    re-checks route, requires valid endpoint, applies override if needed, then registers a
+    `ProxySession`. Apply failure/timeout sets `overrideClearFailed`/not-active state (uncertain)
+    and releases the lease with `WEBVIEW_PROXY_FAILED`.
+  - `FAIL` route: throws its failure without touching driver/lease.
+  - `KunWebViewSession.isValid`: proxy sessions require route still PROXY, endpoint
+    `portGeneration` unchanged, tunnel `UP` for the active profile; direct sessions require route
+    still DIRECT; closed sessions are invalid. `close()` removes the session synchronously and
+    schedules cleanup; `manager.close()` closes all sessions, awaits cleanup, clears override if
+    still needed, and closes driver (`closeDriver`).
+- **Host gates**: `VpnWebViewGate` (`rememberVpnWebViewGate(sourceId)`) acquires the session on
+  `Dispatchers.IO` **before** any WebView is created; exposes `session`/`isLoading`/
+  `failureCode`/`retry`; a validity watcher closes an invalidated session and transitions to
+  Blocked, re-acquiring only on a policy change (master switch, `webViewTunneling`, source mode,
+  port rotation); a tunnel drop without a policy change stays Blocked (no retry loop; Retry is
+  explicit); `DisposableEffect` closes the session. `WebViewScreenContent` does not mount a
+  WebView while loading/blocked, stops/destroys retained `windowStack` WebViews on block, and
+  swallows `shouldOverrideUrlLoading` when the session is absent/invalid. `EhLoginWebViewScreen`,
+  `DiscordLoginScreen` and `WebViewScreen` use the gate/blocked screen before
+  `rememberWebViewState`; their WebView clients swallow navigation when invalid.
+- **Hidden Cloudflare WebView**: `WebViewInterceptor.acquireWebViewRouteSession(request)` reads
+  `KunRequestRouteTag` from the forwarded request: a `FAIL` tag throws
+  `KunRouteException` before any WebView is created; otherwise it `runBlocking`s
+  `KunNetworkRouting.acquireWebViewSession(tag?.sourceId)` (null = app-wide). The Cloudflare
+  interceptor closes that session exactly once on every path (teardown, timeout, failure).
+- **Leases**: WebView sessions set the session lease; while held, idle close is suppressed.
+
+## 11. Profiles, encryption, import and sanitizer
+
+- **`VpnProfileRepository`**: metadata JSON in `pref_vpn_profiles`; blobs in
+  `noBackupFilesDir/vpn/profiles/<uuid>.bin` via `AndroidProfileBlobStorage` (atomic temp+rename;
+  id regex `[A-Za-z0-9_-]{1,128}`, `.bin`; directory outside backup). `importConfig`:
+  size cap `MAX_IMPORT_BYTES = 256 * 1024` UTF-8 bytes checked before parsing
+  (`INVALID_CONFIG` "too large"); `ConfigProcessor.sanitizeAndParse` first (failure stores
+  nothing); generate UUID; name sanitized (control chars stripped, trim, ≤ 64 chars; fallback
+  "Profile N"); encrypt canonical config; write blob; persist metadata; rollback blob if metadata
+  fails. It **never** activates/connects. `setActive` validates existence
+  (`PROFILE_NOT_FOUND`); `delete` clears active when deleted; `rename` validates non-blank/≤ 64
+  (`INVALID_PROFILE_NAME`); `loadPreparedConfig` re-sanitizes the decrypted canonical config;
+  `isReadable` checks decrypt+parse; decryption failure → `PROFILE_UNDECRYPTABLE` ("re-import
+  it"), still listed/deletable.
+- **At rest**: `AndroidKeyStoreProfileCipher` AES-256-GCM, key alias
+  `komikun_vpn_profiles_v1` in `AndroidKeyStore`, non-exportable, random IV per encryption
+  (`Cipher.init(ENCRYPT_MODE)`), payload frame `ProfilePayloadFraming`:
+  `[0x01][ivLen:1][iv][ciphertext+GCM tag]` (128-bit tag). Decrypt validates version/ivLen/
+  non-empty ciphertext; errors are static `ProfileCipherException`s.
+- **Import UI**: `SettingsVpnScreen` SAF `OpenDocument` (`*/*`, reads at most `cap + 1` bytes and
+  rejects oversize; only `.conf`/`.txt` display names) or paste (UTF-8 byte size checked against
+  `VpnProfileRepository.MAX_IMPORT_BYTES` before `controller.importConfig`); neither activates or
+  connects. Warnings shown per profile.
+- **Sanitizer** (`ConfigProcessor`): strips wg-quick hooks (`postup`, `postdown`, `preup`,
+  `predown`, `saveconfig`, `table`, `fwmark` → `ignored_wg_quick:*`), application lists
+  (`includedapplications`, `excludedapplications` → `ignored_app_list:*`), unsupported keys
+  (`reserved`, `disallowedips`, unknown keys → `ignored_unsupported:*`), unknown sections
+  (`ignored_section:*`), outside-section/malformed lines (warned by key, never content). Keeps
+  supported WireGuard + AmneziaWG Interface keys (`privatekey`, `address`, `dns`, `mtu`,
+  `listenport`, `jc`, `jmin`, `jmax`, `s1..s4`, `h1..h4`, `i1..i5`, `headerprotectionkey`,
+  `contentpaddingaddition`, `rekeyaftertime`, `rekeytimeout`, `rejectaftertime`,
+  `keepalivetimeout`, `maxhandshakeattempts`, `randomtrailers`, `disablecookies`) and peer keys
+  (`publickey`, `presharedkey`, `allowedips`, `endpoint`, `persistentkeepalive`). Preserves
+  `[Interface]`/`[Peer]` headers so the parser routes keys. Warnings for DNS hostname tokens,
+  missing numeric DNS, hostname endpoints, split tunnel (no default route for one/both
+  families); missing `[Interface]`/`Address`/peer/`AllowedIPs` → `INVALID_CONFIG` with
+  errorType/field only (never raw line/key material). Comments (`#`/`;`) are stripped before
+  classification.
+- **No app scoping**: no `addAllowedApplication`/`includeApplication`; the proxy is app-local by
+  construction and only app clients are configured to it.
+
+## 12. Backup and SyncYomi exclusion
+
+`PreferenceBackupCreator.toBackupPreferences` filters out every key starting with
+`VpnPreferences.KEY_PREFIX = "pref_vpn_"` (single export funnel used by backup and SyncYomi);
+`filterAppPreferencesBySections`/`isAppPreferenceInEnabledSection` drop the same prefix on every
+sync filter/merge/diff path; `PreferenceRestorer` unconditionally skips any `pref_vpn_` key on
+every restore path (including app and source-settings restores and hand-edited/older payloads).
+Profile blobs live under `noBackupFilesDir` and are never in the preference set.
+`VpnBackupExclusionTest` drives the real creator/restorer/filter over real `VpnPreferences`
+(master switch, active profile, source mode, target toggle). Every VPN preference key (master,
+on-demand, active profile, metadata, DNS/MTU overrides, idle/min-hold, system-VPN policy,
+user-disconnect latch, WebView tunneling, per-source `pref_vpn_source_<id>_mode`, per-target
+`pref_vpn_target_<name>`) shares the prefix.
+
+## 13. Settings UI and i18n
+
+- `SettingsVpnScreen` (`komikun.vpn.ui`, a `SearchableSettings`) is in the Settings main list
+  (`SettingsMainScreen`), the search index (`SettingsSearchScreen`) and `AppNavGraph.appEntries()`
+  (`entry<SettingsVpnScreen>`). It exposes: master switch (`featureEnabled`); tunnel status + last
+  failure (mapped via `VpnUiStrings` testable table, never raw exception messages) + Connect/
+  Disconnect; profiles list (active badge, undecryptable warning, set/clear active, rename,
+  delete, import file/paste, warnings); network section (DNS override, MTU override, system-VPN
+  active warning + `BLOCK_WHEN_VPN_ACTIVE` pause switch); per-feature routing section with
+  toggles for `SYNC_YOMI`, `SYNC_WEBDAV`, `OCR_MODELS`, `DICTIONARY_AUDIO` and a disabled Google
+  Drive row (the three fixed-default proxy targets — extension/app updates and Discord RPC — are
+  not exposed as toggles); behaviour section (`webViewTunneling`, on-demand, idle timeout,
+  min-hold, WebView caveats); limitations section. While the master switch is off, the actionable
+  groups are hidden (`visible = featureEnabled`), but the screen remains reachable.
+- `VpnSourceSection` renders in the source preferences screen (`SourcePreferencesScreen`, inside
+  a `// KUN` item after title-filter), hidden while the feature is off; it offers only
+  `USE_VPN` / `DIRECT` and **no per-source profile selector**.
+- The notification Disconnect action via `VpnActionReceiver` is non-exported and forwards only
+  to `VpnRuntimeHolder` (no service start).
+- All strings are `KUNMR` in `i18n-kun` base + ja/ko/zh-rCN/zh-rTW (136 `vpn_*` base keys at
+  last count); no TUN-era keys (`vpn_foreign_*`, `vpn_failure_consent`, `vpn_failure_revoked`,
+  `vpn_source_profile`, `vpn_source_no_profiles`) remain in the base. `VpnUiWiringTest` verifies
+  placeholder parity, no obsolete keys, exhaustive failure mapping and no raw `e.message`/log in
+  the UI.
+
+## 14. Licensing, provenance and upstream drift
+
+- **komi-kun code**: `:core:vpn` and the `komikun.network` seam are Apache-2.0 (SPDX headers;
+  root `LICENSE`). The seam is GPL-free and enforced by `./gradlew verifyGplFree` (seam list
+  includes `KunNetworkRouting.kt` and `KunScopedClientCache.kt`; the guard checks
+  imports/same-package/star-import/fully qualified references to GPL declarations; 19 seam files
+  pass).
+- **WG Tunnel 1.14.9** (`https://github.com/wgtunnel/core`, release 1.14.9) — MIT © 2023-2026
+  Zane Schepke; stock Maven Central artifacts, **unmodified**, no vendored sources, no fetch task,
+  no patch:
+  - `com.wgtunnel:backend-android-jni:1.14.9` AAR SHA-256
+    `3e950d9edb2befa5c807dd505afd8d687a85854e20f73fa9267a294fc854ca57`
+  - `com.wgtunnel:backend:1.14.9` jar SHA-256
+    `245602ab4accdd87a38139417920c5e2d41d2ed320bbb47ea3e7327a2326e35e`
+  - `com.wgtunnel:parser:1.14.9` jar SHA-256
+    `b3d9eaf582217db7d27d4a70f24d69132030888e17023b5b1e0f10fb8247c5a8`
+  - transitive `com.wgtunnel:backend-android:1.14.9` AAR SHA-256
+    `bf9419d7d72c4357f446af21c30e63ef05af53ccb08dd58b97e257119c4c99b7` and
+    `com.wgtunnel:hevtunnel:1.14.9` AAR SHA-256
+    `97e19bb52c95837609cf2b6f8c5ea8f9af51bc82f662a8dc2b4b798ce577097a`
+  - `gradle/libs.versions.toml`: `wgtunnel = "1.14.9"`. Kotlin 2.4.21 reads the artifacts'
+    metadata version 2.5.0 successfully.
+- **Embedded component licenses** (verified from WG Tunnel's `LICENSE`, `NOTICE`,
+  `core-src/LICENSES/*`, fork `LICENSE` files and POMs; full text in `LICENSES/`):
+  - WG Tunnel / parser / backend / backend-android / backend-android-jni / hevtunnel — **MIT**
+    (`LICENSES/MIT.txt`).
+  - amneziawg-go fork `github.com/wgtunnel/amneziawg-go/v3` — **MIT**; fork `LICENSE` says
+    Copyright (C) 2017-2025 WireGuard LLC; core `NOTICE` attributes upstream
+    `amnezia-vpn/amneziawg-go` MIT © AmneziaVPN and contributors.
+  - wireproxy-awg fork `github.com/wgtunnel/wireproxy-awg` — **ISC** (not 0BSD), Copyright (c)
+    2024 Wind Wong <me@windtfw.com> (`LICENSES/ISC.txt`); the license file's "provided that the
+    above copyright notice ... appear in all copies" is the ISC form.
+  - hev-socks5-tunnel — **MIT** © hev and contributors (`libhev-socks5-tunnel.so`).
+  - Tailscale-derived firewall/router + `tailscale/wf` — **BSD-3-Clause** © Tailscale Inc &
+    contributors (`LICENSES/BSD-3-Clause.txt`).
+  - Curve25519 (`parser`) — **Apache-2.0** (Southern Storm Software / WireGuard LLC; root
+    `LICENSE`).
+  - Other Go/Kotlin transitive deps (gVisor, `miekg/dns`, `golang.org/x/*` BSD-3; btree, ini,
+    libsu, commons-validator, ipaddress, kotlincrypto crypto-rand Apache-2.0; go-socks5, heredoc
+    MIT; etc.) — listed in `core/vpn/NOTICE` and the generated aboutLibraries list.
+- **Shipped native libs**: from the stock AARs, as-is: `libam-go.so`, `libam-quick.so`,
+  `libam.so`, `libhev-socks5-tunnel.so`; AARs publish `arm64-v8a`, `armeabi-v7a`, `x86`,
+  `x86_64`; the app's `ndk.abiFilters`/`splits.abi` keep only `arm64-v8a`, `armeabi-v7a`,
+  `x86_64` (no `x86` split; universal APK filtered too). Existing debug APK outputs verify
+  splits `app-armeabi-v7a`, `app-arm64-v8a`, `app-x86_64`, `app-universal`; 64-bit LOAD alignment
+  16 KB (`0x4000`) was checked on the built APK. No `libwg-go.so`, no `com.wireguard.*`, no
+  `GoBackend`, no WireGuard Android AAR (`app/proguard-rules.pro` has no WireGuard keep rule;
+  `VpnAppWiringTest` asserts these are gone).
+- **Manifest**: merged debug manifest contains the AAR's
+  `com.wgtunnel.backend.service.TunnelService` (special-use foreground service) and
+  `FOREGROUND_SERVICE_SPECIAL_USE`; the app's `tools:node="remove"` removes
+  `com.wgtunnel.backend.service.VpnService` and `VpnCompanionService`; no `BIND_VPN_SERVICE`
+  declaration remains (`accessNetworkState` is already in the manifest). `<service>` in
+  `:core:vpn`'s own manifest is only the non-exported `VpnActionReceiver` (a receiver).
+- **JNI gate**: `./gradlew verifyJniSymbols` scans `external fun` under `core/dictionary` and
+  `core/ocr` only (17 external functions checked); `:core:vpn`'s JNI surface is WG Tunnel's
+  Java/Kotlin `com.wgtunnel.backend` AAR, protected by the AARs' own consumer/ProGuard keep
+  rules (and `hevtunnel`'s `TproxyService` native keep), not by `verifyJniSymbols`. This is
+  documented, not faked.
+- **Upstream drift**: the feature has no upstream; a WG Tunnel bump is a version-catalog change
+  + re-check of the AAR hashes, manifest removals, proguard rules and licence notices. No
+  custom fork/relay/patched AAR is used. `:core:vpn` adds no stricter obligation to the combined
+  GPL-3.0-or-later distribution (still GPL because of `:core:dictionary`/`:core:ocr`).
+
+## 15. Tests and verified checks
+
+| Suite | Location | What it pins |
+|-------|----------|--------------|
+| `ConfigProcessorTest` | `core/vpn/src/test/kotlin/komikun/vpn/config/` | sanitizer warnings (hooks/apps/Reserved/unknown), Amnezia fields, structural invariants, no key leakage, DNS precedence (override > DoH > profile > NO_DNS), DoH literal bootstraps/fake DNS/no search domains, endpoint rewrite (IPv4 first/IPv6 bracket/ports/dedup/fail closed), MTU. |
+| `DohProviderCatalogTest` | `core/vpn/.../config` | all 12 `PREF_DOH_*` providers map to literal-bootstrap descriptors: unique ids, serverName/path/bootstrap IPv4+IPv6, DoH upstream URLs use only literal IPs (never the provider hostname as URL host), DoH transport + `serverName` + fake DNS. |
+| `VpnProfileRepositoryTest`, `ProfilePayloadFramingTest` | `core/vpn/.../profile` | import size cap, sanitize-first, encrypt/decrypt round-trip, blob rollback, rename/delete/active/readability, undecryptable typed failure, at-rest framing. |
+| `VpnPreferencesTest`, `RoutePolicyTest` | `core/vpn/.../{prefs,policy}` | preference keys/defaults/ranges/coercion, source/app/target/WebView/system-VPN decisions, target defaults/availability, fail-closed `NO_ACTIVE_PROFILE`. |
+| `VpnTunnelManagerTest`, `LeaseRegistryTest`, `TunnelReadinessPolicyTest` | `core/vpn/.../tunnel` | phases/generations, join/waiter timeout, on-demand gates, backoff/circuit/reset, user disconnect latch, feature off/on no auto-start, system-VPN policies, profile switch/config/network one-shot restarts, runtime loss, idle close max(idle,minHold), lease kinds/invalidation/count callback ordering, tracked handles, DoH supplier at start; only `Up.Healthy` counts as ready (null/down/starting/stopping/handshake failure are not ready). |
+| `ProxyEndpointStoreTest`, `HttpProxyProbeTest` | `core/vpn/.../{tunnel,routing}` | port allocation/validation/rotation generations, credential contract/no leakage, 407+Basic challenge and authenticated non-407 probe, timeouts/failures. |
+| `KunRoutedClientFactoryTest`, `ClientRouteSnapshotPolicyTest`, `LoopbackProxyAuthenticatorTest`, `RoutingTokenPolicyTest`, `KunTunnelLeaseInterceptorTest`, `EndpointNetworkRestartPolicyTest` | `core/vpn/.../routing` | explicit fixed proxy per generation, explicit snapshot route/token overriding gateway reads, DIRECT/FAIL guards, pool/cache behavior, idempotent reconfiguration, token rules (portGeneration only), interceptor order/forced failures/101/body release/tracked-handle cancel, stale credential refusal/retry cap/endpoint match, hostname-endpoint restart predicate; snapshot bounded retry on route/port-generation change, credential-rotation stability, fail-closed `ROUTE_CHANGED`/`UNSTABLE_TOKEN` when unsettled. |
+| `WebViewProxySessionManagerTest` | `core/vpn/.../routing` | Option C refcount, direct/proxy conflicts, unsupported/apply/clear failures, port rotation re-apply, session validity, cleanup rendezvous, FAIL route, close. |
+| `KunNetworkRoutingTest`, `KunScopedClientCacheTest` | `core/common/src/test/kotlin/komikun/network/` | seam install/uninstall/identity/no-op default, token-keyed cache rebuild/invalidate. |
+| `NetworkEgressWiringTest`, `VpnAppWiringTest`, `VpnTargetsAndClientsWiringTest`, `VpnBackupExclusionTest`, `VpnUiWiringTest` | `app/src/test/java/komikun/vpn/` | every egress site uses the seam/scopes, forbidden TUN-era APIs absent, only the driver touches `ProxyController`, install order/main process, manifest removals/permission, controller API, route generations, target/client wiring and `ClientBoundApi`, ExtensionManager force reload, reader/downloader leases, tracked handles, backup/restore prefix exclusion, UI/search/nav registration, failure mapping, import cap, only four toggles + disabled Drive, per-source `USE_VPN`/`DIRECT`, WebView gates/hidden Cloudflare, notification/string/parity checks. |
+
+Verified on this branch (host JVM builds; no Gradle run in this doc change):
+
+- `core:vpn` 249 tests, `core:common` 61, `core:ocr` 361, `core:dictionary` 422, `app` 1576 (1
+  pre-existing skip) — all pass; `assembleDebug` succeeds; APK splits are `arm64-v8a`,
+  `armeabi-v7a`, `x86_64`, `universal` with no `x86`; native libs `libam-go.so`, `libam-quick.so`,
+  `libam.so`, `libhev-socks5-tunnel.so`; 64-bit LOAD alignment `0x4000`; no `libwg-go` /
+  `com.wireguard`.
+- `verifyGplFree` passes (19 seam files); `verifyJniSymbols` passes (17 external functions);
+  merged debug manifest verified (no `VpnService`/`BIND_VPN_SERVICE`, `TunnelService` +
+  `FOREGROUND_SERVICE_SPECIAL_USE` present).
+
+**Device behavior is untested.** There is no emulator/instrumented run for this feature; the only
+instrumented test in the repo remains `OcrBakeArchiveTest` (device-only). The JVM tests never load
+the Android-ABI `.so`s, never run a real WebView, engine or network, and do not prove handover,
+DNS leak or proxy behavior on a device.
+
+## 16. Device validation matrix (merge blockers)
+
+Each item must be run on a real device/emulator (arm64 + x86_64 as available) before this feature
+is claimed device-verified; record the outcome per build:
+
+1. **DNS leak / Private DNS**: strict Private DNS on and off; profile with numeric DNS, numeric
+   override, and app DoH provider (Cloudflare/Google/Control D); verify tunnel traffic resolves
+   only through the selected resolver (no system DNS fallback), `NO_DNS` refuses start, DoH
+   bootstrap literals work, DoQ absent; direct traffic still uses OkHttp DoH/system DNS.
+2. **Cloudflare POST/XHR/cookie handoff**: a Cloudflare-protected source triggers the hidden
+   WebView, solves the challenge through the SOCKS5 override while the app is armed, returns
+   cookies to the OkHttp client, and fails closed on a `FAIL` tag/unsupported WebView.
+3. **Wi-Fi ↔ cellular handover + hostname endpoint**: a live hostname-endpoint tunnel restarts
+   once after the debounce and re-resolves on the new network; a numeric-endpoint tunnel does
+   not auto-restart; in-flight requests fail/retry safely; session/keep-alive leases survive.
+4. **DNS/MTU edit or profile switch while HTTP/2 keep-alive active**: old generation calls are
+   aborted (tracked handles), request leases invalidated, old tunnel stopped, pools evicted,
+   fresh credentials, no request replayed or downgraded; new calls use fresh client/token.
+5. **External app reaching the WebView loopback SOCKS port**: from another app with network
+   permission, attempt to connect to the SOCKS/HTTP ports while the tunnel is up; confirm the
+   HTTP port requires the rotating credentials and the SOCKS port is loopback-only/unauthenticated
+   as documented; confirm closure stops listeners.
+6. **WebRTC / QUIC / ServiceWorker leak checks**: WebView page attempts WebRTC/UDP and QUIC;
+   verify behavior matches the known caveats (UDP not proxied; QUIC disabled/fallback) and no
+   unexpected direct path opens; verify service worker/old sockets behavior.
+7. **Single tunnel / on-demand notification / background FGS / port / probe**: background
+   (app-swiped or idle) on-demand start, notification permission denied/DND, Android 14/15/16
+   FGS restrictions, port conflict/probe failure rotation to fresh ports (and client/source
+   regeneration), `PROXY_PORT_UNAVAILABLE`/`PROXY_PROBE_FAILED` fail closed.
+8. **Profile switch and credential rotation**: switch profiles while source/tracker/WebView
+   clients are live; verify old tunnel stops, credentials rotate, live authenticator answers the
+   new 407, stale credentials are refused (no replay), port generation stays stable unless
+   rotation occurs.
+9. **Source/global Direct ↔ tunnel source regeneration and cached clients**: flip master switch
+   and per-source mode; verify extensions/source map rebuild, `HttpSource` client cache,
+   trackers (`ClientBoundApi`), paging sources, Coil loader, audio/OCR/installer targets and
+   EHConfigurator all pick up the new token; no cached direct client leaks after arming and no
+   cached proxy client rides after direct.
+10. **Sync targets fail closed / background restrictions**: enable SyncYomi and WebDAV targets
+    and run sync with no active profile / a failing tunnel / background execution; verify
+    `NO_ACTIVE_PROFILE`/tunnel failure rather than direct fallback; default-direct sync works
+    while armed; background start restrictions surface typed errors.
+11. **Google Drive direct**: with the tunnel armed, run Google Drive sync and confirm the Drive
+    transport is not proxied (direct system network); the UI copy says direct only / not routed
+    through the tunnel and there is no app-side block in v1.
+12. **System VPN coexistence / double tunnel**: fake/real system VPN active with
+    `ALLOW_WITH_WARNING` (proxy rides above OS TUN; warning shown) and `BLOCK_WHEN_VPN_ACTIVE`
+    (start refused, live tunnel retired, no auto-restart); verify no `VpnService` slot or consent
+    is created by komi-kun.
+13. **`socks5://` accepted by WebView `ProxyController` or fail closed**: on old/new WebView
+    versions (supported/unsupported `PROXY_OVERRIDE`), verify `socks5://127.0.0.1:<port>` is
+    accepted and applied, or the UI blocks with `WEBVIEW_PROXY_UNAVAILABLE`/`WEBVIEW_PROXY_FAILED`
+    and never loads direct; verify process-wide override/refcount and direct/proxy conflict.
+14. **16 KB page loading**: on a 16 KB-page device/boot image, verify the WG Tunnel native libs
+    (`libam-go.so`, `libam.so`, `libam-quick.so`, `libhev-socks5-tunnel.so`) load and the tunnel
+    starts (APK alignment is 0x4000; device loader is the proof).
+15. **Profile import/paste/encryption/undecryptable**: SAF and paste at/over the 256 KiB cap,
+    malformed configs (no key material in errors/warnings), wg-quick/app-list/unsupported
+    warnings, rename/delete/active, keystore loss → `PROFILE_UNDECRYPTABLE` and re-import,
+    blob path outside backup, no decryptable config in backup/SyncYomi.
+16. **Process death**: kill the process while the tunnel is up; relaunch → `IDLE`, no auto
+    resume/connection, sticky `TunnelService` does not resurrect a tunnel, provider reinstalled
+    once per main process.
+17. **Notification permission / FGS Android 14/15/16**: POST_NOTIFICATIONS denied, DND, FGS
+    start restrictions (`ForegroundServiceStartNotAllowedException` wrapped as typed
+    `TUNNEL_ERROR`), Disconnect action works and latches `DOWN`.
+18. **Secondary process caveat**: the `:error_handler` process installs no provider and carries
+    no app traffic; verify no client/tunnel is built there and no `VpnHost` is constructed.
+19. **Unencrypted WebView loopback + local/private ranges**: WebView requests to localhost/private
+    IPs are proxied (no implicit bypass); WebView sockets opened before a route change may
+    survive (document/observe); process-wide override cleared after the last proxy WebView closes
+    and direct WebViews open only after a confirmed clear.
+
+## 17. Threat and leak model (honest)
+
+- This is an **app-level fail-closed proxy**, not an OS-wide kill switch. Other apps keep using
+  the system network; komi-kun's own direct-designated traffic (sources set `DIRECT`, sync
+  targets left default, Google Drive, WebView tunneling off, app-default when feature off) uses
+  the normal system path by design. WebViews whose route is direct are direct; a system VPN, if
+  present, still owns the OS default route (the proxy's engine runs above it under
+  `ALLOW_WITH_WARNING`, so double tunneling is possible).
+- **Localhost exposure**: the authenticated HTTP proxy and the unauthenticated SOCKS5 listener
+  are bound to `127.0.0.1`; any app on the device with network permission can connect to the
+  SOCKS port while the tunnel runs (and can attempt the HTTP port, which requires the rotating
+  credentials). This is documented in the UI and accepted for v1.
+- **Bootstrap DNS underlay**: hostname peer endpoints are resolved on the host/underlying network
+  before the engine starts (visible to the system resolver/ISP); numeric endpoints avoid this.
+  A network change re-resolves hostname endpoints through the old network's result until the
+  debounced restart completes.
+- **In-flight/old surfaces**: sockets opened before a route/override change, an override that
+  failed to apply or clear (kept fail-closed), WebRTC/UDP and QUIC fallback, and WebView engine
+  behavior are not perfectly enforceable by a userspace proxy; the device matrix covers them.
+- **Secrets**: configs, private keys, preshared keys, credentials and ciphertext never appear in
+  prefs/plain files/logs/notifications/backups; parse/cipher/resolver exceptions are never
+  chained into user-visible messages; the routing/auth/probe classes never stringify credentials.
+- **Backup/SyncYomi**: all `pref_vpn_` keys and all profile blobs are excluded from backup
+  creation, restore and cloud sync (`PreferenceBackupCreator`, `PreferenceRestorer`,
+  `VpnBackupExclusionTest`, `noBackupFilesDir`).
+- **No OS kill switch / no TUN**: raw sockets of other apps, OS-level routing, and the system VPN
+  slot are outside this feature's control; `VpnService`, `bindProcessToNetwork`,
+  `ProxySelector.setDefault`, `allowBypass` and `GoBackend` are deliberately absent and pinned
+  out by tests.

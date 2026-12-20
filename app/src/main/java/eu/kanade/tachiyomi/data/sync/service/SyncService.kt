@@ -15,6 +15,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.sync.normalizeHitomiIdentity
+import komikun.vpn.prefs.VpnPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -118,9 +119,11 @@ abstract class SyncService(
         // KUN -->
         // Merge only the local app preferences whose settings section is enabled; the remote list
         // still wins on conflicts and keeps its non-title preferences. With both sections off the
-        // remote list is returned untouched.
+        // remote list is returned without the device-local VPN keys.
+        val remotePreferences = remoteSyncData.backup?.backupPreferences.orEmpty()
+            .filterNot { it.key.startsWith(VpnPreferences.KEY_PREFIX) }
         val mergedPreferencesList = if (!syncSettings.appSettings && !syncSettings.sourceSettings) {
-            remoteSyncData.backup?.backupPreferences.orEmpty()
+            remotePreferences
         } else {
             mergePreferencesLists(
                 filterAppPreferencesBySections(
@@ -128,7 +131,7 @@ abstract class SyncService(
                     syncSettings.appSettings,
                     syncSettings.sourceSettings,
                 ),
-                remoteSyncData.backup?.backupPreferences,
+                remotePreferences,
             )
         }
         // KUN <--
@@ -699,8 +702,14 @@ abstract class SyncService(
         val logTag = "MergePreferences"
 
         // Create maps using key as the unique identifier
-        val localPreferencesMap = localPreferences?.associateBy { it.key } ?: emptyMap()
-        val remotePreferencesMap = remotePreferences?.associateBy { it.key } ?: emptyMap()
+        val localPreferencesMap = localPreferences
+            ?.filterNot { it.key.startsWith(VpnPreferences.KEY_PREFIX) }
+            ?.associateBy { it.key }
+            ?: emptyMap()
+        val remotePreferencesMap = remotePreferences
+            ?.filterNot { it.key.startsWith(VpnPreferences.KEY_PREFIX) }
+            ?.associateBy { it.key }
+            ?: emptyMap()
 
         logcat(LogPriority.DEBUG, logTag) {
             "Starting preferences merge. Local preferences: ${localPreferences?.size}, " +

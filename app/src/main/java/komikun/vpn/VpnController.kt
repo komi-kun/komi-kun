@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+package komikun.vpn
+
+import android.content.Context
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.network.NetworkPreferences
+import komikun.network.KunRouteTarget
+import komikun.vpn.android.VpnHost
+import komikun.vpn.policy.SystemVpnPolicy
+import komikun.vpn.prefs.SourceVpnMode
+import komikun.vpn.prefs.VpnPreferences
+import komikun.vpn.profile.ProfileImportResult
+import komikun.vpn.profile.VpnProfileMetadata
+import komikun.vpn.profile.VpnProfileRepository
+import komikun.vpn.tunnel.ProxyEndpoint
+import komikun.vpn.tunnel.VpnTunnelManager
+import komikun.vpn.tunnel.VpnTunnelState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import mihon.core.metro.AppCoroutineScope
+import tachiyomi.core.common.preference.PreferenceStore
+
+/**
+ * The app-facing controller of the in-app VPN feature: the single entry point the settings
+ * screens, the startup wiring and every feature caller go through. It owns the [VpnHost]
+ * (the whole Android feature graph + the process-wide [komikun.network.KunNetworkRoutingProvider])
+ * and translates user intents into host/manager calls.
+ *
+ * The tunnel is a userspace WireGuard proxy (WG Tunnel's loopback HTTP/SOCKS listeners): there is
+ * no OS-level VPN slot, no system consent flow and no VPN service lifecycle. Construction is
+ * graph-scoped ([SingleIn] over [AppScope]); [installRouting] is called once from `App.onCreate`
+ * — main process only.
+ */
+@SingleIn(AppScope::class)
+@Inject
+class VpnController(
+    context: Context,
+    preferenceStore: PreferenceStore,
+    @AppCoroutineScope appScope: CoroutineScope,
+    private val networkPreferences: NetworkPreferences,
+) {
+
+    /** The feature graph (manager, profiles, preferences) and the routing provider itself. */
+    val host: VpnHost = VpnHost(
+        context = context,
+        preferenceStore = preferenceStore,
+        notificationStrings = AndroidVpnNotificationStrings(context),
+        dohProviderId = { networkPreferences.dohProvider.get() },
+        appScope = appScope,
+    )
+
+    val preferences: VpnPreferences = host.preferences
+    val profiles: VpnProfileRepository = host.profiles
+    val manager: VpnTunnelManager = host.manager
+
+    /** Live tunnel state (phase, active profile, generation, last failure). */
+    val state: StateFlow<VpnTunnelState> = manager.state
+
+    /** Bumped when a route-affecting preference changes (app-default/source clients observe it). */
+    val routeGeneration: StateFlow<Long> = host.routeGeneration
+
+    /** Bumped when a change also affects the per-source route (master switch / source mode). */
+    val sourceRouteGeneration: StateFlow<Long> = host.sourceRouteGeneration
+
+    /** Whether an OS-level (system) VPN is currently connected, as observed by the feature host. */
+    val systemVpnActive: StateFlow<Boolean> = host.systemVpnActive
+
+    /** The current loopback proxy endpoint (listeners + credentials); null until allocated. */
+    val proxyEndpoint: StateFlow<ProxyEndpoint?> = host.proxyEndpoint
+
+    /**
+     * Starts the tunnel for the active profile, clearing the user-disconnect latch and the
+     * backoff/circuit state. Throws [komikun.vpn.model.VpnRouteException] (fail closed) when the
+     * start is refused; callers surface it.
+     */
+    suspend fun connect() {
+        withContext(Dispatchers.IO + NonCancellable) { manager.connect() }
+    }
+
+    /** Stops the tunnel and latches the explicit-user-disconnect state. */
+    suspend fun disconnect() {
+        withContext(Dispatchers.IO + NonCancellable) { manager.disconnect() }
+    }
+
+    /**
+     * Master switch. The new value is persisted FIRST, then the manager is told: disabling
+     * retires the tunnel and releases every lease; enabling deliberately does not auto-start
+     * anything (the next explicit connect / on-demand request starts it). Enabling/disabling
+     * changes both app-default and source routes, so both generations bump.
+     */
+    suspend fun setEnabled(enabled: Boolean) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            preferences.setEnabled(enabled)
+            if (enabled) {
+                manager.onFeatureEnabled()
+            } else {
+                manager.onFeatureDisabled()
+            }
+            host.notifyRoutingPolicyChanged(affectsSources = true)
+        }
+    }
+
+    /**
+     * Selects the active profile (null/blank clears it). While a tunnel is live the manager
+     * retires the old generation and starts the new profile; leases survive the switch.
+     */
+    suspend fun selectActiveProfile(profileId: String?) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            val old = profiles.activeProfileId().ifBlank { null }
+            profiles.setActive(profileId)
+            val new = profiles.activeProfileId().ifBlank { null }
+            if (old != new) {
+                manager.onActiveProfileChanged(old, new)
+            }
+        }
+    }
+
+    /**
+     * Deletes a profile (metadata + encrypted blob). Deleting the ACTIVE profile clears it and
+     * retires/restarts the tunnel accordingly, so no generation keeps serving a deleted config.
+     */
+    suspend fun deleteProfile(profileId: String): Boolean {
+        return withContext(Dispatchers.IO + NonCancellable) {
+            val old = profiles.activeProfileId().ifBlank { null }
+            val deleted = profiles.delete(profileId)
+            if (deleted && old != null && profiles.activeProfileId().isBlank()) {
+                manager.onActiveProfileChanged(old, null)
+            }
+            deleted
+        }
+    }
+
+    /** Renames a profile; throws [komikun.vpn.model.VpnProfileException] on an invalid name. */
+    fun renameProfile(profileId: String, name: String): Boolean =
+        profiles.rename(profileId, name)
+
+    /** Imports a WireGuard config (raw text); [displayName] overrides the inferred name. */
+    fun importConfig(rawText: String, displayName: String? = null): ProfileImportResult =
+        profiles.importConfig(rawText, displayName)
+
+    fun listProfiles(): List<VpnProfileMetadata> = profiles.list()
+
+    /** Whether the active profile's encrypted blob can be decrypted and parsed right now. */
+    fun isProfileReadable(id: String): Boolean = profiles.isReadable(id)
+
+    fun activeProfileId(): String = profiles.activeProfileId()
+
+    /** The source's routing mode ([SourceVpnMode.USE_VPN] unless explicitly direct). */
+    fun sourceMode(sourceId: Long): SourceVpnMode = preferences.sourceMode(sourceId)
+
+    /** Persists a source's routing mode and refreshes every source client's route generation. */
+    fun setSourceMode(sourceId: Long, mode: SourceVpnMode) {
+        preferences.setSourceMode(sourceId, mode)
+        host.notifyRoutingPolicyChanged(affectsSources = true)
+    }
+
+    /** Whether [target]'s traffic tunnels when the feature is on and a profile is active. */
+    fun isTargetTunnelEnabled(target: KunRouteTarget): Boolean =
+        preferences.isTargetTunnelEnabled(target)
+
+    /**
+     * Persists a target's tunnel toggle and refreshes app-default clients. Per-target clients
+     * (sync, OCR models, audio, uploaders, Discord) resolve their own target route per request.
+     */
+    fun setTargetTunnelEnabled(target: KunRouteTarget, enabled: Boolean) {
+        preferences.setTargetTunnelEnabled(target, enabled)
+        host.notifyRoutingPolicyChanged(affectsSources = false)
+    }
+
+    /** Whether WebView traffic rides the tunnel when it is up. */
+    fun webViewTunneling(): Boolean = preferences.isWebViewTunneling()
+
+    /** Persists the WebView tunneling switch and refreshes app-default clients. */
+    fun setWebViewTunneling(enabled: Boolean) {
+        preferences.setWebViewTunneling(enabled)
+        host.notifyRoutingPolicyChanged(affectsSources = false)
+    }
+
+    /** Persists the numeric DNS override and restarts a live tunnel with the new config. */
+    suspend fun setDnsOverride(value: String) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            preferences.dnsOverride.set(value.trim())
+            manager.onProfileConfigChanged()
+        }
+    }
+
+    /** Persists the MTU override and restarts a live tunnel with the new config. */
+    suspend fun setMtuOverride(value: Int) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            preferences.setMtuOverride(value)
+            manager.onProfileConfigChanged()
+        }
+    }
+
+    /** Persists the system-VPN policy and applies it to the current system-VPN state. */
+    suspend fun setSystemVpnPolicy(policy: SystemVpnPolicy) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            preferences.setSystemVpnPolicy(policy)
+            manager.onSystemVpnChanged(systemVpnActive.value)
+        }
+    }
+
+    /** Whether on-demand starts are allowed (the tunnel still never auto-starts on enable). */
+    fun setOnDemand(enabled: Boolean) {
+        preferences.setOnDemand(enabled)
+    }
+
+    fun setIdleTimeoutSeconds(value: Int) {
+        preferences.setIdleTimeoutSeconds(value)
+    }
+
+    fun setMinHoldSeconds(value: Int) {
+        preferences.setMinHoldSeconds(value)
+    }
+
+    /** Registers the host as the process-wide routing provider. Idempotent. */
+    fun installRouting() {
+        host.installRouting()
+    }
+}

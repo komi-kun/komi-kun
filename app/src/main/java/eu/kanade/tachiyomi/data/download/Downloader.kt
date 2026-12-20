@@ -26,6 +26,8 @@ import exh.source.isEhBasedSource
 import exh.util.DataSaver
 import exh.util.DataSaver.Companion.getImage
 import komikun.download.DownloadLifecyclePolicy
+import komikun.network.KunNetworkRouting
+import komikun.network.KunSessionLeaseType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -257,6 +259,26 @@ class Downloader(
             // cancelable, so a job canceled while waiting still finishes after the one before it.
             withContext(NonCancellable) { previousJob?.join() }
             val owner = coroutineContext.job
+
+            // KUN -->
+            // In-app VPN: the whole batch holds a cheap keep-alive lease (it accounts download
+            // activity but never starts the tunnel and never throws). Direct-source downloads do
+            // not open a tunnel; the per-request routing interceptors decide each request's route.
+            // Acquisition is suspend, so a stop/clear/restart that lands while it is suspended
+            // must not leak the lease.
+            val lease = runCatching {
+                KunNetworkRouting.acquireKeepAliveLease(KunSessionLeaseType.DOWNLOAD_BATCH)
+            }.getOrNull()
+            if (lease != null) {
+                if (!owner.isActive) {
+                    lease.close()
+                    return@launch
+                }
+                // Any completion — normal finish, cancel or failure — releases the lease; close()
+                // is synchronous and idempotent.
+                owner.invokeOnCompletion { lease.close() }
+            }
+            // KUN <--
 
             val activeDownloadsFlow = combine(
                 queueState,

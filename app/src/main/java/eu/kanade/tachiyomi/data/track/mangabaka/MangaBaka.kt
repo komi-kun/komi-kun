@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.mangabaka.dto.MangaBakaOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
@@ -18,7 +19,11 @@ class MangaBaka(id: Long) : BaseTracker(id, "MangaBaka"), DeletableTracker {
     private val json: Json by injectLazy()
 
     private val interceptor by lazy { MangaBakaInterceptor(this) }
-    private val api by lazy { MangaBakaApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<MangaBakaApi>()
+    private val api: MangaBakaApi
+        get() = apiCache.get(client) { MangaBakaApi(id, it, interceptor) }
+    // KUN <--
 
     override val supportsReadingDates: Boolean = true
     override val supportsPrivateTracking: Boolean = true

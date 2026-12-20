@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+// KUN -->
+// **Network-egress wiring guards — source-level, not behavioural tests.**
+//
+// The in-app VPN hook (komikun.network.KunNetworkRouting) must be attached at every OkHttp
+// client-creation site with a v1 scope: AppDefault for app-wide clients (NetworkHelper,
+// EH configurator), named Target scopes for Discord/dictionary audio/sync, a lazily-resolved
+// Source scope for catalogue sources (HttpSource), and a session lease held for the whole
+// Discord websocket. The tunnel is a userspace proxy: no site may use an OS-level VPN service, a
+// TUN slot, process-wide network binding, or a global proxy selector. These guards pin the
+// wiring, not the runtime behaviour (the latter lives in :core:vpn's own tests).
+// KUN <--
+package komikun.vpn
+
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
+import java.io.File
+
+/**
+ * Source-level wiring checks for the in-app VPN egress hook ([komikun.network.KunNetworkRouting]):
+ * every OkHttp client-creation site must attach the routing hook with the v1 scope, the sync
+ * services must use their named target scopes, the Discord websocket must hold a session lease
+ * before opening, and no site may bypass OkHttp with a forbidden network-binding API or the
+ * removed TUN-era entry points.
+ */
+class NetworkEgressWiringTest {
+
+    // Paths are relative to the app module's working directory.
+    private fun app(path: String): String = File("src/main/java/$path").readText()
+
+    private fun coreCommon(path: String): String =
+        File("../core/common/src/main/kotlin/$path").readText()
+
+    private fun sourceApi(path: String): String =
+        File("../source-api/src/main/kotlin/$path").readText()
+
+    private fun coreDictionary(path: String): String =
+        File("../core/dictionary/src/main/java/$path").readText()
+
+    private val egressRoots: List<File> = listOf(
+        File("src/main"),
+        File("../core/common/src/main"),
+        File("../core/vpn/src/main"),
+        File("../core/dictionary/src/main"),
+        File("../source-api/src/main"),
+        File("../core/ocr/src/main"),
+    )
+
+    private fun productionSources(): List<File> {
+        val files = mutableListOf<File>()
+        for (root in egressRoots) {
+            check(root.isDirectory) { "missing egress root: ${root.path}" }
+            root.walkTopDown()
+                .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+                .forEach { files += it }
+        }
+        check(files.isNotEmpty()) { "no production sources were scanned" }
+        return files
+    }
+
+    @Test
+    fun `NetworkHelper routes clients through the hook after the DoH setup`() {
+        val source = coreCommon("eu/kanade/tachiyomi/network/NetworkHelper.kt")
+        // Every builder stack applies the scope's routing hook as its last step; the
+        // app-default cache scopes AppDefault traffic.
+        source shouldContainSource """KunNetworkRouting\.scopeClient\(\s*builder,\s*scope\s*\)"""
+        source shouldContainSource """KunScopedClientCache\(KunRouteScope\.AppDefault\)"""
+        // The hook must stay after the DoH provider selection: both direct and proxy routes
+        // build on the selected DNS.
+        val doh = source.indexOf("PREF_DOH_SHECAN")
+        val hook = source.indexOf("KunNetworkRouting.scopeClient")
+        check(doh >= 0) { "missing DoH setup in NetworkHelper" }
+        check(hook > doh) { "the routing hook must come after the DoH setup" }
+    }
+
+    @Test
+    fun `HttpSource scopes every source client with a lazily-resolved source id`() {
+        val source = sourceApi("eu/kanade/tachiyomi/source/online/HttpSource.kt")
+        // The scope must resolve `id` only at request time: `network` can build a client before a
+        // subclass initializes name/lang (which `id` is derived from), so nothing may read `id`
+        // eagerly here.
+        source shouldContainSource
+            """private\s+val\s+vpnRoutingScope:\s*KunRouteScope\.Source\s+by\s+lazy\s*\{\s*KunRouteScope\.Source\s*\{\s*id\s*\}\s*\}"""
+        // The source client is generation-aware (rebuilt when the source's routing token moves)
+        // and built through NetworkHelper's scoped factory with that source scope.
+        source shouldContainSource """KunNetworkRouting\.routingToken\(scope\)"""
+        source shouldContainSource """network\.scopedClient\(scope\)"""
+    }
+
+    @Test
+    fun `sync clients are scoped to their named targets, never DirectOnly`() {
+        val syncHttp = app("eu/kanade/tachiyomi/data/sync/service/SyncHttp.kt")
+        syncHttp shouldContainSource
+            """KunRouteScope\.Target\(\s*KunRouteTarget\.SYNC_(?:YOMI|WEBDAV)\s*\)"""
+
+        val syncYomi = app("eu/kanade/tachiyomi/data/sync/service/SyncYomiSyncService.kt")
+        syncYomi shouldContainSource
+            """KunRouteScope\.Target\(\s*KunRouteTarget\.SYNC_(?:YOMI|WEBDAV)\s*\)"""
+
+        val webdav = app("eu/kanade/tachiyomi/data/sync/service/WebDavSyncService.kt")
+        webdav shouldContainSource
+            """KunRouteScope\.Target\(\s*KunRouteTarget\.SYNC_WEBDAV\s*\)"""
+    }
+
+    @Test
+    fun `app-default outliers route through a generation-aware scoped cache`() {
+        val eh = app("exh/uconfig/EHConfigurator.kt")
+        eh shouldContainSource """KunScopedClientCache\("""
+        eh shouldContainSource """KunRouteScope\."""
+
+        val audio = coreDictionary("mihon/core/dictionary/audio/OkHttpAudioHttp.kt")
+        audio shouldContainSource """KunScopedClientCache\("""
+        audio shouldContainSource """KunRouteScope\."""
+    }
+
+    @Test
+    fun `Discord websocket opens only under a session lease and releases it on every teardown`() {
+        val source = app("eu/kanade/tachiyomi/data/connections/discord/DiscordWebsocket.kt")
+        // The socket's client is a generation-aware cache in the Discord RPC target scope.
+        source shouldContainSource """KunScopedClientCache\("""
+        source shouldContainSource
+            """KunRouteScope\.Target\(\s*KunRouteTarget\.DISCORD_RPC\s*\)"""
+        // The socket must never be opened eagerly (field initializer/constructor): lease
+        // acquisition is suspend, so opening can only happen inside a suspend function.
+        source shouldNotContainSource """(val|var)\s+webSocket\s*:\s*WebSocket\??\s*=\s*client\.newWebSocket"""
+        // Exactly one socket-opening call site, inside ensureConnected, after the lease.
+        Regex("""client\.newWebSocket""").findAll(source).count() shouldBe 1
+        val ensure = functionBody(source, "private suspend fun ensureConnected()")
+        ensure shouldContainSource """acquireSessionLease\(\s*KunSessionLeaseType\.WEBSOCKET\s*\)"""
+        ensure shouldContainSource """client\.newWebSocket\(request,\s*Listener\(\)\)"""
+        check(ensure.indexOf("acquireSessionLease") < ensure.indexOf("client.newWebSocket")) {
+            "the session lease must be acquired before the socket opens"
+        }
+        // The lease+socket install and a losing race against close() are handled atomically:
+        // closed/concurrent-winner cannot leave the socket or lease open after the loser exits.
+        ensure shouldContainSource """val\s+installed\s*=\s*synchronized\(stateLock\)"""
+        ensure shouldContainSource
+            """if\s*\(!installed\)\s*\{[\s\S]{0,150}socket\.cancel\(\)[\s\S]{0,100}lease\.close\(\)"""
+        // sendActivity opens the socket under the lease before waiting for/sending anything.
+        val sendActivity = functionBody(source, "override suspend fun sendActivity(")
+        val ensureAt = sendActivity.indexOf("ensureConnected()")
+        val timeoutAt = sendActivity.indexOf("withTimeout")
+        check(ensureAt >= 0) { "sendActivity must open the socket via ensureConnected" }
+        check(timeoutAt > ensureAt) { "ensureConnected must run before the connection wait" }
+        // close() detaches socket/lease and marks the instance closed under the state lock.
+        val close = functionBody(source, "override fun close()")
+        close shouldContainSource """synchronized\(stateLock\)"""
+        close shouldContainSource """closed\s*=\s*true"""
+        close shouldContainSource """sessionLease\s*=\s*null"""
+        close shouldContainSource """lease\?\.close\(\)"""
+        // onFailure releases the failed socket's lease and reopens under a fresh one, never
+        // opening a socket synchronously (fail closed when the lease cannot be acquired).
+        val onFailure = functionBody(source, "override fun onFailure(")
+        onFailure shouldContainSource """clearFailedSocket\(webSocket\)"""
+        onFailure shouldContainSource """launch\s*\{[\s\S]*?ensureConnected\(\)"""
+        onFailure shouldNotContainSource """client\.newWebSocket"""
+    }
+
+    @Test
+    fun `no network site bypasses OkHttp with a forbidden or removed TUN-era API`() {
+        val banned = Regex(
+            listOf(
+                "android\\.net\\.VpnService",
+                "VpnService\\.prepare\\s*\\(",
+                "bindProcessToNetwork",
+                "ProxySelector\\.setDefault",
+                "withConnectionPool",
+                "java\\.net\\.HttpURLConnection",
+                "java\\.net\\.URLConnection",
+                "\\.openConnection\\s*\\(",
+                "KunRouteScope\\.DirectOnly",
+                "webViewBlockReason",
+                "directTransportBlockReason",
+                "allowBypass",
+                "GoBackend",
+                "libwg-go",
+            ).joinToString("|"),
+        )
+        for (file in productionSources()) {
+            val hit = banned.find(file.readText())
+            if (hit != null) {
+                fail("${file.path} uses a forbidden or removed API: ${hit.value}")
+            }
+        }
+    }
+
+    @Test
+    fun `only the core VPN WebView proxy driver touches ProxyController`() {
+        val allowedFile = "core/vpn/src/main/java/komikun/vpn/android/AndroidWebViewProxyDriver.kt"
+        val proxyControllerUse = Regex(
+            """ProxyController\s*\.|import\s+androidx\.webkit\.ProxyController""",
+        )
+        var allowedHits = 0
+        for (file in productionSources()) {
+            if (!proxyControllerUse.containsMatchIn(file.readText())) continue
+            val path = file.invariantSeparatorsPath
+            if (path.endsWith(allowedFile)) {
+                allowedHits++
+            } else {
+                fail("${file.path} uses ProxyController; only $allowedFile may")
+            }
+        }
+        check(allowedHits == 1) {
+            "expected the WebView proxy driver to use ProxyController exactly once as a file"
+        }
+    }
+
+    private fun functionBody(source: String, signature: String): String {
+        val start = source.indexOf(signature)
+        check(start >= 0) { "missing declaration: $signature" }
+        val open = source.indexOf('{', start)
+        check(open > start) { "no block for: $signature" }
+        return balanced(source, open)
+    }
+
+    private fun balanced(source: String, open: Int): String {
+        val openChar = source[open]
+        val closeChar = when (openChar) {
+            '(' -> ')'
+            '{' -> '}'
+            else -> error("unexpected opening character: $openChar")
+        }
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                openChar -> depth++
+                closeChar -> {
+                    depth--
+                    if (depth == 0) return source.substring(open, i + 1)
+                }
+            }
+        }
+        error("unterminated block starting at $open")
+    }
+}
+
+private infix fun String.shouldContainSource(pattern: String) {
+    if (!Regex(pattern).containsMatchIn(this)) {
+        fail("expected the source to contain /$pattern/")
+    }
+}
+
+private infix fun String.shouldNotContainSource(pattern: String) {
+    if (Regex(pattern).containsMatchIn(this)) {
+        fail("expected the source not to contain /$pattern/")
+    }
+}

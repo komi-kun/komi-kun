@@ -113,7 +113,10 @@ abstract class TrackerRecommendationPagingSource(
     private val getTracks: GetTracks by injectLazy()
 
     protected val trackerManager: TrackerManager by injectLazy()
-    protected val client by lazy { Injekt.get<NetworkHelper>().client }
+    // KUN --> Generation-aware app-default client getter (not captured once by a lazy).
+    protected val client: okhttp3.OkHttpClient
+        get() = Injekt.get<NetworkHelper>().client
+    // KUN <--
     protected val json by injectLazy<Json>()
 
     /**

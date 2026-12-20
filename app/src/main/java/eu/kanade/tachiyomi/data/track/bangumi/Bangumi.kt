@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.bangumi.dto.BGMOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
@@ -18,7 +19,11 @@ class Bangumi(id: Long) : BaseTracker(id, "Bangumi") {
 
     private val interceptor by lazy { BangumiInterceptor(this) }
 
-    private val api by lazy { BangumiApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<BangumiApi>()
+    private val api: BangumiApi
+        get() = apiCache.get(client) { BangumiApi(id, it, interceptor) }
+    // KUN <--
 
     override val supportsPrivateTracking: Boolean = true
 

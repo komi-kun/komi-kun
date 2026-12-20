@@ -21,12 +21,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,9 @@ import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.vpn.webview.VpnWebViewBlockedPane
+import komikun.vpn.webview.VpnWebViewLoadingPane
+import komikun.vpn.webview.rememberVpnWebViewGate
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.icons.materialsymbols.MaterialSymbols
@@ -83,8 +88,18 @@ fun WebViewScreenContent(
     onClearCookies: (String) -> Unit,
     headers: Map<String, String> = emptyMap(),
     onUrlChange: (String) -> Unit = {},
+    sourceId: Long? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
+
+    // KUN -->
+    // In-app VPN Option C: the WebView proxy session is acquired before any WebView is mounted;
+    // null means loading or blocked (the WebView is removed and its retained instances stopped
+    // and destroyed below).
+    val vpnGate = rememberVpnWebViewGate(sourceId)
+    val webViewSession = vpnGate.session
+    val vpnAllowed = webViewSession != null
+    // KUN <--
 
     val windowStack = remember {
         mutableStateListOf(
@@ -114,7 +129,41 @@ fun WebViewScreenContent(
 
     val headersHost = remember { url.toUri().host }
 
-    val webClient = remember {
+    // KUN -->
+    // The screen keeps WebViews in `windowStack` for popup windows and tab retention. When the
+    // VPN gate leaves the allowed state, every retained WebView must stop loading AND be
+    // destroyed (removing the composable alone only detaches the view), otherwise page JS/XHR
+    // could keep using the dead/direct network. Destruction is idempotent across the composable
+    // disposal and this sweep.
+    val vpnAllowedNow = rememberUpdatedState(vpnAllowed)
+    val destroyedWebViews = remember { java.util.IdentityHashMap<WebView, Boolean>() }
+    fun destroyWebViewOnce(view: WebView) {
+        if (destroyedWebViews.put(view, true) == null) {
+            runCatching { view.stopLoading() }
+            runCatching { view.destroy() }
+        }
+    }
+    fun stopRetainedWebViews() {
+        windowStack.forEach { window ->
+            val webView = window.webView ?: return@forEach
+            val lastUrl = window.state.lastLoadedUrl ?: currentUrl
+            window.webView = null
+            destroyWebViewOnce(webView)
+            // Preserve the page target so a later retry reloads instead of showing a blank view.
+            window.state.content = WebContent.Url(lastUrl, headers)
+        }
+    }
+    LaunchedEffect(vpnAllowed) {
+        if (!vpnAllowed) stopRetainedWebViews()
+    }
+    // KUN <--
+
+    // KUN -->
+    // Option C: the client is keyed to the held session and swallows navigation when it is
+    // absent or no longer valid.
+    val webClient = remember(webViewSession) {
+        val session = webViewSession
+        // KUN <--
         object : AccompanistWebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
@@ -149,6 +198,13 @@ fun WebViewScreenContent(
                 request: WebResourceRequest?,
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
+
+                // KUN -->
+                // In-app VPN Option C: the session is single-use; once it is invalid (tunnel
+                // retired, route changed, port rotated) or absent, no navigation may load — fail
+                // closed by swallowing every request (the WebView is also unmounted).
+                if (session == null || !session.isValid) return true
+                // KUN <--
 
                 // Ignore intents urls
                 if (url.startsWith("intent://")) return true
@@ -351,57 +407,92 @@ fun WebViewScreenContent(
             }
         },
     ) { contentPadding ->
-        // We need to key the WebView composable to the window object since simply updating the WebView composable will
-        // not cause it to re-invoke the WebView factory and render the new current window's WebView. This lets us
-        // completely reset the WebView composable when the current window switches.
-        key(currentWindow) {
-            WebView(
-                state = currentWindow.state,
+        // KUN -->
+        // In-app VPN Option C: no WebView composable is created while the session is loading or
+        // blocked; the retained WebViews were swept/destroyed above, and navigation is also
+        // swallowed client-side when the session is invalid (fail closed).
+        when {
+            vpnGate.isLoading -> VpnWebViewLoadingPane(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(contentPadding),
-                navigator = navigator,
-                onCreated = { webView ->
-                    webView.setDefaultSettings()
-
-                    // Debug mode (chrome://inspect/#devices)
-                    if (isDebugBuildType &&
-                        0 != webView.context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE
-                    ) {
-                        WebView.setWebContentsDebuggingEnabled(true)
-                    }
-
-                    // KMK -->
-                    // toWebViewHeaders keeps the source's own casing, usually "User-Agent"
-                    val userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-                    webView.setUserAgent(userAgent ?: defaultUserAgentProvider())
-                    // KMK <--
-                },
-                onDispose = { webView ->
-                    val window = windowStack.find { it.webView == webView }
-                    if (window == null) {
-                        // If we couldn't find any window on the stack that owns this WebView, it means that we can
-                        // safely dispose of it because the window containing it has been closed.
-                        webView.destroy()
-                    } else {
-                        // The composable is being disposed but the WebView object is not.
-                        // When the WebView element is recomposed, we will want the WebView to resume from its state
-                        // before it was unmounted, we won't want it to reset back to its original target.
-                        window.state.content = WebContent.NavigatorOnly
-                    }
-                },
-                client = webClient,
-                chromeClient = webChromeClient,
-                factory = { context ->
-                    currentWindow.webView
-                        ?: WebView(context).also { webView ->
-                            currentWindow.webView = webView
-                            currentWindow.popupMessage?.let {
-                                initializePopup(webView, it)
-                            }
-                        }
-                },
             )
+            webViewSession == null -> VpnWebViewBlockedPane(
+                failureCode = vpnGate.failureCode,
+                onRetry = vpnGate::retry,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+            )
+            else -> {
+                // We need to key the WebView composable to the window object since simply updating the WebView composable will
+                // not cause it to re-invoke the WebView factory and render the new current window's WebView. This lets us
+                // completely reset the WebView composable when the current window switches.
+                key(currentWindow) {
+                    WebView(
+                        state = currentWindow.state,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(contentPadding),
+                        navigator = navigator,
+                        onCreated = { webView ->
+                            webView.setDefaultSettings()
+
+                            // Debug mode (chrome://inspect/#devices)
+                            if (isDebugBuildType &&
+                                0 != webView.context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE
+                            ) {
+                                WebView.setWebContentsDebuggingEnabled(true)
+                            }
+
+                            // KMK -->
+                            // toWebViewHeaders keeps the source's own casing, usually "User-Agent"
+                            val userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                            webView.setUserAgent(userAgent ?: defaultUserAgentProvider())
+                            // KMK <--
+                        },
+                        onDispose = { webView ->
+                            // KUN -->
+                            if (!vpnAllowedNow.value) {
+                                val window = windowStack.find { it.webView == webView }
+                                if (window != null) {
+                                    val lastUrl = window.state.lastLoadedUrl ?: currentUrl
+                                    window.webView = null
+                                    destroyWebViewOnce(webView)
+                                    window.state.content = WebContent.Url(lastUrl, headers)
+                                } else {
+                                    destroyWebViewOnce(webView)
+                                }
+                            } else {
+                                val window = windowStack.find { it.webView == webView }
+                                if (window == null) {
+                                    // If we couldn't find any window on the stack that owns this WebView, it means that we can
+                                    // safely dispose of it because the window containing it has been closed.
+                                    webView.destroy()
+                                } else {
+                                    // The composable is being disposed but the WebView object is not.
+                                    // When the WebView element is recomposed, we will want the WebView to resume from its state
+                                    // before it was unmounted, we won't want it to reset back to its original target.
+                                    window.state.content = WebContent.NavigatorOnly
+                                }
+                            }
+                            // KUN <--
+                        },
+                        client = webClient,
+                        chromeClient = webChromeClient,
+                        factory = { context ->
+                            currentWindow.webView
+                                ?: WebView(context).also { webView ->
+                                    currentWindow.webView = webView
+                                    currentWindow.popupMessage?.let {
+                                        initializePopup(webView, it)
+                                    }
+                                }
+                        },
+                    )
+                }
+            }
         }
+        // KUN <--
     }
 }

@@ -16,6 +16,8 @@ import eu.kanade.tachiyomi.source.model.SManga
 import exh.log.maybeInjectEHLogger
 import exh.pref.DelegateSourcePreferences
 import exh.source.DelegatedHttpSource
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRouteScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.InternalCoroutinesApi
@@ -52,10 +54,9 @@ abstract class HttpSource : CatalogueSource {
         // KUN <--
         object : NetworkHelper(scope, Injekt.get<Application>(), Injekt.get()) {
             override val client: OkHttpClient
-                get() = delegate?.networkHttpClient ?: network.client
-                    .newBuilder()
-                    .maybeInjectEHLogger()
-                    .build()
+                // KUN -->
+                get() = delegate?.networkHttpClient ?: sourceClient(vpnRoutingScope)
+            // KUN <--
 
             @Deprecated("The regular client handles Cloudflare by default")
             override val cloudflareClient: OkHttpClient
@@ -66,6 +67,33 @@ abstract class HttpSource : CatalogueSource {
         }
     }
     // SY <--
+
+    // KUN -->
+    // In-app VPN routing scope for this source's own HTTP traffic. The scope resolves the source
+    // id lazily at request time: `id` is generated from `name`/`lang`, and the `network` lazy can
+    // build a client before a subclass initializes those, so nothing here may read `id` eagerly.
+    // Private, so the public/extension ABI is unchanged.
+    private val vpnRoutingScope: KunRouteScope.Source by lazy { KunRouteScope.Source { id } }
+
+    // The source's own generation-aware client: cached per routing token and rebuilt (through
+    // NetworkHelper.scopedClient, which applies the source scope last) when that token changes.
+    // Private, so the extension ABI is unchanged.
+    private val sourceClientLock = Any()
+
+    @Volatile
+    private var sourceClientCache: Pair<Long, OkHttpClient>? = null
+
+    private fun sourceClient(scope: KunRouteScope): OkHttpClient {
+        val token = KunNetworkRouting.routingToken(scope)
+        sourceClientCache?.takeIf { it.first == token }?.let { return it.second }
+        synchronized(sourceClientLock) {
+            sourceClientCache?.takeIf { it.first == token }?.let { return it.second }
+            val built = network.scopedClient(scope) { maybeInjectEHLogger() }
+            sourceClientCache = token to built
+            return built
+        }
+    }
+    // KUN <--
 
     /**
      * Base url of the website without the trailing slash, like: http://mysite.com

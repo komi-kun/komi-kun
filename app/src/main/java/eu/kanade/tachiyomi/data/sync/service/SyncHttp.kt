@@ -1,6 +1,9 @@
 package eu.kanade.tachiyomi.data.sync.service
 
 import eu.kanade.tachiyomi.network.await
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRouteScope
+import komikun.network.KunRouteTarget
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -34,15 +37,32 @@ private const val SERVER_STATUS_ERRORS_TO = 599
 
 private val RETRY_DELAYS = listOf(5.seconds, 20.seconds)
 
+// KUN -->
 /**
- * The client every SyncYomi request of one run shares, so the dispatcher and the connection pool are
- * reused instead of a fresh client (and pool) being built per call.
+ * The bare SyncYomi builder (timeouts only). Callers that need a generation-aware client install
+ * it into a [komikun.network.KunScopedClientCache] whose factory returns this builder; the cache
+ * applies [KunNetworkRouting.scopeClient] as the last step.
  */
-internal fun buildSyncClient(connectTimeout: Duration, requestTimeout: Duration): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(connectTimeout)
-    .readTimeout(requestTimeout)
-    .writeTimeout(requestTimeout)
-    .build()
+internal fun buildSyncClientBuilder(connectTimeout: Duration, requestTimeout: Duration): OkHttpClient.Builder =
+    OkHttpClient.Builder()
+        .connectTimeout(connectTimeout)
+        .readTimeout(requestTimeout)
+        .writeTimeout(requestTimeout)
+
+/**
+ * SyncYomi is a named VPN route target, so its client is scoped as such and follows the target
+ * toggle: default direct (no proxy, no tunnel lease); with the toggle on it uses the authenticated
+ * loopback proxy and fails closed when the tunnel cannot be acquired. No-op while no routing
+ * provider is installed.
+ */
+internal fun buildSyncClient(connectTimeout: Duration, requestTimeout: Duration): OkHttpClient {
+    val builder = buildSyncClientBuilder(connectTimeout, requestTimeout)
+    return KunNetworkRouting.scopeClient(
+        builder,
+        KunRouteScope.Target(KunRouteTarget.SYNC_YOMI),
+    ).build()
+}
+// KUN <--
 
 /** One answer of [RetryingHttp], read into memory so the caller owns it after the call is closed. */
 internal class HttpAnswer(

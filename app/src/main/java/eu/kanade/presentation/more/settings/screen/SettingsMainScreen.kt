@@ -32,6 +32,7 @@ import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
 import exh.assets.EhAssets
 import exh.assets.ehassets.EhLogo
 import exh.assets.ehassets.MangadexLogo
+import komikun.vpn.ui.SettingsVpnScreen
 import kotlinx.serialization.Serializable
 import mihon.core.navigation.AboutRoute
 import mihon.core.navigation.LocalNavigator
@@ -45,6 +46,7 @@ import mihon.icons.materialsymbols.rounded.Download
 import mihon.icons.materialsymbols.rounded.Explore
 import mihon.icons.materialsymbols.rounded.Info
 import mihon.icons.materialsymbols.rounded.Link
+import mihon.icons.materialsymbols.rounded.MobileLockPortrait
 import mihon.icons.materialsymbols.rounded.Palette
 import mihon.icons.materialsymbols.rounded.Search
 import mihon.icons.materialsymbols.rounded.Security
@@ -265,6 +267,12 @@ data object SettingsMainScreen : NavKey {
             subtitleRes = KUNMR.strings.pref_ocr_summary,
             icon = MaterialSymbols.AutoMirroredRounded.ChromeReaderMode,
             screen = SettingsOcrScreen,
+        ),
+        Item(
+            titleRes = KUNMR.strings.pref_category_vpn,
+            subtitleRes = KUNMR.strings.pref_vpn_summary,
+            icon = MaterialSymbols.Rounded.MobileLockPortrait,
+            screen = SettingsVpnScreen,
         ),
         // KUN <--
         // SY -->

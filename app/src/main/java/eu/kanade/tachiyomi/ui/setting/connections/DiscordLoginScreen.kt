@@ -42,6 +42,8 @@ import eu.kanade.tachiyomi.data.connections.discord.DiscordAccount
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.vpn.webview.VpnWebViewBlockedScreen
+import komikun.vpn.webview.rememberVpnWebViewGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +56,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.screens.LoadingScreen
 
 private const val DISCORD_DOMAIN = "https://discord.com"
 private const val DISCORD_LOGIN_URL = "$DISCORD_DOMAIN/login"
@@ -64,15 +67,38 @@ private const val JS_TOKEN_ERROR = "error"
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun DiscordLoginScreen() {
-    val state = rememberWebViewState(url = DISCORD_LOGIN_URL)
     val navigator = LocalNavigator.current
+    // KUN -->
+    // In-app VPN Option C: acquire the app-wide WebView proxy session BEFORE rememberWebViewState
+    // / WebView creation. Loading shows a spinner; a blocked/failed route shows the fail-closed
+    // screen and no login WebView is mounted or loaded. The gate watches the session's validity
+    // on controller state/route changes and the client swallows navigation when invalid.
+    val vpnGate = rememberVpnWebViewGate(sourceId = null)
+    val vpnSession = vpnGate.session
+    if (vpnGate.isLoading) {
+        LoadingScreen()
+        return
+    }
+    if (vpnSession == null) {
+        VpnWebViewBlockedScreen(
+            onUp = { navigator.pop() },
+            failureCode = vpnGate.failureCode,
+            onRetry = vpnGate::retry,
+        )
+        return
+    }
+    val session = vpnSession
+    // KUN <--
+    val state = rememberWebViewState(url = DISCORD_LOGIN_URL)
     val webViewNavigator = rememberWebViewNavigator()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var currentUrl by remember { mutableStateOf(DISCORD_LOGIN_URL) }
 
-    val webViewClient = remember {
+    // KUN -->
+    val webViewClient = remember(session) {
+        // KUN <--
         object : AccompanistWebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
@@ -120,10 +146,12 @@ fun DiscordLoginScreen() {
                 }
             }
 
+            // KUN -->
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
-            ): Boolean = false
+            ): Boolean = !session.isValid
+            // KUN <--
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
@@ -251,6 +279,14 @@ fun DiscordLoginScreen() {
                     "Android",
                 )
             },
+            // KUN -->
+            // Transitioning to blocked removes this composable; stop and destroy the WebView so
+            // the login page cannot keep loading outside the gate.
+            onDispose = { webView ->
+                runCatching { webView.stopLoading() }
+                runCatching { webView.destroy() }
+            },
+            // KUN <--
             client = webViewClient,
             chromeClient = webChromeClient,
         )

@@ -47,6 +47,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- KUN -->
+    <!-- In-app VPN: the WG Tunnel userspace backend's TunnelService runs as a `specialUse`
+         foreground service for the persistent proxy notification (declared by the WG Tunnel
+         backend AAR's merged manifest; its VpnService/VpnCompanionService are removed below).
+         The permission is re-declared here next to the other foreground-service permissions;
+         the merger de-duplicates the identical declaration. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
     <!-- Anki mining: talk to AnkiDroid's `com.ichi2.anki.flashcards` provider (plan 05 §B3).
          The shared FileProvider (`${applicationId}.provider` + provider_paths' external-files-path)
          already exposes `getExternalFilesDir(null)/anki_media` for media handover. -->
@@ -264,6 +271,19 @@
             android:exported="false"
             android:foregroundServiceType="dataSync">
         </service>
+
+        <!-- KUN -->
+        <!-- In-app VPN: the WG Tunnel backend AAR merges three services; the userspace proxy
+             runtime uses no OS-level VPN slot, so remove the AAR's VpnService (BIND_VPN_SERVICE)
+             and its companion foreground service. The library's special-use TunnelService (the
+             persistent proxy notification) stays as declared by the AAR. -->
+        <service
+            android:name="com.wgtunnel.backend.service.VpnService"
+            tools:node="remove" />
+        <service
+            android:name="com.wgtunnel.backend.service.VpnCompanionService"
+            tools:node="remove" />
+        <!-- KUN -->
 
         <receiver
             android:name=".data.notification.NotificationReceiver"

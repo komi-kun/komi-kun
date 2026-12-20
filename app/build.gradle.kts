@@ -315,6 +315,7 @@ dependencies {
     // KUN -->
     implementation(projects.core.dictionary)
     implementation(projects.core.ocr)
+    implementation(projects.core.vpn)
     // KUN <--
     implementation(projects.coreMetadata)
     implementation(projects.sourceApi)

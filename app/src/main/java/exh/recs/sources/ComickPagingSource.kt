@@ -46,7 +46,10 @@ internal class ComickPagingSource(
         get() = recommendationSource.id
     // KMK <--
 
-    private val client by lazy { Injekt.get<NetworkHelper>().client }
+    // KUN --> Generation-aware app-default client getter (not captured once by a lazy).
+    private val client: okhttp3.OkHttpClient
+        get() = Injekt.get<NetworkHelper>().client
+    // KUN <--
     private val json by injectLazy<Json>()
     private val thumbnailBaseUrl = "https://meo.comick.pictures/"
 

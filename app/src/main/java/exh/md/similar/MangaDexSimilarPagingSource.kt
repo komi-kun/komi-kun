@@ -52,7 +52,10 @@ internal class MangaDexSimilarPagingSource(
         // KMK -->
         get() = recommendationSource.id
 
-    private val client by lazy { Injekt.get<NetworkHelper>().client }
+    // KUN --> Generation-aware app-default client getter (not captured once by a lazy).
+    private val client: okhttp3.OkHttpClient
+        get() = Injekt.get<NetworkHelper>().client
+    // KUN <--
 
     private val dexLang by lazy { MdLang.dexLang(recommendationSource.lang) }
 

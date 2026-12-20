@@ -22,6 +22,7 @@ import exh.EXHMigrations
 import exh.log.xLogE
 import komikun.download.FilteredDownloadCleanupWorker
 import komikun.titlefilter.TitleFilterPreferences
+import komikun.vpn.prefs.VpnPreferences
 import mihon.app.di.appGraph
 import tachiyomi.core.common.preference.AndroidPreferenceStore
 import tachiyomi.core.common.preference.Preference
@@ -145,6 +146,12 @@ class PreferenceRestorer(
             // them from an older or hand-edited payload. Source preferences are namespaced
             // separately and keep whatever keys their source uses.
             if (isAppPreferences && Preference.isAppState(key)) return@forEach
+            // KUN <--
+            // KUN -->
+            // The in-app VPN state (prefix `pref_vpn_`) is device-local and is never restored,
+            // not even from an older or hand-edited payload that still carries it. The check is
+            // unconditional: no source store legitimately holds `pref_vpn_` keys either.
+            if (key.startsWith(VpnPreferences.KEY_PREFIX)) return@forEach
             // KUN <--
             // KUN -->
             // Per-source title-filter preferences follow the source/extension settings section;

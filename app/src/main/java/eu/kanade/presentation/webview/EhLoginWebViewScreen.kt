@@ -2,6 +2,7 @@ package eu.kanade.presentation.webview
 
 import android.content.pm.ApplicationInfo
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -38,6 +39,8 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
+import komikun.vpn.webview.VpnWebViewBlockedScreen
+import komikun.vpn.webview.rememberVpnWebViewGate
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Close
 import tachiyomi.i18n.MR
@@ -45,6 +48,7 @@ import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.material.Button
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.screens.LoadingScreen
 
 @Composable
 fun EhLoginWebViewScreen(
@@ -56,6 +60,27 @@ fun EhLoginWebViewScreen(
     onClickSkipPageRestyling: (loadUrl: (String) -> Unit) -> Unit,
     onClickCustomIgneousCookie: () -> Unit,
 ) {
+    // KUN -->
+    // In-app VPN Option C: acquire the app-wide WebView proxy session BEFORE rememberWebViewState
+    // / WebView creation. Loading shows a spinner; a blocked/failed route shows the fail-closed
+    // screen and no login WebView is mounted or loaded. The gate re-checks the session's validity
+    // on every controller state/route change and the client swallows navigation when invalid.
+    val vpnGate = rememberVpnWebViewGate(sourceId = null)
+    val vpnSession = vpnGate.session
+    if (vpnGate.isLoading) {
+        LoadingScreen()
+        return
+    }
+    if (vpnSession == null) {
+        VpnWebViewBlockedScreen(
+            onUp = onUp,
+            failureCode = vpnGate.failureCode,
+            onRetry = vpnGate::retry,
+        )
+        return
+    }
+    val session = vpnSession
+    // KUN <--
     val state = rememberWebViewState(
         url = "https://forums.e-hentai.org/index.php?act=Login",
     )
@@ -103,12 +128,21 @@ fun EhLoginWebViewScreen(
             return@Scaffold
         }
 
-        val webClient = remember {
+        // KUN -->
+        val webClient = remember(session) {
+            // KUN <--
             object : AccompanistWebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
                     onPageFinished(view, url ?: return)
                 }
+
+                // KUN -->
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean = !session.isValid
+                // KUN <--
             }
         }
         var showAdvancedOptions by rememberSaveable {
@@ -135,6 +169,14 @@ fun EhLoginWebViewScreen(
                             WebView.setWebContentsDebuggingEnabled(true)
                         }
                     },
+                    // KUN -->
+                    // Transitioning to blocked removes this composable; stop and destroy the
+                    // WebView so the login page cannot keep loading outside the gate.
+                    onDispose = { webView ->
+                        runCatching { webView.stopLoading() }
+                        runCatching { webView.destroy() }
+                    },
+                    // KUN <--
                     client = webClient,
                 )
                 Row(

@@ -10,10 +10,16 @@ import eu.kanade.tachiyomi.util.system.WebViewUtil
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRequestRouteTag
+import komikun.network.KunRouteAction
+import komikun.network.KunRouteException
+import komikun.network.KunWebViewSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -81,6 +87,27 @@ abstract class WebViewInterceptor(
     fun CountDownLatch.awaitFor30Seconds() {
         await(30, TimeUnit.SECONDS)
     }
+
+    // KUN -->
+    /**
+     * Acquires the in-app VPN WebView session for a hidden WebView created by an interceptor
+     * (the Cloudflare challenge WebView). Reads the request's [KunRequestRouteTag] to learn the
+     * originating source/app route: a FAIL tag fails closed before any WebView is created, and
+     * [KunNetworkRouting.acquireWebViewSession] returns either a proxy-bound session (shared
+     * process-wide SOCKS5 override) or a direct session (the manager clears/refuses conflicts).
+     *
+     * Runs on the intercepting OkHttp thread (the session acquisition is suspend, bridged here
+     * with [runBlocking]); it must never be called on the main thread. The caller must keep the
+     * returned session open until the hidden WebView is destroyed.
+     */
+    protected fun acquireWebViewRouteSession(request: Request): KunWebViewSession {
+        val tag = request.tag(KunRequestRouteTag::class.java)
+        if (tag?.action == KunRouteAction.FAIL) {
+            throw KunRouteException("The hidden WebView route is blocked while the in-app VPN is armed")
+        }
+        return runBlocking { KunNetworkRouting.acquireWebViewSession(tag?.sourceId) }
+    }
+    // KUN <--
 
     fun createWebView(request: Request): WebView {
         return WebView(context).apply {
