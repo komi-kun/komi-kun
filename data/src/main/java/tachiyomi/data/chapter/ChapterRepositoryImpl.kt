@@ -396,7 +396,7 @@ class ChapterRepositoryImpl(
     // SY <--
 
     // KUN -->
-    private companion object {
+    internal companion object {
         /** Bind ids per statement: SQLite allows 999 variables before Android 11. */
         const val MAX_TOMBSTONE_BOUND_IDS = 400
     }

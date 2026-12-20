@@ -135,7 +135,7 @@ class SyncRepositoryImpl(
     // KUN <--
 
     // KUN -->
-    private companion object {
+    internal companion object {
         /** Bind ids per statement and page size: SQLite allows 999 variables before Android 11. */
         const val MAX_TOMBSTONE_BOUND_IDS = 400
     }

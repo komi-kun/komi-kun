@@ -1,7 +1,10 @@
 package komikun.sync
 
 import app.cash.sqldelight.async.coroutines.await
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import komikun.hitomi.HitomiIdentity
 import kotlinx.coroutines.runBlocking
@@ -162,7 +165,7 @@ class SyncTombstoneCandidatesQueryTest {
     @Test
     fun `manga candidate lookup pages past 400 hitomi rows and chunks 400-plus exact identities`() =
         runBlocking {
-            val driver = newDriver()
+            val driver = RecordingSqlDriver(newDriver())
             try {
                 val database = DatabaseBindings.providesDatabase(driver)
                 for (index in 1..405) {
@@ -176,7 +179,10 @@ class SyncTombstoneCandidatesQueryTest {
                 }
                 driver.insertManga(1_000L, 42L, "/last-url", lastModifiedAt = 2_000L)
                 val repository = SyncRepositoryImpl(database)
+                val bound = SyncRepositoryImpl.MAX_TOMBSTONE_BOUND_IDS
+                assertEquals(400, bound)
 
+                driver.queries.clear()
                 val paginated = repository.getMangaTombstoneCandidates(
                     listOf(
                         TombstoneIdentity(delegated, "https://hitomi.la/galleries/1.html"),
@@ -188,11 +194,57 @@ class SyncTombstoneCandidatesQueryTest {
                 assertEquals(1_001L, paginated.single { it.id == 1L }.lastModifiedAt)
                 assertEquals(1_405L, paginated.single { it.id == 405L }.lastModifiedAt)
 
+                // One keyset page under the candidate sources, then one keyset continuation; no
+                // per-gallery LIKE query is issued.
+                assertEquals(2, driver.queries.size)
+                val firstPage = driver.queries[0]
+                val secondPage = driver.queries[1]
+                assertTrue(firstPage.sql.contains("WHERE source_id IN"))
+                assertTrue(firstPage.sql.contains("AND id > ?"))
+                assertTrue(firstPage.sql.contains("ORDER BY id"))
+                assertTrue(firstPage.sql.contains("LIMIT ?"))
+                assertEquals(
+                    listOf(delegated, HitomiIdentity.OLD_SOURCE_ID, 0L, bound.toLong()),
+                    firstPage.bound,
+                )
+                assertEquals(
+                    listOf(delegated, HitomiIdentity.OLD_SOURCE_ID, bound.toLong(), bound.toLong()),
+                    secondPage.bound,
+                )
+                assertTrue(
+                    driver.queries.none { it.sql.contains("LIKE", ignoreCase = true) },
+                )
+
                 val pending = (0 until 404).map { TombstoneIdentity(42L, "/bulk/$it") } +
                     TombstoneIdentity(42L, "/last-url")
                 assertEquals(405, pending.size)
+                driver.queries.clear()
                 val chunked = repository.getMangaTombstoneCandidates(pending)
                 assertEquals(listOf(1_000L), chunked.map { it.id })
+
+                // Non-Hitomi identities are exact UNIQUE(source_id, remote_url) lookups batched
+                // into two chunks (400 + 5), never a source x URL cross-product or LIKE scan.
+                assertEquals(2, driver.queries.size)
+                val firstChunk = driver.queries[0]
+                val secondChunk = driver.queries[1]
+                assertTrue(firstChunk.sql.contains("WHERE source_id = ?"))
+                assertTrue(firstChunk.sql.contains("AND remote_url IN"))
+                assertTrue(
+                    driver.queries.none { it.sql.contains("LIKE", ignoreCase = true) },
+                )
+                assertEquals(bound + 1, firstChunk.parameterCount)
+                assertEquals(5 + 1, secondChunk.parameterCount)
+                assertEquals(42L, firstChunk.bound.first())
+                assertEquals(42L, secondChunk.bound.first())
+                val firstUrls = firstChunk.bound.drop(1).filterIsInstance<String>()
+                val secondUrls = secondChunk.bound.drop(1).filterIsInstance<String>()
+                assertEquals(bound, firstUrls.size)
+                assertEquals(5, secondUrls.size)
+                assertTrue(firstUrls.toSet().intersect(secondUrls.toSet()).isEmpty())
+                assertEquals(
+                    pending.map { it.url }.toSet(),
+                    (firstUrls + secondUrls).toSet(),
+                )
             } finally {
                 driver.close()
             }
@@ -201,7 +253,7 @@ class SyncTombstoneCandidatesQueryTest {
     @Test
     fun `chapter candidate lookup pages 400-plus chapters and chunks 400-plus manga ids`() =
         runBlocking {
-            val driver = newDriver()
+            val driver = RecordingSqlDriver(newDriver())
             try {
                 val database = DatabaseBindings.providesDatabase(driver)
                 driver.insertManga(1L, delegated, canonical, lastModifiedAt = 800L)
@@ -211,7 +263,11 @@ class SyncTombstoneCandidatesQueryTest {
                     chapter(1L, "/c/$index", lastModifiedAt = 1_000L + index)
                 } + chapter(405L, "/late", lastModifiedAt = 2_000L)
                 chapterRepository.addAll(chapters)
+                val bound = ChapterRepositoryImpl.MAX_TOMBSTONE_BOUND_IDS
+                assertEquals(400, bound)
+                val sortedManga1Urls = (1..401).map { "/c/$it" }.sorted()
 
+                driver.queries.clear()
                 val candidates = chapterRepository.getChapterTombstoneCandidates(
                     mangaIds = (1L..405L).toList(),
                     chapterUrls = listOf("/c/401", "/late", "/missing"),
@@ -223,10 +279,168 @@ class SyncTombstoneCandidatesQueryTest {
                 )
                 assertEquals(1_401L, candidates.single { it.url == "/c/401" }.lastModifiedAt)
                 assertEquals(2_000L, candidates.single { it.url == "/late" }.lastModifiedAt)
+
+                // Two manga-id chunks (400 + 5); the first chunk pages twice through its 401
+                // chapters with a keyset cursor and the second chunk finishes in one bounded page.
+                assertEquals(3, driver.queries.size)
+                driver.queries.forEach { query ->
+                    assertTrue(query.sql.contains("WHERE manga_id IN"))
+                    assertTrue(query.sql.contains("ORDER BY manga_id, remote_url"))
+                    assertTrue(query.sql.contains("LIMIT ?"))
+                    assertTrue(!query.sql.contains("LIKE", ignoreCase = true))
+                }
+                val firstChunkPageOne = driver.queries[0]
+                val firstChunkPageTwo = driver.queries[1]
+                val secondChunk = driver.queries[2]
+                assertEquals(bound + 4, firstChunkPageOne.parameterCount)
+                assertEquals((1L..bound.toLong()).toList(), firstChunkPageOne.bound.take(bound))
+                assertEquals(
+                    listOf(0L, 0L, "", bound.toLong()),
+                    firstChunkPageOne.bound.drop(bound),
+                )
+                assertEquals((1L..bound.toLong()).toList(), firstChunkPageTwo.bound.take(bound))
+                assertEquals(
+                    listOf(1L, 1L, sortedManga1Urls[bound - 1], bound.toLong()),
+                    firstChunkPageTwo.bound.drop(bound),
+                )
+                assertEquals(
+                    (bound + 1L..405L).toList(),
+                    secondChunk.bound.take(5),
+                )
+                assertEquals(
+                    listOf(0L, 0L, "", bound.toLong()),
+                    secondChunk.bound.drop(5),
+                )
             } finally {
                 driver.close()
             }
         }
+
+    @Test
+    fun `MAX_TOMBSTONE_BOUND_IDS paging returns an exact boundary page without skipping rows`() =
+        runBlocking {
+            val driver = RecordingSqlDriver(newDriver())
+            try {
+                val database = DatabaseBindings.providesDatabase(driver)
+                val bound = SyncRepositoryImpl.MAX_TOMBSTONE_BOUND_IDS
+                for (index in 1..bound) {
+                    driver.insertManga(
+                        index.toLong(),
+                        delegated,
+                        "https://hitomi.la/galleries/$index.html",
+                        lastModifiedAt = 1_000L + index,
+                    )
+                }
+                val repository = SyncRepositoryImpl(database)
+                driver.queries.clear()
+                val candidates = repository.getMangaTombstoneCandidates(
+                    listOf(TombstoneIdentity(delegated, "https://hitomi.la/galleries/$bound.html")),
+                )
+
+                assertEquals(listOf(bound.toLong()), candidates.map { it.id })
+                assertEquals(2, driver.queries.size)
+                assertEquals(
+                    listOf(delegated, HitomiIdentity.OLD_SOURCE_ID, 0L, bound.toLong()),
+                    driver.queries[0].bound,
+                )
+                assertEquals(
+                    listOf(delegated, HitomiIdentity.OLD_SOURCE_ID, bound.toLong(), bound.toLong()),
+                    driver.queries[1].bound,
+                )
+
+                val chapterRepository = ChapterRepositoryImpl(database)
+                chapterRepository.addAll(
+                    (1..bound).map { index -> chapter(1L, "/c/$index", lastModifiedAt = 1_000L + index) },
+                )
+                driver.queries.clear()
+                val chapterCandidates = chapterRepository.getChapterTombstoneCandidates(
+                    mangaIds = listOf(1L),
+                    chapterUrls = listOf("/c/$bound"),
+                )
+
+                assertEquals(listOf(1L to "/c/$bound"), chapterCandidates.map { it.mangaId to it.url })
+                assertEquals(2, driver.queries.size)
+                assertEquals(1 + 4, driver.queries[0].parameterCount)
+                assertEquals(listOf(1L, 0L, 0L, "", bound.toLong()), driver.queries[0].bound)
+                assertEquals(1 + 4, driver.queries[1].parameterCount)
+                val sortedChapterUrls = (1..bound).map { "/c/$it" }.sorted()
+                assertEquals(
+                    listOf(1L, 1L, 1L, sortedChapterUrls.last(), bound.toLong()),
+                    driver.queries[1].bound,
+                )
+            } finally {
+                driver.close()
+            }
+        }
+
+    private class RecordingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+        val queries = mutableListOf<RecordedQuery>()
+
+        class RecordedQuery(val sql: String, val parameterCount: Int) {
+            val bindings = mutableMapOf<Int, Any?>()
+
+            /** Bound values in bind-index order. */
+            val bound: List<Any?> get() = bindings.toSortedMap().values.toList()
+        }
+
+        override fun <R> executeQuery(
+            identifier: Int?,
+            sql: String,
+            mapper: (SqlCursor) -> QueryResult<R>,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            val record = RecordedQuery(sql, parameters)
+            queries += record
+            return delegate.executeQuery(identifier, sql, mapper, parameters, binders?.let { wrap(record, it) })
+        }
+
+        override fun execute(
+            identifier: Int?,
+            sql: String,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<Long> {
+            val record = RecordedQuery(sql, parameters)
+            queries += record
+            return delegate.execute(identifier, sql, parameters, binders?.let { wrap(record, it) })
+        }
+
+        private fun wrap(
+            record: RecordedQuery,
+            binders: SqlPreparedStatement.() -> Unit,
+        ): SqlPreparedStatement.() -> Unit = {
+            val statement = this
+            binders.invoke(
+                object : SqlPreparedStatement {
+                    override fun bindBytes(index: Int, bytes: ByteArray?) {
+                        record.bindings[index] = bytes
+                        statement.bindBytes(index, bytes)
+                    }
+
+                    override fun bindLong(index: Int, long: Long?) {
+                        record.bindings[index] = long
+                        statement.bindLong(index, long)
+                    }
+
+                    override fun bindDouble(index: Int, double: Double?) {
+                        record.bindings[index] = double
+                        statement.bindDouble(index, double)
+                    }
+
+                    override fun bindString(index: Int, string: String?) {
+                        record.bindings[index] = string
+                        statement.bindString(index, string)
+                    }
+
+                    override fun bindBoolean(index: Int, boolean: Boolean?) {
+                        record.bindings[index] = boolean
+                        statement.bindBoolean(index, boolean)
+                    }
+                },
+            )
+        }
+    }
 
     private fun chapter(mangaId: Long, url: String, lastModifiedAt: Long) = Chapter.create().copy(
         mangaId = mangaId,

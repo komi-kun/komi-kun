@@ -16,6 +16,9 @@ import komikun.sync.TombstoneIdentity
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import logcat.InternalLogcatApi
+import logcat.LogPriority
+import logcat.LogcatLogger
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -700,6 +703,98 @@ class SyncManagerHitomiTest {
 
         assertEquals(2, lookups)
         assertEquals(setOf(freshDeleteKey), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    @Test
+    @OptIn(InternalLogcatApi::class)
+    fun `exhausted live tombstone sweep logs a warning and still cancels stale tombstones`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val otherCanonical = "https://hitomi.la/galleries/999.html"
+        val staleManga = "@500|$delegated|$canonical"
+        val freshManga = "@800|$delegated|$otherCanonical"
+        val staleChapter = "@500|$delegated|$canonical\u001f/ch-stale"
+        val freshChapter = "@800|$delegated|$canonical\u001f/ch-fresh"
+        val unreadable = "future-format-entry"
+        val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+            pendingDeletedMangaKeys.set(setOf(staleManga, freshManga))
+            pendingDeletedChapterKeys.set(setOf(staleChapter, freshChapter, unreadable))
+        }
+        val liveManga = listOf(
+            LiveMangaTombstoneRow(1L, delegated, canonical, 800L),
+            LiveMangaTombstoneRow(2L, delegated, otherCanonical, 800L),
+        )
+        val liveChapters = listOf(
+            LiveChapterTombstoneRow(1L, "/ch-stale", 800L),
+            LiveChapterTombstoneRow(1L, "/ch-fresh", 800L),
+        )
+        var lookups = 0
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        coEvery { syncRepository.getMangaTombstoneCandidates(any()) } answers {
+            lookups++
+            // A concurrent tombstone is queued on every attempt, so no snapshot ever matches and
+            // the bounded retry is exhausted.
+            prefs.pendingDeletedMangaKeys.set(
+                prefs.pendingDeletedMangaKeys.get() + "@500|1|/noise-$lookups",
+            )
+            prefs.pendingDeletedChapterKeys.set(
+                prefs.pendingDeletedChapterKeys.get() + "@500|1|/noise\u001f/ch-$lookups",
+            )
+            val requested = firstArg<Collection<TombstoneIdentity>>()
+                .mapTo(HashSet()) { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) }
+            liveManga.filter { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) in requested }
+        }
+        val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+        coEvery { chapterRepository.getChapterTombstoneCandidates(any(), any()) } returns liveChapters
+        val manager = sweepManager(prefs, syncRepository, chapterRepository)
+        val logger = RecordingLogcatLogger()
+        val alreadyInstalled = LogcatLogger.isInstalled
+        if (!alreadyInstalled) LogcatLogger.install()
+        LogcatLogger.loggers += logger
+        try {
+            manager.syncData()
+        } finally {
+            LogcatLogger.loggers.remove(logger)
+            if (!alreadyInstalled) LogcatLogger.uninstall()
+        }
+
+        // The bounded retry stops after its attempts instead of looping forever.
+        assertEquals(3, lookups)
+        assertEquals(
+            setOf(freshManga, "@500|1|/noise-1", "@500|1|/noise-2", "@500|1|/noise-3"),
+            prefs.pendingDeletedMangaKeys.get(),
+        )
+        assertEquals(
+            setOf(
+                freshChapter,
+                unreadable,
+                "@500|1|/noise\u001f/ch-1",
+                "@500|1|/noise\u001f/ch-2",
+                "@500|1|/noise\u001f/ch-3",
+            ),
+            prefs.pendingDeletedChapterKeys.get(),
+        )
+        assertTrue(
+            logger.entries.any {
+                it.priority == LogPriority.WARN && it.message.contains("Tombstone sweep exhausted")
+            },
+        )
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    private class RecordingLogcatLogger : LogcatLogger {
+        data class Entry(val priority: LogPriority, val tag: String, val message: String)
+
+        val entries = mutableListOf<Entry>()
+
+        override fun isLoggable(priority: LogPriority): Boolean = true
+
+        override fun isLoggable(priority: LogPriority, tag: String): Boolean = true
+
+        override fun log(priority: LogPriority, tag: String, message: String) {
+            entries += Entry(priority, tag, message)
+        }
     }
 
     private fun sweepManager(

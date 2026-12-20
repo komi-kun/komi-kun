@@ -764,13 +764,52 @@ class SyncPreferences(
             if (pendingManga != snapshot.mangaKeys || pendingChapters != snapshot.chapterKeys) {
                 return false
             }
-            if (pendingManga.isNotEmpty() && liveMangaRows.isNotEmpty()) {
-                cancelDeletedMangaForNewerRowsLocked(pendingManga, liveMangaRows)
-            }
-            if (pendingChapters.isNotEmpty() && liveChapterRows.isNotEmpty()) {
-                cancelDeletedChaptersForNewerRowsLocked(pendingChapters, liveChapterRows)
-            }
+            applyLiveTombstoneSweepLocked(
+                pendingManga,
+                pendingChapters,
+                liveMangaRows,
+                liveChapterRows,
+            )
             return true
+        }
+    }
+
+    /**
+     * Bounded-retry exhaustion fallback: applies the same strict live-row cancellation rules to
+     * whatever both pending queues hold now, without requiring snapshot equality.
+     *
+     * The live rows were fetched against an earlier queue, so a deletion queued meanwhile carries
+     * the row's own modification time and is not strictly older than the live snapshot; the strict
+     * timestamp rule keeps it queued, as it does an untimed tombstone or a live row with no time.
+     * Only unreadable entries and every other pending key are preserved untouched. This is a safety
+     * net after retries are exhausted, so a stale tombstone cannot be sent as a server deletion
+     * merely because the queue kept changing; it never reads candidates or performs a query.
+     */
+    internal fun applyLiveTombstoneSweepToCurrentQueues(
+        liveMangaRows: Collection<LiveTombstoneKey>,
+        liveChapterRows: Collection<LiveTombstoneKey>,
+    ) {
+        synchronized(tombstoneLock) {
+            applyLiveTombstoneSweepLocked(
+                pendingManga = pendingDeletedMangaKeys.get(),
+                pendingChapters = pendingDeletedChapterKeys.get(),
+                liveMangaRows = liveMangaRows,
+                liveChapterRows = liveChapterRows,
+            )
+        }
+    }
+
+    private fun applyLiveTombstoneSweepLocked(
+        pendingManga: Set<String>,
+        pendingChapters: Set<String>,
+        liveMangaRows: Collection<LiveTombstoneKey>,
+        liveChapterRows: Collection<LiveTombstoneKey>,
+    ) {
+        if (pendingManga.isNotEmpty() && liveMangaRows.isNotEmpty()) {
+            cancelDeletedMangaForNewerRowsLocked(pendingManga, liveMangaRows)
+        }
+        if (pendingChapters.isNotEmpty() && liveChapterRows.isNotEmpty()) {
+            cancelDeletedChaptersForNewerRowsLocked(pendingChapters, liveChapterRows)
         }
     }
 

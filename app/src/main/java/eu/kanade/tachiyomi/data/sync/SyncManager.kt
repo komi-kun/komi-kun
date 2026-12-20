@@ -1252,7 +1252,7 @@ class SyncManager(
      * concurrently queued tombstone.
      */
     private suspend fun cancelLiveTombstonesForNewerRows() {
-        repeat(MAX_TOMBSTONE_SWEEP_ATTEMPTS) {
+        repeat(MAX_TOMBSTONE_SWEEP_ATTEMPTS) { attempt ->
             val snapshot = syncPreferences.pendingTombstoneSnapshot()
             if (snapshot.mangaKeys.isEmpty() && snapshot.chapterKeys.isEmpty()) return
 
@@ -1320,6 +1320,17 @@ class SyncManager(
             }
             if (syncPreferences.applyLiveTombstoneSweep(snapshot, liveMangaRows, liveChapterRows)) {
                 return
+            }
+            if (attempt == MAX_TOMBSTONE_SWEEP_ATTEMPTS - 1) {
+                // The queues changed during every attempt. Fall back to the strict live-row rules
+                // against the current queues with the rows we did fetch, so stale tombstones are
+                // not sent as deletions just because a snapshot never matched; a fresh deletion
+                // tombstone at the live row's time is still kept by the strict timestamp rule.
+                logcat(LogPriority.WARN) {
+                    "Tombstone sweep exhausted $MAX_TOMBSTONE_SWEEP_ATTEMPTS attempts; " +
+                        "applying strict live-row cancellation to the current queues"
+                }
+                syncPreferences.applyLiveTombstoneSweepToCurrentQueues(liveMangaRows, liveChapterRows)
             }
         }
     }
