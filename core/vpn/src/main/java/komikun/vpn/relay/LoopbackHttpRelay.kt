@@ -52,7 +52,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the same size, so connection workers and splice tasks can never starve each other. No call
  * blocks the main thread and nothing uses `runBlocking`. `stop()` is idempotent and non-blocking:
  * it closes the listener and every active client/upstream socket so blocked reads unblock
- * immediately, then shuts down both pools; the daemon accept/worker threads are not joined.
+ * immediately, then waits (bounded) for the daemon accept thread to exit so the listener is
+ * closed before `stop()` returns; worker/splice pools are shut down and not joined.
  */
 class LoopbackHttpRelay(
     private val endpointProvider: () -> ProxyEndpoint?,
@@ -72,6 +73,7 @@ class LoopbackHttpRelay(
         const val DEFAULT_MAX_CONNECTIONS: Int = 64
 
         private const val BACKLOG = 50
+        private const val ACCEPTOR_JOIN_TIMEOUT_MS = 1_000L
         private const val BUFFER_SIZE = 16 * 1024
         private const val MAX_LINE_BYTES = 8 * 1024
         private const val MAX_HEADER_BYTES = 64 * 1024
@@ -86,6 +88,9 @@ class LoopbackHttpRelay(
     ) {
         val stopped = AtomicBoolean(false)
         val sockets: MutableSet<Socket> = Collections.synchronizedSet(mutableSetOf())
+
+        @Volatile
+        var acceptThread: Thread? = null
     }
 
     private val lifecycleLock = Any()
@@ -111,6 +116,7 @@ class LoopbackHttpRelay(
         val acceptor = Thread({ acceptLoop(newSession) }, "$threadNamePrefix-accept").apply {
             isDaemon = true
         }
+        newSession.acceptThread = acceptor
         session = newSession
         boundEndpoint = endpoint
         acceptor.start()
@@ -127,6 +133,13 @@ class LoopbackHttpRelay(
         }
         oldSession?.stopped?.set(true)
         runCatching { oldSession?.server?.close() }
+        try {
+            // JDK close() can return while the blocked accept still holds the listening fd open;
+            // join it (bounded) so the listener is closed before stop() returns.
+            oldSession?.acceptThread?.join(ACCEPTOR_JOIN_TIMEOUT_MS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         val sockets = oldSession?.let { active ->
             synchronized(active.sockets) {
                 active.sockets.toList().also { active.sockets.clear() }
