@@ -69,6 +69,25 @@ CREATE TABLE manga(
 
 CREATE INDEX manga_user_favorite_at_index ON manga(user_favorite_at) WHERE user_favorite_at IS NOT NULL;
 
+-- KUN -->
+-- Legacy/non-canonical URLs of the delegated Hitomi family plus the pre-delegation in-app id.
+-- Canonical gallery URLs dominate the table while only legacy aliases ever need the URL-family
+-- fallback, so keeping them in a small partial index bounds those lookups. The source-id list and
+-- URL predicate must match the legacy queries below for SQLite to select this index.
+CREATE INDEX manga_hitomi_legacy_index ON manga(source_id, remote_url)
+WHERE source_id IN (
+    690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
+    6511868096744396893, 4174246577531268343, 6252839110189358321, 846229581721942637,
+    3527959698638681794, 3137387913459348191, 4675241818028365305, 2806629479137588090,
+    2485667029890093714, 6889006204051558344, 1934919967422980093, 5925216506653833737,
+    721961972020678864, 5342308195627947507, 3818599797217502124, 5379755699214980223,
+    3909280091773603050, 4074034220834832549, 6776904750010591906, 9053782715781498920,
+    1859528116737393976, 7152495211541141858,
+    6910
+)
+AND remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html';
+-- KUN <--
+
 -- SY -->
 CREATE TRIGGER update_last_modified_at_mangas
 AFTER UPDATE ON manga
@@ -791,18 +810,71 @@ getBySource:
 SELECT * FROM manga WHERE source_id = :sourceId;
 
 -- KUN -->
--- All rows of a set of sources, used by the delegated Hitomi membership and legacy-alias lookups
--- which canonicalize each row's URL in Kotlin (rows written before canonicalisation still match).
-getBySourceIds:
-SELECT * FROM manga WHERE source_id IN :sourceIds;
+-- Exact URLs of one source, batched to test existence before a network page insert promotes
+-- legacy aliases. Uses the UNIQUE(source_id, remote_url) index.
+getMangaUrlsBySourceAndUrls:
+SELECT remote_url FROM manga
+WHERE source_id = :sourceId
+AND remote_url IN :urls;
+
+-- Legacy aliases of a set of Hitomi sources, used by the batched network-insert promotion. The
+-- literal source list and URL predicate repeat `manga_hitomi_legacy_index`'s partial-index WHERE
+-- so only legacy rows are read; the caller matches identities and alias ids in Kotlin.
+getHitomiLegacyCandidatesBySourceIds:
+SELECT * FROM manga
+WHERE source_id IN :sourceIds
+AND source_id IN (
+    690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
+    6511868096744396893, 4174246577531268343, 6252839110189358321, 846229581721942637,
+    3527959698638681794, 3137387913459348191, 4675241818028365305, 2806629479137588090,
+    2485667029890093714, 6889006204051558344, 1934919967422980093, 5925216506653833737,
+    721961972020678864, 5342308195627947507, 3818599797217502124, 5379755699214980223,
+    3909280091773603050, 4074034220834832549, 6776904750010591906, 9053782715781498920,
+    1859528116737393976, 7152495211541141858,
+    6910
+)
+AND remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html';
 
 -- Legacy aliases of one Hitomi gallery under a source: rows whose stored URL still carries the same
 -- gallery id (`-<id>.html` or `/<id>.html`, any case, possibly followed by a query/fragment or a
--- trailing slash). Narrowed in SQL so a canonical lookup whose exact row is missing does not map
--- every row of the source; the caller still verifies the canonical identity and the ranking.
+-- trailing slash). Narrowed by the partial legacy index in SQL; the caller still verifies the
+-- canonical identity and the ranking.
 getHitomiLegacyCandidates:
 SELECT * FROM manga
 WHERE source_id = :sourceId
+AND source_id IN (
+    690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
+    6511868096744396893, 4174246577531268343, 6252839110189358321, 846229581721942637,
+    3527959698638681794, 3137387913459348191, 4675241818028365305, 2806629479137588090,
+    2485667029890093714, 6889006204051558344, 1934919967422980093, 5925216506653833737,
+    721961972020678864, 5342308195627947507, 3818599797217502124, 5379755699214980223,
+    3909280091773603050, 4074034220834832549, 6776904750010591906, 9053782715781498920,
+    1859528116737393976, 7152495211541141858,
+    6910
+)
+AND remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'
+AND (
+    lower(remote_url) LIKE :slashPattern
+    OR lower(remote_url) LIKE :dashPattern
+);
+
+-- Legacy aliases of one Hitomi gallery under a set of sources, for the delegated membership
+-- lookup. Same partial-index predicate as above; the caller filters source ids, canonical
+-- identities, foreign non-favourites and ranking in Kotlin.
+getHitomiLegacyCandidatesBySourceIdsAndId:
+SELECT * FROM manga
+WHERE source_id IN :sourceIds
+AND source_id IN (
+    690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
+    6511868096744396893, 4174246577531268343, 6252839110189358321, 846229581721942637,
+    3527959698638681794, 3137387913459348191, 4675241818028365305, 2806629479137588090,
+    2485667029890093714, 6889006204051558344, 1934919967422980093, 5925216506653833737,
+    721961972020678864, 5342308195627947507, 3818599797217502124, 5379755699214980223,
+    3909280091773603050, 4074034220834832549, 6776904750010591906, 9053782715781498920,
+    1859528116737393976, 7152495211541141858,
+    6910
+)
+AND remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'
 AND (
     lower(remote_url) LIKE :slashPattern
     OR lower(remote_url) LIKE :dashPattern

@@ -11,6 +11,7 @@ import exh.metadata.metadata.syMetadataTagsTitles
 import io.kotest.matchers.shouldBe
 import komikun.download.PendingDownloadDeletion
 import komikun.download.PendingDownloadDeletionRepositoryImpl
+import komikun.hitomi.HitomiIdentity
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -1085,6 +1086,83 @@ class MigrationTest {
     // KUN <--
 
     // KUN -->
+    /**
+     * `76.sqm` adds the partial index for legacy Hitomi aliases. It must exist after upgrading and
+     * match the fresh schema, and the legacy query's source predicate must make SQLite select it.
+     */
+    @Test
+    fun `migrations 76 adds the hitomi legacy partial index and legacy queries use it`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-hitomi-index-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                Database.Schema.migrate(driver, 49L, 76L).await()
+                ("manga_hitomi_legacy_index" in driver.indexList("manga").map { it.first }) shouldBe false
+
+                Database.Schema.migrate(driver, 76L, Database.Schema.version).await()
+
+                ("manga_hitomi_legacy_index" in driver.indexList("manga").map { it.first }) shouldBe true
+                driver.indexColumns("manga_hitomi_legacy_index") shouldBe listOf("source_id", "remote_url")
+                val migratedSql = driver.indexSql("manga_hitomi_legacy_index")
+                migratedSql?.contains("WHERE source_id IN") shouldBe true
+                migratedSql?.contains("remote_url NOT GLOB") shouldBe true
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    fresh.indexColumns("manga_hitomi_legacy_index") shouldBe
+                        driver.indexColumns("manga_hitomi_legacy_index")
+                    fresh.indexSql("manga_hitomi_legacy_index") shouldBe migratedSql
+                    fresh.indexSql("manga_hitomi_legacy_index")?.contains("WHERE source_id IN") shouldBe true
+                } finally {
+                    fresh.close()
+                }
+
+                // The legacy query repeats the partial index predicate (literal source list + URL
+                // predicate); both the single-source and family-scoped query shapes select it.
+                val sourceIds = HitomiIdentity.CANONICAL_SOURCE_IDS.joinToString(", ")
+                val canonicalPredicate =
+                    "remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'"
+                val singlePlan = driver.queryPlan(
+                    """
+                    SELECT * FROM manga
+                    WHERE source_id = ${HitomiIdentity.SOURCE_IDS.first()}
+                    AND source_id IN ($sourceIds)
+                    AND $canonicalPredicate
+                    AND (lower(remote_url) LIKE '%/123.html%' OR lower(remote_url) LIKE '%-123.html%')
+                    """.trimIndent(),
+                )
+                singlePlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
+
+                val familyPlan = driver.queryPlan(
+                    """
+                    SELECT * FROM manga
+                    WHERE source_id IN (${HitomiIdentity.SOURCE_IDS.take(3).joinToString(", ")})
+                    AND source_id IN ($sourceIds)
+                    AND $canonicalPredicate
+                    AND (lower(remote_url) LIKE '%/123.html%' OR lower(remote_url) LIKE '%-123.html%')
+                    """.trimIndent(),
+                )
+                familyPlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
+
+                val batchPlan = driver.queryPlan(
+                    """
+                    SELECT * FROM manga
+                    WHERE source_id IN (${HitomiIdentity.SOURCE_IDS.take(3).joinToString(", ")})
+                    AND source_id IN ($sourceIds)
+                    AND $canonicalPredicate
+                    """.trimIndent(),
+                )
+                batchPlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
+    // KUN -->
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",
@@ -1126,6 +1204,17 @@ class MigrationTest {
     private fun SqlDriver.indexSql(index: String): String? = scalarString(
         "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = '$index'",
     )?.trimEnd(';')
+
+    private fun SqlDriver.queryPlan(sql: String): List<String> = executeQuery(
+        null,
+        "EXPLAIN QUERY PLAN $sql",
+        { cursor ->
+            val details = mutableListOf<String>()
+            while (cursor.next().value) details += cursor.getString(3)!!
+            QueryResult.Value(details.toList())
+        },
+        0,
+    ).value
     // KUN <--
 
     private fun populateOldSchema(driver: SqlDriver) = runBlocking {
