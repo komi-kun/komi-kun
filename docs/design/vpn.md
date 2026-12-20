@@ -393,6 +393,8 @@ Start sequence:
 **Notification/FGS.** `WgApplicationProvider` implements WG Tunnel's
 `AndroidApplicationProvider`: ids `VPN_NOTIFICATION_ID = 0x5610`, `PROXY_NOTIFICATION_ID =
 0x5611`, channel `komikun_vpn`; it emits `persistentNotificationSignals` on each state update.
+On API 35 the VPN id `0x5610` was observed; on the API 37 proxy run the FGS notification id was
+`0x5611` (`22033`) on channel `komikun_vpn`.
 Title/text come from `VpnNotificationStrings` (`AndroidVpnNotificationStrings`, `KUNMR` strings)
 and never include failure details or config material; a Disconnect action targets
 `VpnActionReceiver` (`exported=false`, action `komikun.vpn.action.DISCONNECT`) →
@@ -667,9 +669,11 @@ re-resolve under the new one.
   `net::ERR_SOCKS_CONNECTION_FAILED`). The HTTP relay path uses WG Tunnel's HTTP proxy, which
   handles literal IPv4/IPv6 and hostnames; device validation 2026-12-20 (second run) loaded
   `http(s)://10.66.0.81/page` and `http(s)://webview.test/page` markers with no
-  `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`. No app-side rewrite is needed.
+  `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`; the API 37 third run repeated
+  hostname/IP-literal HTTP/HTTPS loading (`http(s)://webview.test/page`, `http(s)://10.77.0.81/page`)
+  with strict TLS on HTTPS (no SSL bypass). No app-side rewrite is needed.
 - **Leases**: WebView sessions set the session lease; while held, idle close is suppressed.
-- **Service Worker / HTTPS notes (second run)**: ServiceWorker over HTTPS works through the relay
+- **Service Worker / HTTPS notes (second run; revalidated on API 37 third run)**: ServiceWorker over HTTPS works through the relay
   when a locally generated CA is trusted as a **user CA** (app `network_security_config` trusts
   user CAs): `isSecureContext=true`, SW available/registered/ready/controller, SW intercept and
   network fetch, page fetch, XHR POST and cookies all traverse the tunnel; the relay injects auth
@@ -680,7 +684,12 @@ re-resolve under the new one.
   certificate error occurred when fetching the script`); moving the CA to the **user-only** store
   (system CA and the Conscrypt APEX bind mount removed; final `TRUST_DIAG`: `userCA=true`,
   `apexCA=false`, `sysCA=false`, `trustManagerTotal=146`) fixed the HTTPS page and SW
-  registration. The `http://sw.localhost/` fallback is not needed.
+  registration. The `http://sw.localhost/` fallback is not needed. On the non-root API 37 Play
+  Store image direct CertInstaller CA installation is blocked (`Install CA certificates in
+  Settings`); installing the same lab CA as a user CA via Settings UI worked: `https://sw.test/`
+  had `isSecureContext=true` with a registered/active/controller Service Worker and strict TLS
+  (`sslBypassed=false`); `http://sw.localhost/` is a secure context (plain HTTP, no TLS claim)
+  with a working Service Worker/controller.
 
 ## 11. Profiles, encryption, import and sanitizer
 
@@ -811,15 +820,22 @@ overrides, idle/min-hold, system-VPN policy, user-disconnect latch, WebView tunn
   `libam.so`, `libhev-socks5-tunnel.so`; AARs publish `arm64-v8a`, `armeabi-v7a`, `x86`,
   `x86_64`; the app's `ndk.abiFilters`/`splits.abi` keep only `arm64-v8a`, `armeabi-v7a`,
   `x86_64` (no `x86` split; universal APK filtered too). Existing debug APK outputs verify
-  splits `app-armeabi-v7a`, `app-arm64-v8a`, `app-x86_64`, `app-universal`; 64-bit LOAD alignment
-  16 KB (`0x4000`) was checked on the built APK. No `libwg-go.so`, no `com.wireguard.*`, no
+  splits `app-armeabi-v7a`, `app-arm64-v8a`, `app-x86_64`, `app-universal`; all x86_64 and
+  arm64-v8a APK native libs are stored uncompressed (`extractNativeLibs=false`), every `PT_LOAD`
+  has `p_align=0x4000`, and `zipalign -c -P 16 -v 4` succeeds; on the API 37 16 KB-page x86_64
+  image `libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset (`libam.so`,
+  `libam-quick.so` and `libhev-socks5-tunnel.so` are packaged/aligned but not loaded in proxy
+  mode; see §16 item 14). No `libwg-go.so`, no `com.wireguard.*`, no
   `GoBackend`, no WireGuard Android AAR (`app/proguard-rules.pro` has no WireGuard keep rule;
   `VpnAppWiringTest` asserts these are gone).
 - **Manifest**: merged debug manifest contains the AAR's
   `com.wgtunnel.backend.service.TunnelService` (special-use foreground service) and
   `FOREGROUND_SERVICE_SPECIAL_USE`; the app's `tools:node="remove"` removes
   `com.wgtunnel.backend.service.VpnService` and `VpnCompanionService`; no `BIND_VPN_SERVICE`
-  declaration remains (`accessNetworkState` is already in the manifest). `<service>` in
+  declaration remains (`accessNetworkState` is already in the manifest). The AAR also contributes
+  `ACCESS_LOCAL_NETWORK`; on API 37 it is declared but `granted=false` with appop `ignore` while
+  the app targets SDK 36 and no prompt/denial was observed (local-network runtime protection when
+  targeting API 37 is not tested; see §16). `<service>` in
   `:core:vpn`'s own manifest is only the non-exported `VpnActionReceiver` (a receiver).
 - **JNI gate**: `./gradlew verifyJniSymbols` scans `external fun` under `core/dictionary` and
   `core/ocr` only (17 external functions checked); `:core:vpn`'s JNI surface is WG Tunnel's
@@ -852,16 +868,20 @@ Host JVM gates on this branch (the suites above cover the pure layers and wiring
 after edits):
 
 - APK splits are `arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal` with no `x86`; native libs
-  `libam-go.so`, `libam-quick.so`, `libam.so`, `libhev-socks5-tunnel.so`; 64-bit LOAD alignment
-  `0x4000`; no `libwg-go` / `com.wireguard`.
+  `libam-go.so`, `libam-quick.so`, `libam.so`, `libhev-socks5-tunnel.so`; all x86_64/arm64-v8a
+  libs stored uncompressed (`extractNativeLibs=false`), every `PT_LOAD` `p_align=0x4000`, and
+  `zipalign -c -P 16 -v 4` successful; on the API 37 16 KB image `libam-go.so` loaded from
+  `base.apk` (see §16 item 14); no `libwg-go` / `com.wireguard`.
 - `verifyGplFree` covers 19 seam files; `verifyJniSymbols` covers 17 external functions; merged
   debug manifest has no `VpnService`/`BIND_VPN_SERVICE` and keeps `TunnelService` +
   `FOREGROUND_SERVICE_SPECIAL_USE`.
 
-**Device validation runs (2026-12-20).** Two runs plus a post-fix re-run of the second-run
-harness on disposable API 35 (Android 15) `google_apis` x86_64 emulators with temporary
-instrumentation harnesses (**not committed**; deleted). They covered the matrix below against
-API 35 x86_64 only; see §16 for exact pass/partial/not-tested boundaries.
+**Device validation runs (2026-12-20).** Three runs (API 37 as the third): the first and second
+on disposable API 35 (Android 15) `google_apis` x86_64 emulators (the second with a post-fix
+re-run of its harness), and the third on a disposable API 37 (Android 17) 16 KB-page
+`google_apis_playstore_ps16k` x86_64 emulator; all used temporary instrumentation harnesses
+(**not committed**; deleted). They covered the matrix below against API 35 x86_64 and (third
+run) API 37/16 KB x86_64; see §16 for exact pass/partial/not-tested boundaries.
 
 - **First run (historical; superseded where noted).** Emulator with `-dns-server` pointed at
   `vpn-lab-7f3a` (tunnel `10.66.0.0/24`, server `10.66.0.1`, client `10.66.0.2`):
@@ -906,13 +926,67 @@ API 35 x86_64 only; see §16 for exact pass/partial/not-tested boundaries.
   WebView 124 — the document-start script does not run in Service Worker/worker globals, so
   `WebTransport` there remains a constructor (residual gap; network WebTransport is still blocked
   by the HTTP-only proxy).
-- **Remaining gaps after second run and post-fix re-run:** arm64/physical device; API 37 / 16 KB; real Cloudflare +
-  real extension; worker/SW `WebTransport` constructor not shadowed (document-start does not run
-  in workers; network WebTransport still blocked by HTTP-only proxy); SharedWorker absent in
-  WebView 124; system-VPN coexistence; full sync/background; Android 14/16 FGS/DND; secondary
-  process; app UI screens not driven by the device harness (underlying seams validated); actual
-  WebTransport traffic not exercised beyond constructor probing; unsupported
-  `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT` fail-closed not exercised on device.
+- **Third run — API 37 / 16 KB (`vpn-lab-api37` incus WireGuard lab; 61/61 checks PASS).**
+  Disposable AVD `vpnlab-api37` (`system-images;android-37.0;google_apis_playstore_ps16k;x86_64`,
+  API 37 / Android 17 build `CE2A.260420.050`, user/dev-keys, `ro.debuggable=0`, `ro.secure=1`,
+  non-root Play Store image, shell uid 2000; `getconf PAGE_SIZE=16384`, props `16384/16384`,
+  cmdline `page_shift=14`; WebView `145.0.7632.218`, GMS 26.11.36, Play Store 55.1.11-34); lab
+  tunnel client `10.77.0.2`, server `10.77.0.1`, tunnel-only endpoints `10.77.0.81`, sentinel
+  `10.55.6.93:8080`. Harness run 2 passed **61/61** checks (run 1 had 42 pass / 18
+  harness-script failures fixed in the harness, not production; no production code changes) and
+  cold install/launch passed with no `FATAL`/`UnsatisfiedLinkError`/`dlopen`/`CANNOT LINK`/
+  linker errors; `libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset (nativeloader
+  ok). Static 16 KB: `zipalign -c -P 16 -v 4` Verification successful; all x86_64 and arm64-v8a
+  APK native libs Stored/uncompressed, every `PT_LOAD` `p_align=0x4000`, `extractNativeLibs=false`.
+  Runtime: tunnel `UP`; raw proxy 200 remote `10.77.0.2` / unauthenticated 407; merged manifest
+  has `FOREGROUND_SERVICE_SPECIAL_USE`, `ACCESS_LOCAL_NETWORK` (from AAR), `TunnelService`
+  specialUse + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, no `VpnService`/`BIND_VPN_SERVICE`;
+  `ACCESS_LOCAL_NETWORK` was declared but `granted=false`/appop `ignore` with no prompt/denial
+  while app targetSdk 36, and tunnel UDP to underlay + tunneled traffic worked; FGS notification
+  observed at proxy id `0x5611` (`22033`, prior API 35 id `0x5610`), channel `komikun_vpn`, title
+  `Local tunnel`, `TunnelService isForeground=true foregroundId=22033 types=0x40000000`;
+  `POST_NOTIFICATIONS` denied on fresh install and granted for the notification check. WebView
+  `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT` true; HTTP/HTTPS hostname and IP-literal markers
+  loaded with strict TLS (no SSL bypass) after a lab CA was installed as user CA via Settings UI
+  (non-root API 37 blocks direct CertInstaller CA install: `Install CA certificates in Settings`);
+  ServiceWorker `https://sw.test/` strict TLS `isSecureContext=true` registered/active/controller
+  with `/sw-echo`, `/sw-network`, `/sw-log` through tunnel `10.77.0.2`; `http://sw.localhost/` also
+  secure context with working SW/controller; fetch/XHR POST/cookie through tunnel (`POST
+  /post?x=1` 200 remote `10.77.0.2`, cookie readback); all 68 post-setup server requests remote
+  `{10.77.0.2: 65, 10.77.0.3: 3}` with no direct egress and sentinel saw no app/emulator direct
+  hits; mitigation ON main-frame `RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/
+  `WebTransport` `undefined` non-writable/non-configurable while `fetch`/XHR/WebSocket/
+  `MediaStream`/`getUserMedia` remain functions, OFF all four functions; SW globals RTC types
+  `undefined` but `WebTransport` function, blob worker `WebTransport` `undefined` under
+  mitigation ON / function OFF, SharedWorker unavailable in WebView 145; relay loopback-only
+  ephemeral, shell uid 2000 reached it unauthenticated and loaded the marker, endpoint
+  null/listener gone/`nc` Connection refused after last session close and after Disconnect
+  broadcast, dead relay with override set gave WebView `ERR_PROXY_CONNECTION_FAILED` and no
+  sentinel hit, `acquireWebViewSession` gave `USER_DISCONNECTED`; reconnect `credGen 1→2` with old
+  credentials 407 and tunnel working; profile switch LabA→LabB (`gen 2→3`, egress `10.77.0.3`)
+  left a held raw WebView session failing closed (`ERR_PROXY_CONNECTION_FAILED`, relay stopped)
+  until re-acquired then worked, switch back egress `10.77.0.2`, Disconnect broadcast → DOWN.
+  API 37 differences: CertInstaller redirects CA install to Settings, proxy-mode notification id
+  `0x5611` (prior API 35 doc recorded `0x5610`), 16 KB page image/non-root Play Store. Evidence
+  logs:
+  `/tmp/opencode/vpn-lab-api37/logs/api37-*` (`api37-summary.txt`, `api37-result-run2.txt`,
+  `api37-harness-run2.txt`, `api37-logcat-run2.txt`, `api37-cold-launch-logcat.txt`,
+  `api37-device-info.txt`, `api37-merged-manifest-snippet.txt`, `api37-ca-trust-notes.txt`,
+  `api37-http-summary.txt`, `api37-sentinel-summary.txt`).
+- **Remaining gaps after third (API 37/16 KB) run:** arm64/physical device (x86_64 emulators
+  only; arm64/physical 16 KB still unvalidated); runtime loading of `libam.so`/`libam-quick.so`/
+  `libhev-socks5-tunnel.so` not exercised in proxy mode (static 16 KB alignment verified; only
+  `libam-go.so` mapped); API 37 local-network runtime protection when targeting API 37 not tested
+  (app targetSdk 36; permission declared from AAR, `granted=false`/appop `ignore`, no
+  prompt/denial observed); CA install on non-root API 37 requires Settings UI; real Cloudflare +
+  real extension; SW-global `WebTransport` constructor not shadowed (document-start does not run
+  in SW globals; blob worker matched ON undefined/OFF function on API 37; network WebTransport
+  still blocked by HTTP-only proxy); SharedWorker unavailable in WebView 124/145; system-VPN
+  coexistence; full sync/background; Android 14/16 FGS/DND; secondary process; app UI screens not
+  driven by the device harness (underlying seams validated); actual WebTransport traffic not
+  exercised beyond constructor probing; unsupported `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT`
+  fail-closed not exercised on device; STUN/QUIC/UDP capture observations remain from the first
+  run (not re-measured in the second or third runs).
 - The JVM tests still never load the Android-ABI `.so`s or run a real WebView/engine; the only
   committed instrumented test in the repo remains `OcrBakeArchiveTest` (device-only).
 
@@ -1030,7 +1104,7 @@ AndroidKeyStore KeyGenerator not available` on device and blocked every profile 
 decrypt and persistence across a cold restart verified on device. The IP-literal WebView SOCKS5
 failure found in this run was fixed later the same day by the HTTP relay (second run below).
 
-### Validation run — 2026-12-20 (second run + post-fix re-run, current)
+### Validation run — 2026-12-20 (second run + post-fix re-run, API 35)
 
 **Setup / method.** Disposable API 35 (Android 15) `google_apis` x86_64 emulator plus the
 `vpn-lab-sw` incus WireGuard lab (tunnel `10.66.0.2` client, server `10.66.0.1`, sentinels on
@@ -1053,7 +1127,69 @@ pre-fix second run, 0 ms and 14 ms in the post-fix re-run, endpoint null/refused
 direct request with the tunnel down/dead relay → `ERR_PROXY_CONNECTION_FAILED`,
 `acquireWebViewSession` after disconnect `USER_DISCONNECTED`).
 
-**Matrix outcome (items above; updated rows from the second run/post-fix re-run where noted, others first run):**
+### Validation run — 2026-12-20 (third run — API 37 / 16 KB, current)
+
+**Setup / method.** Disposable AVD `vpnlab-api37` from
+`system-images;android-37.0;google_apis_playstore_ps16k;x86_64`: API 37 / Android 17 build
+`CE2A.260420.050` (user/dev-keys, `ro.debuggable=0`, `ro.secure=1`, non-root Play Store image,
+shell uid 2000); `getconf PAGE_SIZE=16384`, props `16384/16384`, cmdline `page_shift=14`; WebView
+`145.0.7632.218`, GMS 26.11.36, Play Store 55.1.11-34. Disposable incus WireGuard lab
+`vpn-lab-api37` (client tunnel `10.77.0.2`, server `10.77.0.1`, tunnel-only endpoints
+`10.77.0.81`, sentinel `10.55.6.93:8080`). Temporary uncommitted instrumentation harness deleted
+before commit; harness run 2 **61/61 checks PASS** (run 1 had 42 pass / 18 harness-script
+failures fixed in the harness, not production; no production code changes). Static 16 KB check:
+`zipalign -c -P 16 -v 4` Verification successful; all x86_64 and arm64-v8a APK native libs
+Stored/uncompressed, every `PT_LOAD` `p_align=0x4000`, `extractNativeLibs=false`.
+
+**Results.** Cold install/launch passed (MainActivity displayed; logcat had no
+`FATAL`/`UnsatisfiedLinkError`/`dlopen`/`CANNOT LINK`/linker errors); `libam-go.so` mapped from
+`base.apk` at a 16 KB-aligned offset with nativeloader ok. Tunnel `UP`; raw authenticated proxy
+200 remote `10.77.0.2`, unauthenticated 407. Merged manifest: `FOREGROUND_SERVICE_SPECIAL_USE`,
+`ACCESS_LOCAL_NETWORK` (from AAR), `TunnelService` specialUse + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`,
+no `VpnService`/`BIND_VPN_SERVICE`. API 37 local network: declared, `granted=false`/appop
+`ignore`, no prompt/denial observed, tunnel UDP to underlay + tunneled traffic worked (app targetSdk
+36). FGS notification present (proxy-mode id `0x5611` / `22033`, prior API 35 id `0x5610`;
+channel `komikun_vpn`, title `Local tunnel`, `TunnelService isForeground=true foregroundId=22033
+types=0x40000000`); `POST_NOTIFICATIONS` default denied on fresh install and granted for the
+notification check. WebView `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT` true; HTTP/HTTPS hostname
+and IP-literal pages (`http(s)://webview.test/page`, `http(s)://10.77.0.81/page`) loaded markers
+with strict TLS on HTTPS (no SSL bypass) after the lab CA was installed as **user CA via Settings
+UI** (non-root API 37 blocks direct CertInstaller CA install: `Install CA certificates in
+Settings`); ServiceWorker `https://sw.test/` strict TLS `isSecureContext=true`,
+registered/active/controller, `/sw-echo` + `/sw-network` + `/sw-log` through tunnel `10.77.0.2`,
+`http://sw.localhost/` also secure context with working SW/controller; fetch/XHR POST/cookie
+through tunnel (`POST /post?x=1` 200 remote `10.77.0.2`, cookie readback). All 68 post-setup
+server requests remote `{10.77.0.2: 65, 10.77.0.3: 3}`, no direct; sentinel unchanged (no
+app/emulator direct hits). Mitigation ON main-frame `RTCPeerConnection`/
+`webkitRTCPeerConnection`/`RTCDataChannel`/`WebTransport` `undefined`
+non-writable/non-configurable, `fetch`/XHR/WebSocket/`MediaStream`/`getUserMedia` functions; OFF
+all four functions. SW globals: RTC types `undefined` but `WebTransport` function; blob worker
+`WebTransport` `undefined` under mitigation ON / function OFF; SharedWorker unavailable in
+WebView 145. Relay loopback-only ephemeral; shell uid 2000 unauthenticated `nc` probe reached
+relay and loaded marker; after last session close and after Disconnect broadcast endpoint null,
+listener gone, `nc` Connection refused; dead relay with override set → WebView
+`ERR_PROXY_CONNECTION_FAILED`, no sentinel hit, `USER_DISCONNECTED`; reconnect `credGen 1→2`, old
+credentials 407, tunnel works; second disposable WG peer `10.77.0.3` profile switch LabA→LabB
+(`gen 2→3`, egress `10.77.0.3`): the raw held WebView session's loads fail closed after the profile
+switch — relay stopped, `ERR_PROXY_CONNECTION_FAILED` — until a fresh session is acquired, then
+work; the production `VpnWebViewGate` close/block/Retry path was not device-exercised (JVM/UI
+wiring covers it); switch back egress `10.77.0.2`, Disconnect broadcast → DOWN.
+
+**API 37 differences observed:** CertInstaller redirects CA install to Settings; proxy-mode
+notification id `0x5611` (prior API 35 doc recorded
+`0x5610`); 16 KB page image/non-root Play Store. **Not exercised in this run:** arm64/physical
+16 KB; runtime loading of `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` (packaged and
+16 KB-aligned but not mapped in proxy mode; WG Tunnel proxy backend loads only `libam-go.so`, and
+`libhev-socks5-tunnel.so` belongs to the removed TUN path); API 37 local-network runtime
+protection when targeting API 37; STUN/QUIC/UDP captures; port rotation; DND/Android 14/16 FGS
+restrictions; system-VPN coexistence; full sync/background; secondary process; real Cloudflare.
+
+**Evidence logs.** `/tmp/opencode/vpn-lab-api37/logs/api37-*`: `api37-summary.txt`,
+`api37-result-run2.txt`, `api37-harness-run2.txt`, `api37-logcat-run2.txt`,
+`api37-cold-launch-logcat.txt`, `api37-device-info.txt`, `api37-merged-manifest-snippet.txt`,
+`api37-ca-trust-notes.txt`, `api37-http-summary.txt`, `api37-sentinel-summary.txt`.
+
+**Matrix outcome (items above; updated rows from the second run/post-fix re-run and third API 37 run where noted, others first run):**
 
 | Item | Outcome | Evidence / boundary |
 |---|---|---|
@@ -1061,38 +1197,50 @@ direct request with the tunnel down/dead relay → `ERR_PROXY_CONNECTION_FAILED`
 | 2 Cloudflare POST/XHR/cookie handoff | **PASS (synthetic) / NOT TESTED (real)** | Synthetic 503 `cf-mitigated: challenge` through hidden WebView: fetch/XHR POST/cookie/WS/challenge passed via tunnel source `10.66.0.2`, hidden-WebView report confirms mitigation, retry 200 with cookies; real Cloudflare challenge not attempted. Second run revalidated SW/page fetch/XHR POST/cookie handoff through the HTTP relay; real Cloudflare still not attempted. |
 | 3 Handover / hostname endpoint | **PASS** | Hostname-endpoint profile UP; airplane network toggle restarted/re-resolved generations 20→22; numeric profile generation 23 unchanged; idle close ~15 s and on-demand restart works. (Wi-Fi↔cellular specifically not exercised.) |
 | 4 DNS/MTU edit or profile switch with live traffic | **PASS** | Profile switch aborted in-flight `/slow` (client `SocketException: Socket closed` ~200 ms, server `slow_aborted` `ConnectionResetError`) then new profile UP/rotated credential/new request; same-profile MTU edit aborted the client call while the server `/slow` still buffered to `slow_complete` after 20 s — client socket closed, no direct egress (residual server-side observation). |
-| 5 External loopback probes | **PASS (second run + post-fix re-run; first-run SOCKS5 observation superseded)** | Shell UID 2000 reached the loopback HTTP relay unauthenticated while a tunneled WebView session was alive and loaded the marker (expected exposure window); after the last session closed the relay endpoint was null/refused in 1 ms (0 ms in the post-fix re-run); after `disconnect()` the relay closed in 16 ms (14 ms in the post-fix re-run); no SOCKS listener exists. WG Tunnel's authenticated HTTP listener (`407` + Basic challenge, bogus-credential rejection) was **not re-probed in these runs** — that contract is covered by the first-run probe and the JVM `HttpProxyProbe` tests. First run had `127.0.0.1:46575` (HTTP) / `:37455` (SOCKS) with unauthenticated SOCKS greeting/CONNECT — superseded. |
-| 6 WebRTC/WebTransport/QUIC/ServiceWorker | **PASS (second run + post-fix re-run; scope caveat)** | Mitigation ON main-frame `RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/`WebTransport` `undefined` non-writable/non-configurable, while `fetch`/XHR/WebSocket/`MediaStream`/`getUserMedia` remain functions; OFF main-frame types are functions and SW/tunnel still work; per-source resolver matched expected matrix and prefs persisted. Baseline STUN (`10.55.6.1`) and QUIC UDP/443 capture observations belong to the first run and were **not re-measured in these runs** (captures dir empty). **ServiceWorker over HTTPS PASS** with a locally generated CA trusted as **user CA** (same SWRESULT/CA results in the post-fix re-run): `https://sw.test/` `isSecureContext=true`, SW available/registered/ready/controller, SW-intercepted `/sw-echo`, SW network fetch `/sw-network`, page fetch `/echo`, XHR POST, cookie all through tunnel `10.66.0.2`, no 407/auth failures (relay injects auth; WebView never handles 407). CA findings (observed behaviour; no Chromium internal codes claimed): a 10-year leaf failed TLS/certificate validation, a regenerated 365-day leaf loaded HTTPS pages; with the CA in the **system** store HTTPS pages loaded but the SW script fetch failed TLS (`An SSL certificate error occurred when fetching the script`); moving the CA to the **user-only** store (system CA + Conscrypt APEX bind mount removed; final `TRUST_DIAG` `userCA=true apexCA=false sysCA=false`) fixed the HTTPS page and SW registration. `http://sw.localhost/` fallback not needed. **Scope caveat:** document-start does not run in SW/workers — SW `rtc:undefined` but `webTransport:function`, dedicated worker `hasRTCPeerConnection:false`/`hasWebTransport:true`, SharedWorker unavailable in WebView 124; worker/SW `WebTransport` constructor remains a residual gap (network WebTransport still blocked by HTTP-only proxy). Real Cloudflare not tested. |
-| 7 Single tunnel / notification / FGS / port rotation | **PASS (API 35 subset)** | `TunnelService` FGS notification after `POST_NOTIFICATIONS` grant (channel `komikun_vpn`, id `0x5610`); notification denied on fresh install leaves no record (documented caveat); binding the old HTTP port forced rotation `46575/37455`→`42775/44359`, `portGen 1→2`, route/source generations bump, stale client `ROUTE_CHANGED`; Disconnect broadcast → DOWN. DND, Android 14/16 FGS restrictions and background-start restrictions not tested. |
+| 5 External loopback probes | **PASS (second run + post-fix re-run; API 37 third run revalidated; first-run SOCKS5 observation superseded)** | Shell UID 2000 reached the loopback HTTP relay unauthenticated while a tunneled WebView session was alive and loaded the marker (expected exposure window); after the last session closed the relay endpoint was null/refused in 1 ms (0 ms in the post-fix re-run); after `disconnect()` the relay closed in 16 ms (14 ms in the post-fix re-run); no SOCKS listener exists. WG Tunnel's authenticated HTTP listener (`407` + Basic challenge, bogus-credential rejection) was **not re-probed in the API 35 runs** — that contract is covered by the first-run probe and the JVM `HttpProxyProbe` tests. First run had `127.0.0.1:46575` (HTTP) / `:37455` (SOCKS) with unauthenticated SOCKS greeting/CONNECT — superseded. API 37 third run revalidated the relay exposure/lifecycle (shell uid 2000 unauthenticated `nc` reached the relay and loaded the marker; endpoint null, listener gone, `nc` Connection refused after last session close and after Disconnect broadcast) and probed the raw WG Tunnel HTTP listener (unauthenticated `407`, old credentials `407` after reconnect). |
+| 6 WebRTC/WebTransport/QUIC/ServiceWorker | **PASS (second run + post-fix re-run; API 37 third run revalidated; scope caveat)** | Mitigation ON main-frame `RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/`WebTransport` `undefined` non-writable/non-configurable, while `fetch`/XHR/WebSocket/`MediaStream`/`getUserMedia` remain functions; OFF main-frame types are functions and SW/tunnel still work; per-source resolver matched expected matrix and prefs persisted. Baseline STUN (`10.55.6.1`) and QUIC UDP/443 capture observations belong to the first run and were **not re-measured in these runs** (captures dir empty). **ServiceWorker over HTTPS PASS** with a locally generated CA trusted as **user CA** (same SWRESULT/CA results in the post-fix re-run): `https://sw.test/` `isSecureContext=true`, SW available/registered/ready/controller, SW-intercepted `/sw-echo`, SW network fetch `/sw-network`, page fetch `/echo`, XHR POST, cookie all through tunnel `10.66.0.2`, no 407/auth failures (relay injects auth; WebView never handles 407). CA findings (observed behaviour; no Chromium internal codes claimed): a 10-year leaf failed TLS/certificate validation, a regenerated 365-day leaf loaded HTTPS pages; with the CA in the **system** store HTTPS pages loaded but the SW script fetch failed TLS (`An SSL certificate error occurred when fetching the script`); moving the CA to the **user-only** store (system CA + Conscrypt APEX bind mount removed; final `TRUST_DIAG` `userCA=true apexCA=false sysCA=false`) fixed the HTTPS page and SW registration. `http://sw.localhost/` fallback not needed. **Scope caveat:** document-start does not run in SW/workers — SW `rtc:undefined` but `webTransport:function`, dedicated worker `hasRTCPeerConnection:false`/`hasWebTransport:true`, SharedWorker unavailable in WebView 124/145; worker/SW `WebTransport` constructor remains a residual gap (network WebTransport still blocked by HTTP-only proxy). Real Cloudflare not tested. API 37 third run: mitigation ON main-frame `RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/`WebTransport` `undefined` non-writable/non-configurable with `fetch`/XHR/WebSocket/`MediaStream`/`getUserMedia` functions; OFF all four are functions; strict TLS HTTPS pages and `https://sw.test/`/`http://sw.localhost/` ServiceWorker worked after the lab CA was installed as a user CA via Settings UI (non-root API 37 blocks direct CertInstaller CA install); SW globals RTC types `undefined` but `WebTransport` function, blob worker `WebTransport` `undefined` under mitigation ON / function OFF, SharedWorker unavailable in WebView 145; STUN/QUIC captures not re-measured in this run. |
+| 7 Single tunnel / notification / FGS / port rotation | **PASS (API 35 subset; API 37 notification/FGS revalidated)** | `TunnelService` FGS notification after `POST_NOTIFICATIONS` grant (channel `komikun_vpn`, id `0x5610` on API 35); notification denied on fresh install leaves no record (documented caveat); binding the old HTTP port forced rotation `46575/37455`→`42775/44359`, `portGen 1→2`, route/source generations bump, stale client `ROUTE_CHANGED`; Disconnect broadcast → DOWN. API 37 third run: proxy-mode FGS notification id `0x5611` (`22033`), channel `komikun_vpn`, title `Local tunnel`, `POST_NOTIFICATIONS` denied on fresh install and granted for the check, `TunnelService isForeground=true foregroundId=22033 types=0x40000000`, Disconnect broadcast → DOWN; port rotation not re-exercised. DND, Android 14/16 FGS restrictions and background-start restrictions not tested. |
 | 8 Profile switch / credential rotation | **PASS** | Same-profile reconnect keeps ports/portGen and bumps `credGen`; profile switch aborts old calls, rotates creds, new request uses new client IP/profile. |
 | 9 Source/global Direct↔tunnel regeneration | **PASS (partial)** | Synthetic source 424242 `USE_VPN`↔`DIRECT`: generation bumps, old source client `ROUTE_CHANGED`, direct sentinel `10.55.6.1` vs tunnel `10.66.0.2`; target defaults (sync/Drive/OCR/dictionary direct), SYNC_YOMI toggle→proxy, extension updates/app updates/Discord proxy default, Google Drive toggle inert, disconnect latch `USER_DISCONNECTED`. **Partial:** ExtensionManager source reload not directly observed (no third-party extension fixture). |
 | 10 Sync targets fail closed / background | **PARTIAL** | Target policy asserts fail closed under latch (`USER_DISCONNECTED`, no direct sentinel); no full sync/background run. |
 | 11 Google Drive direct | **PASS (policy only)** | Drive target route stays DIRECT and toggle inert; no actual Drive sync executed. |
 | 12 System VPN coexistence | **NOT TESTED** | No foreign `VpnService` test app in the lab. |
-| 13 `http://` accepted by WebView `ProxyController` | **PASS (second run + post-fix re-run)** | WebView 124 accepts `http://127.0.0.1:<relayPort>` (first-run `socks5://` observation superseded) and hostname/IP-literal HTTP/HTTPS pages load through the relay/tunnel with no `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`; unsupported/old WebView and apply/clear failure-on-device not exercised (unit tests cover fail-closed). |
-| 14 16 KB page loading | **NOT TESTED** | API 35 x86_64 4 KB image only; static APK alignment 0x4000 and native libs verified. |
-| 15 Profile import/paste/encryption/undecryptable | **PASS (partial)** | 5 profiles import/encrypt/decrypt on device and survive cold restart; `missing_dns` warning, NO_DNS failures; SAF/paste size cap, keystore loss/`PROFILE_UNDECRYPTABLE` and backup exclusion not exercised on device (JVM tests cover). |
+| 13 `http://` accepted by WebView `ProxyController` | **PASS (second run + post-fix re-run; API 37 third run revalidated)** | WebView 124 accepts `http://127.0.0.1:<relayPort>` (first-run `socks5://` observation superseded) and hostname/IP-literal HTTP/HTTPS pages load through the relay/tunnel with no `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`; unsupported/old WebView and apply/clear failure-on-device not exercised (unit tests cover fail-closed). API 37 third run (WebView 145): `PROXY_OVERRIDE=true`, `DOCUMENT_START_SCRIPT=true`, hostname/IP-literal HTTP/HTTPS pages loaded through the relay with strict TLS on HTTPS and no `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`. |
+| 14 16 KB page loading | **PASS (API 37 16 KB x86_64 emulator; arm64/physical 16 KB still unvalidated)** | API 37 (Android 17) `google_apis_playstore_ps16k` x86_64 AVD `vpnlab-api37` (`getconf PAGE_SIZE=16384`, props `16384/16384`, cmdline `page_shift=14`, non-root Play Store image, shell uid 2000): cold install/launch passed with no `FATAL`/`UnsatisfiedLinkError`/`dlopen`/`CANNOT LINK`/linker errors; `libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset (`0x3340000`, nativeloader ok); tunnel UP and WebView traffic worked. Static: `zipalign -c -P 16 -v 4` Verification successful; all x86_64 and arm64-v8a APK native libs Stored/uncompressed, every `PT_LOAD` `p_align=0x4000`, `extractNativeLibs=false`. Boundary: `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` are packaged and 16 KB-aligned but not mapped in proxy mode (WG Tunnel proxy backend loads only `libam-go.so`; `libhev-socks5-tunnel.so` belongs to the removed TUN path), so their runtime loading was not exercised; API 35 x86_64 4 KB image only previously. |
+| 15 Profile import/paste/encryption/undecryptable | **PASS (partial; API 37 read/decrypt/switch subset)** | 5 profiles import/encrypt/decrypt on device and survive cold restart; `missing_dns` warning, NO_DNS failures; SAF/paste size cap, keystore loss/`PROFILE_UNDECRYPTABLE` and backup exclusion not exercised on device (JVM tests cover). API 37 third run: profiles LabA/LabB were read/decrypted and switched live (`LabA→LabB→LabA`). |
 | 16 Process death | **PASS** | Live `am force-stop` while UP removed process, `TunnelService`, listeners and notification; cold start `IDLE gen0`, no auto-tunnel, profiles readable, explicit connect works. |
-| 17 Notification permission / FGS | **PASS (API 35)** | Denied install has no notification record; granted shows FGS notification; Disconnect action → DOWN. DND/Android 14/16 restrictions not tested. |
+| 17 Notification permission / FGS | **PASS (API 35; API 37 revalidated)** | Denied install has no notification record; granted shows FGS notification; Disconnect action → DOWN. DND/Android 14/16 restrictions not tested. API 37 third run: `POST_NOTIFICATIONS` denied on fresh install, granted for the notification check; FGS notification id `0x5611` (`22033`), channel `komikun_vpn`, title `Local tunnel`, `TunnelService` specialUse (foregroundId `22033`), Disconnect broadcast → DOWN. |
 | 18 Secondary process caveat | **NOT TESTED** | Host tests pin main-process installation only. |
-| 19 Loopback/private ranges + relay/override lifecycle | **PASS (second run + post-fix re-run; IP-literal fixed)** | Tunnel UP: all 31 WebView/SW server requests remote `10.66.0.2`; hostname `webview.test/page` and IP-literal `10.66.0.81/page` HTTP/HTTPS load markers (IP-literal SOCKS5 failure fixed by HTTP relay); process-wide override apply/clear is covered by JVM `WebViewProxySessionManagerTest` (not probed by the device harness in these runs); relay starts only with sessions, closes in 0 ms after last session and 14 ms after `disconnect()` (1 ms/16 ms in the pre-fix second run), endpoint null/refused; sentinel saw no direct request with tunnel down and dead relay configured (`net::ERR_PROXY_CONNECTION_FAILED`); `acquireWebViewSession` after disconnect `USER_DISCONNECTED`. Old-socket survival not tested. |
+| 19 Loopback/private ranges + relay/override lifecycle | **PASS (second run + post-fix re-run; API 37 third run revalidated; IP-literal fixed)** | Tunnel UP: all 31 WebView/SW server requests remote `10.66.0.2`; hostname `webview.test/page` and IP-literal `10.66.0.81/page` HTTP/HTTPS load markers (IP-literal SOCKS5 failure fixed by HTTP relay); process-wide override apply/clear is covered by JVM `WebViewProxySessionManagerTest` (not probed by the device harness in these runs); relay starts only with sessions, closes in 0 ms after last session and 14 ms after `disconnect()` (1 ms/16 ms in the pre-fix second run), endpoint null/refused; sentinel saw no direct request with tunnel down and dead relay configured (`net::ERR_PROXY_CONNECTION_FAILED`); `acquireWebViewSession` after disconnect `USER_DISCONNECTED`. Old-socket survival not tested. API 37 third run: all 68 post-setup server requests remote `{10.77.0.2: 65, 10.77.0.3: 3}`, no direct and sentinel unchanged; hostname/IP-literal HTTP/HTTPS markers loaded with strict TLS on HTTPS; relay started only with a session, closed on last session close and Disconnect broadcast (endpoint null, listener gone), dead relay → `ERR_PROXY_CONNECTION_FAILED` with no sentinel hit, `USER_DISCONNECTED` after disconnect; profile switch held raw WebView session failed closed (`ERR_PROXY_CONNECTION_FAILED`, relay stopped) until re-acquired; process-wide override apply/clear still not directly probed on device. |
 
-**Packaging/runtime (API 35 x86_64 only):** install + cold launch pass, `TunnelService` present
-(`specialUse`), manifest removes `VpnService`/`VpnCompanionService`/`BIND_VPN_SERVICE`, x86_64
-native libs stored uncompressed (`extractNativeLibs=false`, mapped from `base.apk`) and tunnel
-traffic proves the engine loads, keystore works, no VPN consent/slot, no `FATAL`/`UnsatisfiedLink`.
+**Packaging/runtime (API 35 x86_64 and API 37 16 KB x86_64):** install + cold launch pass,
+`TunnelService` present (`specialUse`), manifest removes `VpnService`/`VpnCompanionService`/
+`BIND_VPN_SERVICE`, x86_64 native libs stored uncompressed (`extractNativeLibs=false`, mapped
+from `base.apk`) and tunnel traffic proves the engine loads, keystore works, no VPN consent/slot,
+no `FATAL`/`UnsatisfiedLink`. On API 37/16 KB, `libam-go.so` mapped from `base.apk` at a 16 KB
+offset with no linker/FATAL errors; `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` are
+packaged/16 KB-aligned but not loaded in proxy mode; `ACCESS_LOCAL_NETWORK` (from the AAR) is
+declared but `granted=false`/appop `ignore` while app targetSdk 36 and no prompt/denial was
+observed (targeting API 37 not tested); the FGS notification used proxy id `0x5611` (`22033`)
+on API 37 vs `0x5610` on API 35; CA install on the non-root API 37 image required Settings UI.
 UI settings screens were verified via controller/instrumentation assertions, not uiautomator
 navigation.
 
-**Residual merge blockers / follow-up gaps:** arm64/physical-device run; API 37 / 16 KB boot
-image; real Cloudflare + real extension; worker/SW `WebTransport` constructor not shadowed
-(document-start does not run in workers; network WebTransport still blocked by HTTP-only proxy);
-SharedWorker unavailable in WebView 124; system-VPN coexistence (`ALLOW_WITH_WARNING` /
-`BLOCK_WHEN_VPN_ACTIVE`); unsupported `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT` fail-closed on
-device; ExtensionManager reload with a real extension; full sync/background runs; Android 14/16
-FGS restrictions/DND; secondary process; app UI screens not driven by the device harness
-(underlying seams validated); actual WebTransport traffic not exercised beyond constructor
-probing.
+**Residual merge blockers / follow-up gaps:** arm64/physical-device run (x86_64 emulators only;
+arm64/physical 16 KB still unvalidated); runtime loading of `libam.so`/`libam-quick.so`/
+`libhev-socks5-tunnel.so` not exercised in proxy mode (static 16 KB alignment verified; only
+`libam-go.so` mapped); API 37 local-network runtime protection when targeting API 37 not tested
+(app targetSdk 36; `ACCESS_LOCAL_NETWORK` declared from AAR, `granted=false`/appop `ignore`, no
+prompt/denial observed); CA install on non-root API 37 requires Settings UI; real Cloudflare +
+real extension; SW-global `WebTransport` constructor not shadowed (document-start does not run
+in SW globals; blob worker matched ON undefined/OFF function on API 37; network WebTransport
+still blocked by HTTP-only proxy); SharedWorker unavailable in WebView 124/145; system-VPN
+coexistence (`ALLOW_WITH_WARNING` / `BLOCK_WHEN_VPN_ACTIVE`); unsupported `PROXY_OVERRIDE`/
+`DOCUMENT_START_SCRIPT` fail-closed on device; ExtensionManager reload with a real extension;
+full sync/background runs; Android 14/16 FGS restrictions/DND; secondary process; app UI screens
+not driven by the device harness (underlying seams validated); actual WebTransport traffic not
+exercised beyond constructor probing; STUN/QUIC/UDP capture observations remain from the first
+run (not re-measured in the second or third runs).
 
 ## 17. Threat and leak model (honest)
 
@@ -1125,8 +1273,8 @@ probing.
   `WebTransport` constructor remains there), and does not disable JavaScript; direct UDP/TCP may
   still be reachable through other engine APIs or pages whose WebView route is direct by design.
   The earlier SOCKS5 override IP-literal failure was fixed by the HTTP relay (device-validated
-  2026-12-20, second run); IP-literal HTTP/HTTPS destinations now load through the tunnel with no
-  `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`.
+  2026-12-20, second run and API 37 third run); IP-literal HTTP/HTTPS destinations now load
+  through the tunnel with no `ERR_SOCKS_CONNECTION_FAILED`/`ERR_PROXY_CONNECTION_FAILED`.
 - **Secrets**: configs, private keys, preshared keys, credentials and ciphertext never appear in
   prefs/plain files/logs/notifications/backups; parse/cipher/resolver exceptions are never
   chained into user-visible messages; the routing/auth/probe classes never stringify credentials.
