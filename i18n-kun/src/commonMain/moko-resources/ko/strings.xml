@@ -420,7 +420,10 @@
     <string name="vpn_behavior_title">동작</string>
     <string name="vpn_webview_tunneling">WebView를 터널을 통해 라우팅</string>
     <string name="vpn_webview_tunneling_summary">터널이 필요할 때 WebView가 로컬 WebView 프록시를 통해 경로를 따릅니다. 끄면 모든 WebView가 직접 연결됩니다.</string>
-    <string name="vpn_webview_caveats">WebView(기본 브라우저, 로그인 화면, 숨겨진 Cloudflare 챌린지 WebView)는 경로가 터널을 필요로 할 때 터널의 인증 없는 루프백 SOCKS5 리스너를 가리키는 Android WebView의 프로세스 전체 프록시 재정의를 사용합니다. WebView는 재정의를 공유하며 직접 WebView와 터널 WebView는 충돌하여 차단됩니다. 지원되지 않는 WebView 버전은 페일 클로즈합니다. WebRTC/UDP는 프록시되지 않고 QUIC은 비활성화되거나 폴백되며, 암시적 우회 규칙이 제거되어 루프백/사설/링크 로컬 범위도 프록시됩니다. 변경 전에 열린 소켓은 남아 있을 수 있습니다. WebView를 직접 연결로 만들려면 끄세요.</string>
+    <string name="vpn_webview_caveats">WebView(기본 브라우저, 로그인 화면, 숨겨진 Cloudflare 챌린지 WebView)는 터널된 WebView 세션이 활성인 동안 앱 소유 루프백 HTTP 릴레이를 가리키는 Android WebView의 프로세스 전체 프록시 재정의를 사용합니다. 릴레이는 터널의 업스트림 자격 증명을 주입하며 마지막 터널된 WebView 세션이 끝나거나 터널이 중지되면 닫힙니다. SOCKS5는 제공되지 않습니다. WebView는 재정의를 공유하며 직접 WebView와 터널 WebView는 충돌하여 차단됩니다. 지원되지 않는 WebView 버전은 페일 클로즈합니다. WebRTC/UDP는 프록시되지 않고 QUIC은 비활성화되거나 폴백되며, 암시적 우회 규칙이 제거되어 루프백/사설/링크 로컬 범위도 프록시됩니다. 변경 전에 열린 소켓은 남아 있을 수 있습니다. WebView를 직접 연결로 만들려면 끄세요.</string>
+    <string name="vpn_compatibility_title">호환성</string>
+    <string name="vpn_webview_webrtc_mitigation">터널 WebView의 WebRTC 완화</string>
+    <string name="vpn_webview_webrtc_mitigation_summary">고급 호환성 옵션입니다. 터널 WebView에서 문서 시작 시 페이지 전역 객체의 RTCPeerConnection, webkitRTCPeerConnection, RTCDataChannel, WebTransport를 undefined로 대체하는 스크립트를 추가합니다. 핑거프린팅 및 봇 검사에 영향을 줄 수 있습니다. 사이트가 수정된 페이지를 거부하면 끄세요(WebRTC는 터널 밖에서 계속 사용할 수 있음).</string>
     <string name="vpn_on_demand">온디맨드 라우팅</string>
     <string name="vpn_on_demand_summary">터널 지정 요청이 필요할 때 앱이 터널을 자동으로 시작하도록 허용합니다</string>
     <string name="vpn_idle_timeout">유휴 시간 초과</string>
@@ -430,7 +433,7 @@
     <string name="vpn_limitations_title">이 VPN 작동 방식</string>
     <string name="vpn_limitation_scope">이 앱의 터널 지정 트래픽만 로컬 터널을 통과하며, 기기의 나머지와 직접 트래픽은 영향을 받지 않습니다. 사용자 공간 로컬 프록시이며 Android VpnService나 VPN 슬롯이 아니고 시스템 전체 킬 스위치도 아니며, 다른 VPN 앱은 계속 작동합니다.</string>
     <string name="vpn_limitation_single_profile">터널과 프로파일은 한 번에 하나만 활성이며 프로파일 전환은 수동입니다. 프로파일을 전환하거나 DNS/MTU를 변경하면 이전 터널을 중지하고 진행 중인 터널 지정 호출을 중단한 뒤 새 자격 증명으로 시작합니다 - 재생이나 직접 연결로의 다운그레이드는 없습니다. 수동 연결 해제 후 자동 재연결은 없으며 프로세스 종료 후 자동 재개되지 않습니다.</string>
-    <string name="vpn_limitation_local_proxy">터널은 루프백의 로컬 사용자 공간 프록시입니다. 앱 클라이언트용 인증이 필요한 랜덤 자격 증명 회전 HTTP 프록시와 터널 실행 중 활성인 WebView용 인증 없는 SOCKS5 리스너를 제공합니다. 이 기기에서 네트워크 권한이 있는 다른 앱은 이 루프백 포트에 접근할 수 있습니다(localhost 노출). 루프백 포트는 가능한 안정적으로 유지되고 바인드/프로브 실패 시 회전하여 클라이언트와 소스를 재생성합니다.</string>
+    <string name="vpn_limitation_local_proxy">터널은 루프백의 로컬 사용자 공간 프록시입니다. 앱 클라이언트용 인증이 필요한 랜덤 자격 증명 회전 HTTP 프록시와, 터널된 WebView용 앱 소유 루프백 HTTP 릴레이를 제공합니다. 릴레이는 터널의 업스트림 자격 증명을 주입하며 터널된 WebView 세션이 활성인 동안에만 동작하고 마지막 세션이 끝나거나 터널이 중지되면 닫힙니다. SOCKS5는 제공되지 않습니다. 이 기기에서 네트워크 권한이 있는 다른 앱은 그 시간 동안 이 루프백 포트에 접근할 수 있습니다(localhost 노출). 터널의 인증된 HTTP 프록시 루프백 포트는 가능한 안정적으로 유지되고 바인드/프로브 실패 시 회전하여 클라이언트와 소스를 재생성합니다. WebView 릴레이는 터널된 WebView 세션이 활성인 동안에만 임시 루프백 포트를 바인드하며, 시작할 때마다 새 포트를 받습니다.</string>
     <string name="vpn_limitation_dns">터널 DNS는 엄격합니다. 숫자 DNS, DNS 재정의, 앱 DoH 제공자가 없는 프로파일은 시작을 거부하며 시스템 DNS로 폴백하지 않습니다. 앱 DoH 제공자를 선택하면 터널 트래픽은 터널 DoH로 확인되고 프로파일 검색 도메인은 적용되지 않으며 DoQ는 지원되지 않습니다. 피어 엔드포인트 호스트명은 터널 시작 전 하위 네트워크에서 확인되며(숫자 엔드포인트 권장) 네트워크가 변경되면 호스트명 엔드포인트 터널을 재시작하고 숫자 엔드포인트는 엔진에 의존합니다.</string>
     <string name="vpn_limitation_ignored">wg-quick 후크(PostUp/PreUp/Table 등)와 앱 포함/제외 목록은 가져올 때 경고와 함께 무시됩니다. 분할 터널 프로파일은 경고와 함께 허용되지만 터널은 이 앱의 로컬 프록시일 뿐입니다.</string>
     <string name="vpn_limitation_notification">터널 실행 중에는 지속적인 포그라운드 알림이 표시됩니다. Android 13+에서 알림 권한을 거부하거나 방해 금지 모드가 알림을 숨기면 상태 알림이 보이지 않을 수 있지만 설정 화면에서 터널 상태를 확인할 수 있습니다.</string>
@@ -441,4 +444,9 @@
     <string name="vpn_source_mode_direct">직접 연결</string>
     <string name="vpn_source_note">직접 연결은 이 소스의 요청과 다운로드에서 앱의 로컬 터널을 우회하고 시스템 네트워크를 사용합니다(시스템 VPN은 적용됨). VPN 사용은 전역 스위치를 따르며 기능이 켜져 있고 활성 프로파일이 있으면 터널을 사용하고 활성 프로파일이 없으면 페일 클로즈합니다. 소스 HTTP 트래픽과 다운로드에 적용되며 표지 이미지 로딩은 앱 기본값(Coil)을 따를 수 있습니다.</string>
     <string name="vpn_source_webview_note">WebView는 프로세스 전체의 전역 WebView 경로를 따르므로 소스별 직접 연결이 WebView를 직접 연결로 만들지 않습니다(WebView 설정 참고).</string>
+    <string name="vpn_source_webrtc_mitigation">터널 WebView의 WebRTC 완화</string>
+    <string name="vpn_source_webrtc_mitigation_summary">터널 WebView의 WebRTC 완화에 대한 소스별 재정의(라우팅은 변경되지 않음)</string>
+    <string name="vpn_source_webrtc_inherit">상속(전역 설정 따르기)</string>
+    <string name="vpn_source_webrtc_enabled">사용</string>
+    <string name="vpn_source_webrtc_disabled">사용 안 함</string>
 </resources>

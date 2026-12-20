@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
@@ -70,6 +71,41 @@ class WebViewProxySessionManagerTest {
         }
     }
 
+    private class FakeRelay : WebViewProxyRelay {
+        var startFailure: Throwable? = null
+        var endpointValue: WebViewRelayEndpoint? = null
+        var running: Boolean = false
+            private set
+        var startCalls: Int = 0
+        var stops: Int = 0
+        var onStart: (() -> Unit)? = null
+        val callOrder = mutableListOf<String>()
+
+        override val endpoint: WebViewRelayEndpoint?
+            get() = endpointValue
+
+        override fun start(): WebViewRelayEndpoint {
+            startCalls++
+            callOrder += "relay-start"
+            startFailure?.let { throw it }
+            endpointValue?.let { return it }
+            val bound = WebViewRelayEndpoint("127.0.0.1", RELAY_PORT)
+            endpointValue = bound
+            running = true
+            onStart?.invoke()
+            return bound
+        }
+
+        override fun stop() {
+            callOrder += "relay-stop"
+            if (running || endpointValue != null) {
+                stops++
+                running = false
+                endpointValue = null
+            }
+        }
+    }
+
     private class FakeDeps : WebViewTunnelDeps {
         var route: KunRouteInfo = KunRouteInfo(KunRouteAction.PROXY, profileId = "p")
         var endpoint: ProxyEndpoint? = endpoint(1)
@@ -94,14 +130,14 @@ class WebViewProxySessionManagerTest {
     }
 
     private companion object {
+        const val RELAY_PORT = 21000
+
         fun endpoint(
             portGeneration: Long,
-            webViewHost: String = "127.0.0.1",
+            host: String = "127.0.0.1",
         ) = ProxyEndpoint(
-            httpHost = "127.0.0.1",
+            httpHost = host,
             httpPort = 20000,
-            webViewHost = webViewHost,
-            webViewPort = 20001 + (portGeneration - 1).toInt(),
             username = "u".repeat(16),
             password = "p".repeat(16),
             portGeneration = portGeneration,
@@ -121,8 +157,9 @@ class WebViewProxySessionManagerTest {
     private fun TestScope.manager(
         driver: FakeDriver,
         deps: FakeDeps,
+        relay: FakeRelay = FakeRelay(),
         timeoutMillis: Long = 5_000L,
-    ) = WebViewProxySessionManager(driver, deps, this, timeoutMillis)
+    ) = WebViewProxySessionManager(driver, deps, relay, this, timeoutMillis)
 
     @Test
     fun `direct route opens a proxy-free session without lease or driver calls`() = runTest {
@@ -144,21 +181,28 @@ class WebViewProxySessionManagerTest {
     }
 
     @Test
-    fun `proxy route applies the loopback socks endpoint and holds a lease until close`() = runTest {
+    fun `proxy route starts the relay applies the relay endpoint and holds a lease until close`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
 
         val session = manager.acquire(null)
 
         assertTrue(session.usesProxy)
         assertTrue(session.isValid)
         assertEquals(1, deps.acquireCalls)
-        assertEquals(listOf("127.0.0.1" to 20001), driver.setCalls)
+        assertEquals(1, relay.startCalls)
+        assertTrue(relay.running)
+        assertEquals(listOf("127.0.0.1" to RELAY_PORT), driver.setCalls)
         assertEquals(1, deps.leases.size)
         session.close()
         assertEquals(1, deps.leases.single().closes.get())
         assertFalse(session.isValid)
+        // The relay closes synchronously with the last session; the override clear follows.
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
+        assertEquals(0, driver.clearCalls)
         advanceUntilIdle()
         assertEquals(1, driver.clearCalls)
     }
@@ -167,19 +211,24 @@ class WebViewProxySessionManagerTest {
     fun `multiple proxy sessions share one override and clear it only after the last closes`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
 
         val first = manager.acquire(1L)
         val second = manager.acquire(2L)
         assertEquals(1, driver.setCalls.size)
+        assertEquals(1, relay.startCalls)
         assertEquals(2, deps.leases.size)
 
         first.close()
         advanceUntilIdle()
         assertEquals(0, driver.clearAttempts)
+        assertTrue(relay.running)
         assertTrue(second.isValid)
 
         second.close()
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
         advanceUntilIdle()
         assertEquals(1, driver.clearCalls)
         assertEquals(1, deps.leases[0].closes.get())
@@ -282,7 +331,8 @@ class WebViewProxySessionManagerTest {
     fun `cancellation during apply leaves conservative clear-required state`() = runTest {
         val driver = FakeDriver().apply { setGate = CompletableDeferred() }
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
 
         val job = launch {
             try {
@@ -291,11 +341,13 @@ class WebViewProxySessionManagerTest {
             }
         }
         runCurrent()
-        assertTrue(driver.callOrder.contains("set:127.0.0.1:20001"))
+        assertTrue(driver.callOrder.contains("set:127.0.0.1:$RELAY_PORT"))
+        assertTrue(relay.running)
         job.cancelAndJoin()
 
-        // The lease was released on the cancelled acquire.
+        // The lease was released on the cancelled acquire; the relay is stopped fail-closed.
         assertEquals(1, deps.leases.single().closes.get())
+        assertFalse(relay.running)
 
         // The uncertain override state requires a confirmed clear; a failing clear stays blocked.
         deps.route = KunRouteInfo(KunRouteAction.DIRECT)
@@ -303,6 +355,7 @@ class WebViewProxySessionManagerTest {
         val error = expectRouteFailure { manager.acquire(null) }
         assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, error.code)
         assertEquals(1, driver.clearAttempts)
+        assertFalse(relay.running)
 
         driver.clearFailure = null
         val direct = manager.acquire(null)
@@ -315,8 +368,9 @@ class WebViewProxySessionManagerTest {
     fun `cancellation during clear keeps blocking state until a confirmed clear`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
+        val relay = FakeRelay()
         val cleanupScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
-        val manager = WebViewProxySessionManager(driver, deps, cleanupScope, timeoutMillis = 5_000L)
+        val manager = WebViewProxySessionManager(driver, deps, relay, cleanupScope, timeoutMillis = 5_000L)
         val proxy = manager.acquire(null)
 
         val clearGate = CompletableDeferred<Unit>()
@@ -324,6 +378,7 @@ class WebViewProxySessionManagerTest {
         proxy.close()
         runCurrent()
         assertEquals(1, driver.clearAttempts)
+        assertFalse(relay.running)
 
         // Cancel the cleanup job while clearProxy is suspended.
         cleanupScope.cancel()
@@ -404,19 +459,25 @@ class WebViewProxySessionManagerTest {
     fun `endpoint port generation rotation re-applies the override and invalidates old sessions`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
         val old = manager.acquire(null)
-        assertEquals(listOf("127.0.0.1" to 20001), driver.setCalls)
+        assertEquals(listOf("127.0.0.1" to RELAY_PORT), driver.setCalls)
+        assertTrue(relay.running)
 
         deps.endpoint = endpoint(2)
         assertFalse(old.isValid)
         val fresh = manager.acquire(null)
 
         assertTrue(fresh.isValid)
-        assertEquals(listOf("127.0.0.1" to 20001, "127.0.0.1" to 20002), driver.setCalls)
+        assertEquals(listOf("127.0.0.1" to RELAY_PORT, "127.0.0.1" to RELAY_PORT), driver.setCalls)
+        assertEquals(1, relay.startCalls)
         assertEquals(2, deps.leases.size)
         old.close()
+        assertTrue(relay.running)
         fresh.close()
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
         advanceUntilIdle()
         assertEquals(1, driver.clearCalls)
         assertEquals(1, deps.leases[0].closes.get())
@@ -512,27 +573,138 @@ class WebViewProxySessionManagerTest {
     @Test
     fun `invalid or missing loopback endpoint fails closed and releases the lease`() = runTest {
         val driver = FakeDriver()
+        val relay = FakeRelay()
         val deps = FakeDeps().apply {
-            endpoint = endpoint(1, webViewHost = "0.0.0.0")
+            endpoint = endpoint(1, host = "0.0.0.0")
         }
-        val manager = manager(driver, deps)
+        val manager = manager(driver, deps, relay)
 
         val invalid = expectRouteFailure { manager.acquire(null) }
         assertEquals(VpnFailure.WEBVIEW_PROXY_UNAVAILABLE.name, invalid.code)
         assertEquals(1, deps.leases[0].closes.get())
+        assertEquals(0, relay.startCalls)
 
         deps.endpoint = null
         val missing = expectRouteFailure { manager.acquire(null) }
         assertEquals(VpnFailure.WEBVIEW_PROXY_UNAVAILABLE.name, missing.code)
         assertEquals(1, deps.leases[1].closes.get())
+        assertEquals(0, relay.startCalls)
         assertTrue(driver.setCalls.isEmpty())
+    }
+
+    @Test
+    fun `tunnel not up at acquire fails closed without starting the relay`() = runTest {
+        val driver = FakeDriver()
+        val relay = FakeRelay()
+        val deps = FakeDeps().apply { tunnelUp = false }
+        val manager = manager(driver, deps, relay)
+
+        val error = expectRouteFailure { manager.acquire(null) }
+
+        assertEquals(VpnFailure.WEBVIEW_PROXY_UNAVAILABLE.name, error.code)
+        assertEquals(1, deps.leases.single().closes.get())
+        assertEquals(0, relay.startCalls)
+        assertFalse(relay.running)
+        assertTrue(driver.setCalls.isEmpty())
+        assertEquals(0, driver.clearAttempts)
+    }
+
+    @Test
+    fun `relay start failure fails closed without applying the override`() = runTest {
+        val driver = FakeDriver()
+        val relay = FakeRelay().apply { startFailure = IllegalStateException("bind failed") }
+        val deps = FakeDeps()
+        val manager = manager(driver, deps, relay)
+
+        val error = expectRouteFailure { manager.acquire(null) }
+
+        assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, error.code)
+        assertEquals(1, deps.leases.single().closes.get())
+        assertEquals(1, relay.startCalls)
+        assertFalse(relay.running)
+        assertTrue(driver.setCalls.isEmpty())
+        // No driver apply was attempted and no prior override existed: direct stays usable
+        // without a spurious clear.
+        deps.route = KunRouteInfo(KunRouteAction.DIRECT)
+        val direct = manager.acquire(null)
+        assertFalse(direct.usesProxy)
+        assertEquals(0, driver.clearAttempts)
+        direct.close()
+    }
+
+    @Test
+    fun `tunnel stop closes the relay immediately and invalidates open sessions`() = runTest {
+        val driver = FakeDriver()
+        val relay = FakeRelay()
+        val deps = FakeDeps()
+        val manager = manager(driver, deps, relay)
+        val session = manager.acquire(null)
+        assertTrue(relay.running)
+
+        deps.tunnelUp = false
+        manager.onTunnelStopped()
+
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
+        assertFalse(session.isValid)
+        // Override state is cleared only after the session closes (cleanup).
+        assertEquals(0, driver.clearAttempts)
+
+        session.close()
+        advanceUntilIdle()
+        assertEquals(1, driver.clearCalls)
+        assertFalse(relay.running)
+    }
+
+    @Test
+    fun `stale tunnel stop hook does not stop a relay after the tunnel is up again`() = runTest {
+        val driver = FakeDriver()
+        val relay = FakeRelay()
+        val deps = FakeDeps()
+        val manager = manager(driver, deps, relay)
+        val session = manager.acquire(null)
+        assertTrue(relay.running)
+
+        // Tunnel is UP again (deps reports up): a stale callback must not kill the relay.
+        manager.onTunnelStopped()
+        assertTrue(relay.running)
+        assertEquals(0, relay.stops)
+
+        session.close()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `relay restarts and override re-applies after a tunnel stop and cleanup`() = runTest {
+        val driver = FakeDriver()
+        val relay = FakeRelay()
+        val deps = FakeDeps()
+        val manager = manager(driver, deps, relay)
+        val first = manager.acquire(null)
+        deps.tunnelUp = false
+        manager.onTunnelStopped()
+        assertFalse(relay.running)
+        first.close()
+        advanceUntilIdle()
+        assertEquals(1, driver.clearCalls)
+
+        deps.tunnelUp = true
+        val second = manager.acquire(null)
+
+        assertTrue(second.usesProxy)
+        assertTrue(relay.running)
+        assertEquals(2, relay.startCalls)
+        assertEquals(2, driver.setCalls.size)
+        second.close()
+        advanceUntilIdle()
     }
 
     @Test
     fun `new acquire awaits a pending cleanup before applying the new override`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay().apply { onStart = { driver.callOrder += "relay-start" } }
+        val manager = manager(driver, deps, relay)
         val first = manager.acquire(null)
         val gate = CompletableDeferred<Unit>()
         driver.clearGate = gate
@@ -541,12 +713,16 @@ class WebViewProxySessionManagerTest {
         runCurrent()
         assertTrue(driver.callOrder.contains("clear"))
         assertEquals(0, driver.clearCalls)
+        assertFalse(relay.running)
+        assertEquals(1, relay.startCalls)
 
         val secondDeferred = async { manager.acquire(null) }
         runCurrent()
-        // The new acquire is parked behind the pending cleanup: no new setProxy yet.
+        // The new acquire is parked behind the pending cleanup: no relay start, no new setProxy.
         assertEquals(1, driver.setCalls.size)
         assertEquals(0, driver.clearCalls)
+        assertEquals(1, relay.startCalls)
+        assertFalse(relay.running)
 
         gate.complete(Unit)
         advanceUntilIdle()
@@ -555,9 +731,12 @@ class WebViewProxySessionManagerTest {
         assertTrue(second.usesProxy)
         assertEquals(1, driver.clearCalls)
         assertEquals(2, driver.setCalls.size)
+        assertEquals(2, relay.startCalls)
         val clearDoneIndex = driver.callOrder.indexOf("clear-done")
-        val secondSetIndex = driver.callOrder.lastIndexOf("set:127.0.0.1:20001")
-        assertTrue(clearDoneIndex >= 0 && clearDoneIndex < secondSetIndex)
+        val secondRelayStartIndex = driver.callOrder.lastIndexOf("relay-start")
+        val secondSetIndex = driver.callOrder.lastIndexOf("set:127.0.0.1:$RELAY_PORT")
+        assertTrue(clearDoneIndex >= 0 && clearDoneIndex < secondRelayStartIndex)
+        assertTrue(secondRelayStartIndex < secondSetIndex)
         second.close()
         advanceUntilIdle()
     }
@@ -614,13 +793,15 @@ class WebViewProxySessionManagerTest {
     }
 
     @Test
-    fun `manager close closes active sessions, clears the override and is idempotent`() = runTest {
+    fun `manager close closes active sessions, clears the override, stops the relay and is idempotent`() = runTest {
         val driver = FakeDriver()
         val deps = FakeDeps()
-        val manager = manager(driver, deps)
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
         val first = manager.acquire(null)
         val second = manager.acquire(null)
         assertTrue(first.isValid)
+        assertTrue(relay.running)
 
         manager.close()
         manager.close()
@@ -629,9 +810,187 @@ class WebViewProxySessionManagerTest {
         assertEquals(1, deps.leases[1].closes.get())
         assertFalse(first.isValid)
         assertFalse(second.isValid)
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
         assertEquals(1, driver.clearCalls)
 
         val error = expectRouteFailure { manager.acquire(null) }
         assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, error.code)
+    }
+
+    @Test
+    fun `real loopback relay endpoint is what the driver receives and it closes with the last session`() = runTest {
+        val driver = FakeDriver()
+        val deps = FakeDeps()
+        val relay = komikun.vpn.relay.LoopbackHttpRelay(
+            endpointProvider = { deps.endpoint },
+            tunnelAvailable = { deps.tunnelUp },
+        )
+        val manager = WebViewProxySessionManager(driver, deps, relay, this)
+
+        val session = manager.acquire(null)
+
+        val relayEndpoint = relay.endpoint
+        assertTrue(relayEndpoint != null)
+        assertEquals("127.0.0.1", relayEndpoint!!.host)
+        assertEquals(relayEndpoint.port, driver.setCalls.single().second)
+        assertEquals(relayEndpoint.host, driver.setCalls.single().first)
+        assertTrue(driver.setCalls.single().second in 1024..65535)
+        java.net.Socket().use { socket ->
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", relayEndpoint.port), 1_000)
+        }
+
+        session.close()
+        assertNull(relay.endpoint)
+        org.junit.jupiter.api.assertThrows<java.io.IOException> {
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", relayEndpoint.port), 500)
+            }
+        }
+        advanceUntilIdle()
+        assertEquals(1, driver.clearCalls)
+    }
+
+    @Test
+    fun `manager close racing an acquire suspended in lease acquisition fails and cleans up`() = runTest {
+        val driver = FakeDriver()
+        val deps = FakeDeps().apply { leaseGate = CompletableDeferred() }
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
+
+        val acquireDeferred = async { runCatching { manager.acquire(null) } }
+        runCurrent()
+        assertEquals(1, deps.acquireCalls)
+        assertEquals(0, relay.startCalls)
+
+        val closeDeferred = async { manager.close() }
+        runCurrent()
+
+        deps.leaseGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val failure = acquireDeferred.await().exceptionOrNull()
+        assertTrue(failure is KunRouteException)
+        assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, (failure as KunRouteException).code)
+        closeDeferred.await()
+
+        assertEquals(1, deps.leases.size)
+        assertEquals(1, deps.leases.single().closes.get())
+        assertEquals(0, relay.startCalls)
+        assertFalse(relay.running)
+        assertTrue(driver.setCalls.isEmpty())
+        assertEquals(0, driver.clearAttempts)
+        val after = expectRouteFailure { manager.acquire(null) }
+        assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, after.code)
+    }
+
+    @Test
+    fun `manager close racing an acquire suspended in apply fails and leaves no override or relay`() = runTest {
+        val driver = FakeDriver().apply { setGate = CompletableDeferred() }
+        val deps = FakeDeps()
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
+
+        val acquireDeferred = async { runCatching { manager.acquire(null) } }
+        runCurrent()
+        assertTrue(relay.running)
+        assertEquals(1, deps.leases.size)
+
+        val closeDeferred = async { manager.close() }
+        runCurrent()
+
+        driver.setGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val failure = acquireDeferred.await().exceptionOrNull()
+        assertTrue(failure is KunRouteException)
+        assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, (failure as KunRouteException).code)
+        closeDeferred.await()
+
+        assertEquals(1, deps.leases.single().closes.get())
+        assertFalse(relay.running)
+        assertEquals(1, driver.setCalls.size)
+        assertEquals(1, driver.clearCalls)
+        val after = expectRouteFailure { manager.acquire(null) }
+        assertEquals(VpnFailure.WEBVIEW_PROXY_FAILED.name, after.code)
+    }
+
+    @Test
+    fun `last session close during an acquire apply never stops the new session relay`() = runTest {
+        val driver = FakeDriver()
+        val deps = FakeDeps()
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
+        val first = manager.acquire(null)
+        assertEquals(1, driver.setCalls.size)
+
+        deps.endpoint = endpoint(2)
+        driver.setGate = CompletableDeferred()
+        val secondDeferred = async { manager.acquire(null) }
+        runCurrent()
+        assertTrue(driver.callOrder.contains("set:127.0.0.1:$RELAY_PORT"))
+
+        first.close()
+        // The reserved second session keeps the relay alive: no stop and no cleanup scheduled.
+        assertTrue(relay.running)
+        assertEquals(0, relay.stops)
+        assertFalse(first.isValid)
+
+        driver.setGate!!.complete(Unit)
+        advanceUntilIdle()
+        val second = secondDeferred.await()
+
+        assertTrue(second.usesProxy)
+        assertTrue(second.isValid)
+        assertTrue(relay.running)
+        assertEquals(0, relay.stops)
+        assertEquals(2, driver.setCalls.size)
+        assertEquals(0, driver.clearAttempts)
+
+        second.close()
+        advanceUntilIdle()
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
+        assertEquals(1, driver.clearCalls)
+    }
+
+    @Test
+    fun `cleanup scheduled while an acquire is in flight is a no-op once the new session exists`() = runTest {
+        val driver = FakeDriver()
+        val deps = FakeDeps()
+        val relay = FakeRelay()
+        val manager = manager(driver, deps, relay)
+        val first = manager.acquire(null)
+        assertEquals(1, relay.startCalls)
+
+        deps.leaseGate = CompletableDeferred()
+        val secondDeferred = async { manager.acquire(null) }
+        runCurrent()
+        assertEquals(2, deps.acquireCalls)
+        assertEquals(1, relay.startCalls)
+
+        // Close the last session while the second acquire is parked in lease acquisition: the
+        // relay stops and a cleanup job is scheduled, but it cannot take operationLock yet.
+        first.close()
+        runCurrent()
+        assertFalse(relay.running)
+        assertEquals(1, relay.stops)
+
+        deps.leaseGate!!.complete(Unit)
+        advanceUntilIdle()
+        val second = secondDeferred.await()
+
+        assertTrue(second.usesProxy)
+        assertTrue(second.isValid)
+        assertTrue(relay.running)
+        assertEquals(2, relay.startCalls)
+        assertEquals(1, relay.stops)
+        assertEquals(2, driver.setCalls.size)
+        assertEquals(0, driver.clearAttempts)
+
+        second.close()
+        advanceUntilIdle()
+        assertFalse(relay.running)
+        assertEquals(1, driver.clearCalls)
     }
 }

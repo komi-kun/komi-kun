@@ -21,6 +21,22 @@ enum class SourceVpnMode {
 }
 
 /**
+ * Per-source override of the WebRTC/WebTransport document-start mitigation for tunneled
+ * WebViews. [INHERIT] follows the global setting; the source's explicit choice overrides it in
+ * either direction without changing routing.
+ */
+enum class SourceWebRtcMitigation {
+    /** Follow the global WebRTC mitigation setting. */
+    INHERIT,
+
+    /** Apply the mitigation in this source's tunneled WebViews. */
+    ENABLED,
+
+    /** Skip the mitigation in this source's tunneled WebViews; proxying continues. */
+    DISABLED,
+}
+
+/**
  * All persisted state of the in-app VPN feature, stored under the `pref_vpn_` key prefix so
  * backup/SyncYomi exclusion can be decided by prefix alone ([isVpnPreferenceKey]).
  *
@@ -44,6 +60,7 @@ class VpnPreferences(
         private const val KEY_SYSTEM_VPN_POLICY = "${KEY_PREFIX}system_vpn_policy"
         private const val KEY_USER_DISCONNECTED = "${KEY_PREFIX}user_disconnected"
         private const val KEY_WEBVIEW_TUNNELING = "${KEY_PREFIX}webview_tunneling"
+        private const val KEY_WEBVIEW_WEBRTC_MITIGATION = "${KEY_PREFIX}webview_webrtc_mitigation"
 
         const val IDLE_TIMEOUT_DEFAULT = 90
         const val IDLE_TIMEOUT_MIN = 15
@@ -61,6 +78,9 @@ class VpnPreferences(
         const val PROFILE_NAME_MAX_LENGTH = 64
 
         fun sourceModeKey(sourceId: Long): String = "${KEY_PREFIX}source_${sourceId}_mode"
+
+        fun sourceWebRtcMitigationKey(sourceId: Long): String =
+            "${KEY_PREFIX}source_${sourceId}_webrtc_mitigation"
 
         /** Per-route-target tunnel toggle key; one key per [KunRouteTarget] entry. */
         fun targetKey(target: KunRouteTarget): String = "${KEY_PREFIX}target_${target.name.lowercase()}"
@@ -92,6 +112,9 @@ class VpnPreferences(
 
     private val webViewTunnelingRaw: Preference<Boolean> =
         preferenceStore.getBoolean(KEY_WEBVIEW_TUNNELING, true)
+
+    private val webViewWebRtcMitigationRaw: Preference<Boolean> =
+        preferenceStore.getBoolean(KEY_WEBVIEW_WEBRTC_MITIGATION, true)
 
     // --- Typed, coerced views ----------------------------------------------------------
 
@@ -165,6 +188,16 @@ class VpnPreferences(
         webViewTunnelingRaw.set(value)
     }
 
+    /**
+     * Global WebRTC/WebTransport document-start mitigation for tunneled WebViews. Default true:
+     * tunnel-required WebViews get the best-effort script unless explicitly disabled.
+     */
+    fun isWebRtcMitigationEnabled(): Boolean = webViewWebRtcMitigationRaw.get()
+
+    fun setWebRtcMitigation(value: Boolean) {
+        webViewWebRtcMitigationRaw.set(value)
+    }
+
     // --- Per-source overrides ------------------------------------------------------------
 
     /**
@@ -180,6 +213,32 @@ class VpnPreferences(
     fun setSourceMode(sourceId: Long, mode: SourceVpnMode) {
         sourceModePreference(sourceId).set(mode.name)
     }
+
+    /**
+     * This source's WebRTC mitigation override. An unknown stored value (or none) resolves to
+     * [SourceWebRtcMitigation.INHERIT], so a corrupt setting follows the global choice.
+     */
+    fun sourceWebRtcMitigation(sourceId: Long): SourceWebRtcMitigation {
+        val name = sourceWebRtcMitigationPreference(sourceId).get()
+        return SourceWebRtcMitigation.entries.firstOrNull { it.name == name }
+            ?: SourceWebRtcMitigation.INHERIT
+    }
+
+    fun setSourceWebRtcMitigation(sourceId: Long, mode: SourceWebRtcMitigation) {
+        sourceWebRtcMitigationPreference(sourceId).set(mode.name)
+    }
+
+    /**
+     * Whether tunneled WebViews for [sourceId] should receive the WebRTC/WebTransport
+     * document-start mitigation: a source's ENABLED/DISABLED overrides the global setting in
+     * either direction; null or INHERIT uses the global setting. This never affects routing.
+     */
+    fun isWebRtcMitigationEnabled(sourceId: Long?): Boolean =
+        when (sourceId?.let { sourceWebRtcMitigation(it) } ?: SourceWebRtcMitigation.INHERIT) {
+            SourceWebRtcMitigation.INHERIT -> isWebRtcMitigationEnabled()
+            SourceWebRtcMitigation.ENABLED -> true
+            SourceWebRtcMitigation.DISABLED -> false
+        }
 
     // --- Per-target toggles ----------------------------------------------------------------
 
@@ -205,6 +264,12 @@ class VpnPreferences(
 
     private fun sourceModePreference(sourceId: Long): Preference<String> =
         preferenceStore.getString(sourceModeKey(sourceId), SourceVpnMode.USE_VPN.name)
+
+    private fun sourceWebRtcMitigationPreference(sourceId: Long): Preference<String> =
+        preferenceStore.getString(
+            sourceWebRtcMitigationKey(sourceId),
+            SourceWebRtcMitigation.INHERIT.name,
+        )
 
     private fun targetPreference(target: KunRouteTarget): Preference<String> =
         preferenceStore.getString(targetKey(target), "")

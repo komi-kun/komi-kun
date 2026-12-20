@@ -46,8 +46,8 @@ import tachiyomi.presentation.core.util.collectAsState
 
 /**
  * The WebView side of the in-app VPN (Option C): stock WebView + androidx `PROXY_OVERRIDE`
- * pointed at the tunnel's unauthenticated loopback SOCKS5 listener, managed by the feature's
- * process-wide session manager through the GPL-free seam
+ * pointed at the app-owned loopback HTTP relay (which injects the tunnel's HTTP proxy
+ * credentials), managed by the feature's process-wide session manager through the GPL-free seam
  * [KunNetworkRouting.acquireWebViewSession].
  *
  * Screens must not construct or load a WebView while no valid session is held: the gate acquires
@@ -218,6 +218,19 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
 private fun blockedFailureCode(sourceId: Long?): String? {
     val route = KunNetworkRouting.webViewRoute(sourceId)
     return route.takeIf { it.action == KunRouteAction.FAIL }?.failureCode
+}
+
+/**
+ * Resolves whether tunneled WebViews for [sourceId] (`null` = app-wide/global) should get the
+ * WebRTC/WebTransport document-start mitigation: a source override wins when known, otherwise
+ * the global setting. Callers still gate on `session.usesProxy`; this setting never changes
+ * routing.
+ */
+@Composable
+fun rememberVpnWebRtcMitigationEnabled(sourceId: Long?): Boolean {
+    val context = LocalContext.current
+    val controller = remember(context) { context.appGraph.vpnController }
+    return controller.isWebRtcMitigationEnabled(sourceId)
 }
 
 /** Full blocked screen (AppBar + message + optional Retry) for screens that can only show it. */

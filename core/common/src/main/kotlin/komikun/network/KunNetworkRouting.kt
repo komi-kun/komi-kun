@@ -202,6 +202,13 @@ interface KunNetworkRoutingProvider {
      * (null = app-wide) would take. FAIL means the host must refuse to load.
      */
     fun webViewRoute(sourceId: Long? = null): KunRouteInfo
+
+    /**
+     * Whether tunneled WebView pages for [sourceId] (null = app-wide, global setting) should
+     * get the WebRTC/WebTransport document-start mitigation. This never changes routing.
+     * Defaults to false so a provider that does not model the preference injects nothing.
+     */
+    fun isWebRtcMitigationEnabled(sourceId: Long? = null): Boolean = false
 }
 
 /**
@@ -285,5 +292,10 @@ object KunNetworkRouting {
     fun webViewRoute(sourceId: Long? = null): KunRouteInfo {
         val current = provider ?: return KunRouteInfo(KunRouteAction.DIRECT)
         return current.webViewRoute(sourceId)
+    }
+
+    fun isWebRtcMitigationEnabled(sourceId: Long? = null): Boolean {
+        val current = provider ?: return false
+        return current.isWebRtcMitigationEnabled(sourceId)
     }
 }

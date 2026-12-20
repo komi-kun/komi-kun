@@ -11,11 +11,11 @@ import java.net.ServerSocket
 import java.security.SecureRandom
 
 /**
- * One userspace proxy endpoint of the running tunnel: the loopback HTTP proxy and the loopback
- * WebView proxy (distinct ports so the two consumers never share a port), plus the credentials
- * the proxy demands from local clients.
+ * One userspace proxy endpoint of the running tunnel: the loopback authenticated HTTP proxy
+ * listener (used by OkHttp directly and by the WebView relay) plus the credentials the proxy
+ * demands from local clients.
  *
- * Two independent epochs: [portGeneration] bumps when the ports rotate, [credentialGeneration]
+ * Two independent epochs: [portGeneration] bumps when the port rotates, [credentialGeneration]
  * when the credentials rotate. A consumer that pinned one of them (a routing token, an
  * authenticator, a tracked handle) can tell exactly what moved underneath it. Both start at 1
  * with the first allocation.
@@ -23,8 +23,6 @@ import java.security.SecureRandom
 data class ProxyEndpoint(
     val httpHost: String,
     val httpPort: Int,
-    val webViewHost: String,
-    val webViewPort: Int,
     val username: String,
     val password: String,
     /** Bumped by every port rotation ([ProxyEndpointStore.rotatePorts]); 1 for a fresh endpoint. */
@@ -36,16 +34,15 @@ data class ProxyEndpoint(
     override fun toString(): String =
         "ProxyEndpoint(" +
             "httpHost=$httpHost, httpPort=$httpPort, " +
-            "webViewHost=$webViewHost, webViewPort=$webViewPort, " +
             "username=<redacted>, password=<redacted>, " +
             "portGeneration=$portGeneration, credentialGeneration=$credentialGeneration)"
 }
 
 /**
- * Generates, validates and rotates the loopback proxy endpoints. The store owns the contract
- * (loopback-literal hosts, ephemeral distinct ports in [PORT_MIN]..[PORT_MAX], strong
- * credentials); the candidate ports/credentials come from injectable generators so tests can
- * drive both the happy path and invalid-generator output.
+ * Generates, validates and rotates the loopback proxy endpoint. The store owns the contract
+ * (loopback-literal host, ephemeral port in [PORT_MIN]..[PORT_MAX], strong credentials); the
+ * candidate port/credentials come from injectable generators so tests can drive both the happy
+ * path and invalid-generator output.
  *
  * Lifecycle: the endpoint is allocated LAZILY — [ensureEndpoint] allocates on first use and
  * [endpoint] starts null. [rotateCredentials] / [rotatePorts] rotate the current endpoint (or
@@ -58,7 +55,7 @@ data class ProxyEndpoint(
  */
 class ProxyEndpointStore(
     private val random: SecureRandom = SecureRandom(),
-    private val portAllocator: (() -> Pair<Int, Int>)? = null,
+    private val portAllocator: (() -> Int)? = null,
     private val credentialGenerator: (() -> Pair<String, String>)? = null,
 ) {
 
@@ -102,7 +99,7 @@ class ProxyEndpointStore(
     fun currentOrNull(): ProxyEndpoint? = _endpoint.value
 
     /**
-     * Returns the current endpoint, allocating a fresh one (distinct loopback ports + fresh
+     * Returns the current endpoint, allocating a fresh one (a loopback port + fresh
      * credentials, both generations 1) when none exists.
      *
      * @throws VpnRouteException [VpnFailure.PROXY_PORT_UNAVAILABLE] when the port allocator
@@ -132,17 +129,16 @@ class ProxyEndpointStore(
     }
 
     /**
-     * Fresh distinct loopback ports AND fresh credentials on the current endpoint: both
+     * A fresh loopback port AND fresh credentials on the current endpoint: both
      * [ProxyEndpoint.portGeneration] and [ProxyEndpoint.credentialGeneration] bump. When no
      * endpoint exists yet, this allocates one (generations 1/1) instead of rotating.
      */
     fun rotatePorts(): ProxyEndpoint = synchronized(lock) {
         val current = _endpoint.value ?: return@synchronized allocateAndPublishLocked()
-        val (httpPort, webViewPort) = allocatePorts()
+        val httpPort = allocatePort()
         val (username, password) = newCredentials()
         val rotated = current.copy(
             httpPort = httpPort,
-            webViewPort = webViewPort,
             username = username,
             password = password,
             portGeneration = portGeneration.incrementAndGet(),
@@ -162,13 +158,11 @@ class ProxyEndpointStore(
     }
 
     private fun allocateLocked(): ProxyEndpoint {
-        val (httpPort, webViewPort) = allocatePorts()
+        val httpPort = allocatePort()
         val (username, password) = newCredentials()
         val endpoint = ProxyEndpoint(
             httpHost = HOST,
             httpPort = httpPort,
-            webViewHost = HOST,
-            webViewPort = webViewPort,
             username = username,
             password = password,
             portGeneration = portGeneration.incrementAndGet(),
@@ -178,9 +172,9 @@ class ProxyEndpointStore(
         return endpoint
     }
 
-    private fun allocatePorts(): Pair<Int, Int> {
-        val allocator = portAllocator ?: ::bindLoopbackPortPair
-        val ports = try {
+    private fun allocatePort(): Int {
+        val allocator = portAllocator ?: ::bindLoopbackPort
+        val port = try {
             allocator()
         } catch (e: VpnRouteException) {
             throw e // the default allocator's own exhaustion failure
@@ -188,47 +182,31 @@ class ProxyEndpointStore(
             // An injected allocator's exception message could carry anything; never chain it.
             throw VpnRouteException(VpnFailure.PROXY_PORT_UNAVAILABLE, "Loopback port allocation failed")
         }
-        val (httpPort, webViewPort) = ports
-        if (httpPort !in PORT_MIN..PORT_MAX ||
-            webViewPort !in PORT_MIN..PORT_MAX ||
-            httpPort == webViewPort
-        ) {
+        if (port !in PORT_MIN..PORT_MAX) {
             throw VpnRouteException(
                 VpnFailure.PROXY_ENDPOINT_INVALID,
-                "Proposed loopback ports violate the endpoint contract",
+                "Proposed loopback port violates the endpoint contract",
             )
         }
-        return httpPort to webViewPort
+        return port
     }
 
     /**
-     * The default allocator: binds two probe [ServerSocket]s on the loopback literal (the OS
-     * hands out distinct free ephemeral ports while both are open), reads their ports and
-     * closes them. Bounded retries; exhaustion (or an out-of-range/distinctness violation on
-     * every attempt) fails with [VpnFailure.PROXY_PORT_UNAVAILABLE].
+     * The default allocator: binds a probe [ServerSocket] on the loopback literal (the OS hands
+     * out a free ephemeral port while it is open), reads the port and closes it. Bounded retries;
+     * exhaustion (or an out-of-range proposal on every attempt) fails with
+     * [VpnFailure.PROXY_PORT_UNAVAILABLE].
      */
-    private fun bindLoopbackPortPair(): Pair<Int, Int> {
+    private fun bindLoopbackPort(): Int {
         repeat(PORT_ALLOCATION_ATTEMPTS) {
-            val http = openProbeSocket() ?: return@repeat
-            val web = openProbeSocket()
-            if (web != null) {
-                val httpPort = http.localPort
-                val webPort = web.localPort
-                http.close()
-                web.close()
-                if (httpPort != webPort &&
-                    httpPort in PORT_MIN..PORT_MAX &&
-                    webPort in PORT_MIN..PORT_MAX
-                ) {
-                    return httpPort to webPort
-                }
-            } else {
-                http.close()
-            }
+            val probe = openProbeSocket() ?: return@repeat
+            val port = probe.localPort
+            probe.close()
+            if (port in PORT_MIN..PORT_MAX) return port
         }
         throw VpnRouteException(
             VpnFailure.PROXY_PORT_UNAVAILABLE,
-            "Could not allocate distinct loopback ports after $PORT_ALLOCATION_ATTEMPTS attempts",
+            "Could not allocate a loopback port after $PORT_ALLOCATION_ATTEMPTS attempts",
         )
     }
 
@@ -267,10 +245,7 @@ class ProxyEndpointStore(
             throw VpnRouteException(VpnFailure.PROXY_ENDPOINT_INVALID, "Proxy endpoint proposal is invalid: $detail")
 
         if (!isValidLoopbackHost(endpoint.httpHost)) fail("http host must be a loopback literal")
-        if (!isValidLoopbackHost(endpoint.webViewHost)) fail("webview host must be a loopback literal")
         if (endpoint.httpPort !in PORT_MIN..PORT_MAX) fail("http port out of range")
-        if (endpoint.webViewPort !in PORT_MIN..PORT_MAX) fail("webview port out of range")
-        if (endpoint.httpPort == endpoint.webViewPort) fail("http and webview ports must differ")
         if (!isValidCredential(endpoint.username)) fail("username does not satisfy the credential contract")
         if (!isValidCredential(endpoint.password)) fail("password does not satisfy the credential contract")
     }

@@ -80,8 +80,6 @@ class HttpProxyProbeTest {
     ) = ProxyEndpoint(
         httpHost = host,
         httpPort = port,
-        webViewHost = host,
-        webViewPort = if (port == 65535) port else port + 1,
         username = username,
         password = password,
     )

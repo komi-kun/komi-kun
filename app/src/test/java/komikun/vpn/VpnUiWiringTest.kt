@@ -11,7 +11,8 @@ import javax.xml.parsers.DocumentBuilderFactory
  * Source-level wiring checks for the user-facing layer of the in-app VPN feature (Phase 3C):
  * the settings screen exists and is registered everywhere a screen must be, every mutation goes
  * through the controller (no consent/foreign-VPN flow, no ViewModel), config import is bounded by
- * the repository cap, the per-source section offers only USE_VPN/DIRECT, route-target toggles are
+ * the repository cap, the per-source section offers a USE_VPN/DIRECT routing mode plus a separate
+ * INHERIT/ENABLED/DISABLED WebRTC mitigation tri-state override, route-target toggles are
  * limited to the four configurable targets, WebView Option C gates every WebView (main, login and
  * the hidden Cloudflare challenge WebView) before creating/loading it, the failure mapping is
  * exhaustive over `VpnFailure`, and every `KUNMR` string the UI references exists in `base` and
@@ -116,6 +117,8 @@ class VpnUiWiringTest {
             "controller\\.setTargetTunnelEnabled\\(",
             "controller\\.setWebViewTunneling\\(",
             "controller\\.webViewTunneling\\(\\)",
+            "controller\\.setWebRtcMitigation\\(",
+            "controller\\.webRtcMitigation\\(\\)",
             "controller\\.setOnDemand\\(",
             "controller\\.setIdleTimeoutSeconds\\(",
             "controller\\.setMinHoldSeconds\\(",
@@ -230,7 +233,7 @@ class VpnUiWiringTest {
     }
 
     @Test
-    fun `the per-source section offers only USE_VPN or DIRECT and is wired to the controller`() {
+    fun `the per-source section offers USE_VPN or DIRECT plus a tri-state WebRTC mitigation override and is wired to the controller`() {
         val screen = app("eu/kanade/tachiyomi/ui/browse/extension/details/SourcePreferencesScreen.kt")
         screen shouldContainSource """import\s+komikun\.vpn\.ui\.VpnSourceSection"""
         screen shouldContainSource """VpnSourceSection\("""
@@ -252,12 +255,60 @@ class VpnUiWiringTest {
         section shouldContainSource """SourceVpnMode\.DIRECT\.name"""
         section shouldContainSource """controller\.sourceMode\(sourceId\)"""
         section shouldContainSource """controller\.setSourceMode\(sourceId,\s*next\)"""
+        // Per-source WebRTC mitigation tri-state override (INHERIT/ENABLED/DISABLED).
+        section shouldContainSource """SourceWebRtcMitigation\.INHERIT\.name"""
+        section shouldContainSource """SourceWebRtcMitigation\.ENABLED\.name"""
+        section shouldContainSource """SourceWebRtcMitigation\.DISABLED\.name"""
+        section shouldContainSource """controller\.sourceWebRtcMitigation\(sourceId\)"""
+        section shouldContainSource """controller\.setSourceWebRtcMitigation\(sourceId,\s*next\)"""
+        section shouldContainSource
+            """val\s+next\s*=\s*SourceWebRtcMitigation\.entries\.firstOrNull"""
         // No per-source profile selector / TUNNEL mode remains.
         section shouldNotContainSource
             """SourceVpnMode\.(TUNNEL|INHERIT)|sourceProfileId|setSourceProfileId|availableProfiles|VpnProfileMetadata|vpn_source_profile|vpn_source_no_profiles"""
         section shouldContainSource """vpn_source_mode_use_vpn"""
         section shouldContainSource """vpn_source_mode_direct"""
         section shouldContainSource """vpn_source_webview_note"""
+        section shouldContainSource """vpn_source_webrtc_mitigation"""
+        section shouldContainSource """vpn_source_webrtc_mitigation_summary"""
+        section shouldContainSource """vpn_source_webrtc_inherit"""
+        section shouldContainSource """vpn_source_webrtc_enabled"""
+        section shouldContainSource """vpn_source_webrtc_disabled"""
+    }
+
+    @Test
+    fun `the global webrtc mitigation switch lives in visible compatibility settings with explicit copy`() {
+        val screen = app("komikun/vpn/ui/SettingsVpnScreen.kt")
+        screen shouldContainSource """vpn_compatibility_title"""
+        screen shouldContainSource """vpn_webview_webrtc_mitigation"""
+        screen shouldContainSource """vpn_webview_webrtc_mitigation_summary"""
+        screen shouldContainSource """controller\.webRtcMitigation\(\)"""
+        screen shouldContainSource """controller\.setWebRtcMitigation\("""
+        val groupStart = screen.indexOf("vpn_compatibility_title")
+        check(groupStart >= 0) { "missing compatibility group" }
+        val visibleAt = screen.indexOf("visible = featureEnabled", groupStart)
+        val webrtcTitleAt = screen.indexOf("vpn_webview_webrtc_mitigation", groupStart)
+        check(visibleAt in (groupStart + 1) until webrtcTitleAt) {
+            "the compatibility group must be gated by visible = featureEnabled"
+        }
+
+        val base = stringValues("base")
+        val label = base.getValue("vpn_webview_webrtc_mitigation")
+        check(label.contains("WebRTC mitigation in tunneled WebViews")) {
+            "unexpected WebRTC mitigation label: $label"
+        }
+        val summary = base.getValue("vpn_webview_webrtc_mitigation_summary")
+        for (term in listOf(
+            "RTCPeerConnection",
+            "webkitRTCPeerConnection",
+            "RTCDataChannel",
+            "WebTransport",
+            "fingerprinting",
+            "bot checks",
+            "Advanced compatibility",
+        )) {
+            check(term in summary) { "webrtc mitigation summary must mention $term: $summary" }
+        }
     }
 
     @Test
@@ -354,6 +405,9 @@ class VpnUiWiringTest {
             "vpn_system_vpn_pause",
             "vpn_webview_tunneling",
             "vpn_webview_caveats",
+            "vpn_compatibility_title",
+            "vpn_webview_webrtc_mitigation",
+            "vpn_webview_webrtc_mitigation_summary",
             "vpn_targets_info",
             "vpn_limitation_scope",
             "vpn_limitation_single_profile",
@@ -370,6 +424,26 @@ class VpnUiWiringTest {
         // DNS/MTU validation uses ConfigProcessor and saves through the controller.
         screen shouldContainSource """ConfigProcessor\.validateDnsOverride"""
         screen shouldContainSource """ConfigProcessor\.validateMtuOverride"""
+    }
+
+    @Test
+    fun `the webview caveats and local proxy limitation describe the loopback HTTP relay without a SOCKS5 listener`() {
+        val base = stringValues("base")
+        for (key in listOf("vpn_webview_caveats", "vpn_limitation_local_proxy")) {
+            val copy = base.getValue(key)
+            check(copy.contains("HTTP relay")) {
+                "$key must describe the loopback HTTP relay: $copy"
+            }
+            check(copy.contains("relay")) {
+                "$key must mention the relay: $copy"
+            }
+            check(!copy.contains("SOCKS5 listener")) {
+                "$key must not claim a SOCKS5 listener: $copy"
+            }
+            check(!copy.contains("unauthenticated SOCKS5")) {
+                "$key must not describe an unauthenticated SOCKS5 endpoint: $copy"
+            }
+        }
     }
 
     @Test

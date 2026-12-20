@@ -57,7 +57,7 @@ class RoutingTokenPolicyTest {
     fun `endpoint credential rotation keeps the token while port rotation changes it`() {
         var credentialsIssued = 0
         val store = ProxyEndpointStore(
-            portAllocator = { 20000 to 20001 },
+            portAllocator = { 20000 },
             credentialGenerator = {
                 credentialsIssued++
                 "user$credentialsIssued".padEnd(32, 'a') to "pass$credentialsIssued".padEnd(32, 'p')

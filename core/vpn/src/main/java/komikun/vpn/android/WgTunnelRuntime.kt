@@ -39,8 +39,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The [TunnelRuntime] over the WG Tunnel userspace backend, in PROXY mode: the wg-go engine
- * listens on loopback HTTP/SOCKS ports ([ProxyEndpoint]) and no OS-level TUN slot, VPN service or
- * system VPN is involved at all.
+ * listens on a single authenticated loopback HTTP port ([ProxyEndpoint]) and no OS-level TUN
+ * slot, VPN service or system VPN is involved at all.
  *
  * Start contract:
  * - peer endpoint hostnames are resolved BEFORE the backend starts (bounded resolver on IO,
@@ -271,15 +271,11 @@ class WgTunnelRuntime(
     ) {
         clearStaleTunnel()
         val proxyConfig = ProxyConfig(
-            // WebView traffic: unauthenticated SOCKS on the dedicated WebView port. WebView
-            // clients cannot answer a proxy auth challenge reliably.
-            socks5 = ProxyConfig.Socks5(
-                host = endpoint.webViewHost,
-                port = endpoint.webViewPort,
-                username = null,
-                password = null,
-            ),
-            // App OkHttp traffic: authenticated HTTP proxy on the dedicated HTTP port.
+            // No unauthenticated SOCKS5 listener: WebView traffic goes through the app-owned
+            // loopback HTTP relay, which injects the authenticated HTTP proxy credentials and
+            // forwards to the authenticated listener below.
+            socks5 = null,
+            // Authenticated HTTP proxy: OkHttp directly, WebView through the app-owned relay.
             http = ProxyConfig.Http(
                 host = endpoint.httpHost,
                 port = endpoint.httpPort,

@@ -57,8 +57,6 @@ class VpnTunnelManagerTest {
             ProxyEndpoint(
                 httpHost = ProxyEndpointStore.HOST,
                 httpPort = 18080,
-                webViewHost = ProxyEndpointStore.HOST,
-                webViewPort = 18081,
                 username = "u".repeat(16),
                 password = "p".repeat(16),
             ),

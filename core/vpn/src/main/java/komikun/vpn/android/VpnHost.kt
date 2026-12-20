@@ -19,6 +19,7 @@ import komikun.vpn.policy.RouteDecision
 import komikun.vpn.policy.RoutePolicy
 import komikun.vpn.prefs.VpnPreferences
 import komikun.vpn.profile.VpnProfileRepository
+import komikun.vpn.relay.LoopbackHttpRelay
 import komikun.vpn.routing.ClientRouteSnapshot
 import komikun.vpn.routing.ClientRouteSnapshotPolicy
 import komikun.vpn.routing.EndpointNetworkRestartPolicy
@@ -132,6 +133,7 @@ class VpnHost(
     val manager: VpnTunnelManager
     private val webViewProxyDriver = AndroidWebViewProxyDriver(applicationContext)
     private val webViewDeps: WebViewTunnelDeps
+    private val webViewRelay: LoopbackHttpRelay
     private val webViewManager: WebViewProxySessionManager
     private val routingGateway: KunRoutingGateway
 
@@ -176,9 +178,18 @@ class VpnHost(
                     throw e.toKunRouteException()
                 }
         }
+        webViewRelay = LoopbackHttpRelay(
+            endpointProvider = { endpointStore.currentOrNull() },
+            tunnelAvailable = {
+                val active = preferences.activeProfileId.get()
+                active.isNotBlank() &&
+                    RoutePolicy.isTunnelUpForActiveProfile(managerInstance.state.value, active)
+            },
+        )
         webViewManager = WebViewProxySessionManager(
             driver = webViewProxyDriver,
             deps = webViewDeps,
+            relay = webViewRelay,
             appScope = appScope,
         )
         routingGateway = object : KunRoutingGateway {
@@ -265,6 +276,23 @@ class VpnHost(
                         lastLiveGeneration = liveGeneration
                         evictTunnelPoolsInternal()
                     }
+                }
+        }
+
+        // Tunnel stop/failure closes the WebView relay immediately (fail closed): the relay's
+        // upstream listener belongs to the dead tunnel generation. The manager re-checks the
+        // latest tunnel state under its lock, so a stale emission can never stop a relay that a
+        // freshly UP tunnel just started.
+        observerJobs += appScope.launch {
+            managerInstance.state
+                .map { state ->
+                    val active = preferences.activeProfileId.get()
+                    active.isNotBlank() &&
+                        RoutePolicy.isTunnelUpForActiveProfile(state, active)
+                }
+                .distinctUntilChanged()
+                .collect { tunnelUp ->
+                    if (!tunnelUp) webViewManager.onTunnelStopped()
                 }
         }
     }
@@ -410,6 +438,9 @@ class VpnHost(
             systemVpnActive.value
         }
 
+    override fun isWebRtcMitigationEnabled(sourceId: Long?): Boolean =
+        preferences.isWebRtcMitigationEnabled(sourceId)
+
     override suspend fun acquireWebViewSession(sourceId: Long?): KunWebViewSession =
         try {
             webViewManager.acquire(sourceId)
@@ -450,6 +481,9 @@ class VpnHost(
             try {
                 withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { webViewManager.close() }
             } catch (_: Throwable) {
+            } finally {
+                // Clear the override and stop the relay before the tunnel runtime closes.
+                runCatching { webViewRelay.stop() }
             }
             webViewManager.closeDriver()
             try {

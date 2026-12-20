@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
 import komikun.vpn.webview.VpnWebViewBlockedScreen
+import komikun.vpn.webview.rememberVpnWebRtcMitigationEnabled
 import komikun.vpn.webview.rememberVpnWebViewGate
 import komikun.webview.applyVpnWebRtcMitigation
 import mihon.icons.materialsymbols.MaterialSymbols
@@ -67,6 +68,7 @@ fun EhLoginWebViewScreen(
     // screen and no login WebView is mounted or loaded. The gate re-checks the session's validity
     // on every controller state/route change and the client swallows navigation when invalid.
     val vpnGate = rememberVpnWebViewGate(sourceId = null)
+    val vpnMitigationSetting = rememberVpnWebRtcMitigationEnabled(sourceId = null)
     val vpnSession = vpnGate.session
     if (vpnGate.isLoading) {
         LoadingScreen()
@@ -161,8 +163,9 @@ fun EhLoginWebViewScreen(
                     onCreated = { webView ->
                         // KUN -->
                         // In-app VPN follow-up: install the WebRTC/WebTransport document-start
-                        // mitigation before the login page can load (proxy-route sessions only).
-                        webView.applyVpnWebRtcMitigation(session.usesProxy)
+                        // mitigation before the login page can load (proxy-route sessions only,
+                        // and only while the global mitigation setting is enabled).
+                        webView.applyVpnWebRtcMitigation(session.usesProxy && vpnMitigationSetting)
                         // KUN <--
                         webView.setDefaultSettings()
                         // The one E-Hentai requests are sent with, so the session is made with the user agent it's used with

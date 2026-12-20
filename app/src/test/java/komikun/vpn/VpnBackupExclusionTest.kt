@@ -15,9 +15,11 @@ import eu.kanade.tachiyomi.data.sync.withEnabledSectionPreferences
 import io.mockk.mockk
 import komikun.network.KunRouteTarget
 import komikun.vpn.prefs.SourceVpnMode
+import komikun.vpn.prefs.SourceWebRtcMitigation
 import komikun.vpn.prefs.VpnPreferences
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
@@ -51,6 +53,8 @@ class VpnBackupExclusionTest {
         vpn.setEnabled(true)
         vpn.activeProfileId.set("profile-1")
         vpn.setSourceMode(12L, SourceVpnMode.USE_VPN)
+        vpn.setWebRtcMitigation(false)
+        vpn.setSourceWebRtcMitigation(12L, SourceWebRtcMitigation.DISABLED)
         vpn.setTargetTunnelEnabled(KunRouteTarget.DISCORD_RPC, false)
         return store to vpn
     }
@@ -88,8 +92,15 @@ class VpnBackupExclusionTest {
     fun `vpn preferences never leave the device in an app backup`() {
         val (store, vpn) = seededVpnStore()
         store.getBoolean(controlKey, false).set(true)
-        // Sanity: the seed wrote real values under the prefix.
+        // Sanity: the seed wrote real values under the prefix, including the new WebRTC keys.
         assertTrue(vpn.isEnabled())
+        val seededKeys = rawStore(store).getAll().keys
+        assertTrue("pref_vpn_webview_webrtc_mitigation" in seededKeys) {
+            "the global WebRTC mitigation key was not seeded"
+        }
+        assertTrue(VpnPreferences.sourceWebRtcMitigationKey(12L) in seededKeys) {
+            "the per-source WebRTC mitigation key was not seeded"
+        }
 
         val creator = PreferenceBackupCreator(mockk<SourceManager>(relaxed = true), rawStore(store))
 
@@ -111,6 +122,14 @@ class VpnBackupExclusionTest {
                     VpnPreferences.sourceModeKey(12L),
                     StringPreferenceValue(SourceVpnMode.DIRECT.name),
                 ),
+                BackupPreference(
+                    "pref_vpn_webview_webrtc_mitigation",
+                    BooleanPreferenceValue(true),
+                ),
+                BackupPreference(
+                    VpnPreferences.sourceWebRtcMitigationKey(12L),
+                    StringPreferenceValue(SourceWebRtcMitigation.ENABLED.name),
+                ),
                 BackupPreference(controlKey, BooleanPreferenceValue(true)),
             ),
             store,
@@ -122,6 +141,8 @@ class VpnBackupExclusionTest {
         // The local values survived the incoming overrides; the control key restored normally.
         assertTrue(vpn.isEnabled())
         assertEquals(SourceVpnMode.USE_VPN, vpn.sourceMode(12L))
+        assertFalse(vpn.isWebRtcMitigationEnabled())
+        assertEquals(SourceWebRtcMitigation.DISABLED, vpn.sourceWebRtcMitigation(12L))
         assertTrue(store.getBoolean(controlKey, false).get())
     }
 
@@ -129,10 +150,14 @@ class VpnBackupExclusionTest {
     fun `vpn keys are dropped by the shared sync preference filter and section merge helper`() {
         val vpnKey = "${VpnPreferences.KEY_PREFIX}enabled"
         val sourceModeKey = VpnPreferences.sourceModeKey(12L)
+        val webRtcKey = "pref_vpn_webview_webrtc_mitigation"
+        val sourceWebRtcKey = VpnPreferences.sourceWebRtcMitigationKey(12L)
         val targetKey = "${VpnPreferences.KEY_PREFIX}target_discord_rpc"
         val prefs = listOf(
             BackupPreference(vpnKey, BooleanPreferenceValue(true)),
             BackupPreference(sourceModeKey, StringPreferenceValue(SourceVpnMode.DIRECT.name)),
+            BackupPreference(webRtcKey, BooleanPreferenceValue(false)),
+            BackupPreference(sourceWebRtcKey, StringPreferenceValue(SourceWebRtcMitigation.ENABLED.name)),
             BackupPreference(targetKey, BooleanPreferenceValue(true)),
             BackupPreference(controlKey, BooleanPreferenceValue(true)),
         )
@@ -166,7 +191,13 @@ class VpnBackupExclusionTest {
         val (store, vpn) = seededVpnStore()
 
         restorer(store).restorePreferences(
-            listOf(BackupPreference("${VpnPreferences.KEY_PREFIX}enabled", BooleanPreferenceValue(false))),
+            listOf(
+                BackupPreference("${VpnPreferences.KEY_PREFIX}enabled", BooleanPreferenceValue(false)),
+                BackupPreference(
+                    "pref_vpn_webview_webrtc_mitigation",
+                    BooleanPreferenceValue(true),
+                ),
+            ),
             store,
             backupCategories = null,
             options = RestoreOptions(),
@@ -174,5 +205,6 @@ class VpnBackupExclusionTest {
         )
 
         assertTrue(vpn.isEnabled())
+        assertFalse(vpn.isWebRtcMitigationEnabled())
     }
 }

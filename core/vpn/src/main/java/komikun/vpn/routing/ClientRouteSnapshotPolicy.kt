@@ -68,8 +68,6 @@ object ClientRouteSnapshotPolicy {
         else ->
             a.httpHost == b.httpHost &&
                 a.httpPort == b.httpPort &&
-                a.webViewHost == b.webViewHost &&
-                a.webViewPort == b.webViewPort &&
                 a.portGeneration == b.portGeneration
     }
 

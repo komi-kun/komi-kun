@@ -43,6 +43,7 @@ import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.toast
 import komikun.vpn.webview.VpnWebViewBlockedScreen
+import komikun.vpn.webview.rememberVpnWebRtcMitigationEnabled
 import komikun.vpn.webview.rememberVpnWebViewGate
 import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ fun DiscordLoginScreen() {
     // screen and no login WebView is mounted or loaded. The gate watches the session's validity
     // on controller state/route changes and the client swallows navigation when invalid.
     val vpnGate = rememberVpnWebViewGate(sourceId = null)
+    val vpnMitigationSetting = rememberVpnWebRtcMitigationEnabled(sourceId = null)
     val vpnSession = vpnGate.session
     if (vpnGate.isLoading) {
         LoadingScreen()
@@ -252,8 +254,9 @@ fun DiscordLoginScreen() {
             onCreated = { webView ->
                 // KUN -->
                 // In-app VPN follow-up: install the WebRTC/WebTransport document-start
-                // mitigation before the login page can load (proxy-route sessions only).
-                webView.applyVpnWebRtcMitigation(session.usesProxy)
+                // mitigation before the login page can load (proxy-route sessions only, and
+                // only while the global mitigation setting is enabled).
+                webView.applyVpnWebRtcMitigation(session.usesProxy && vpnMitigationSetting)
                 // KUN <--
                 webView.setDefaultSettings()
 

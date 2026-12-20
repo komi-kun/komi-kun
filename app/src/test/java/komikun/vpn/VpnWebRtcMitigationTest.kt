@@ -103,9 +103,21 @@ class VpnWebRtcMitigationTest {
     fun `every tunneled app WebView applies the mitigation from its session proxy flag before loading`() {
         val content = app("eu/kanade/presentation/webview/WebViewScreenContent.kt")
         content shouldContainSource """import\s+komikun\.webview\.applyVpnWebRtcMitigation"""
-        content shouldContainSource """webViewSession\?\.usesProxy\s*==\s*true"""
+        content shouldContainSource
+            """import\s+komikun\.vpn\.webview\.rememberVpnWebRtcMitigationEnabled"""
+        // Positive resolution wiring: the setting is remembered, the required flag is the
+        // proxy-route test AND the setting (never negated or OR-bypassed).
+        content shouldContainSource
+            """val\s+vpnMitigationSetting\s*=\s*rememberVpnWebRtcMitigationEnabled\(sourceId\)"""
+        content shouldContainSource
+            """val\s+vpnMitigationRequired\s*=\s*webViewSession\?\.usesProxy\s*==\s*true\s*&&\s*vpnMitigationSetting"""
+        content shouldNotContainSource """!\s*rememberVpnWebRtcMitigationEnabled"""
+        content shouldNotContainSource """vpnMitigationSetting\s*=\s*!"""
+        content shouldNotContainSource """vpnMitigationRequired\s*=[^\n]*\|\|"""
         content shouldContainSource """webView\.applyVpnWebRtcMitigation\(vpnMitigationRequired\)"""
         content shouldNotContainSource """applyVpnWebRtcMitigation\((true|false)\)"""
+        content shouldNotContainSource """applyVpnWebRtcMitigation\([^)]*(\|\||!)"""
+        content shouldNotContainSource """KunNetworkRouting"""
         val contentMitigationAt = content.indexOf("webView.applyVpnWebRtcMitigation(")
         // The injection must precede the popup transport wiring (which can start a load) and
         // the WebView factory's return to Accompanist (which loads the initial URL).
@@ -119,10 +131,19 @@ class VpnWebRtcMitigationTest {
 
         val eh = app("eu/kanade/presentation/webview/EhLoginWebViewScreen.kt")
         eh shouldContainSource """import\s+komikun\.webview\.applyVpnWebRtcMitigation"""
-        eh shouldContainSource """webView\.applyVpnWebRtcMitigation\(session\.usesProxy\)"""
+        eh shouldContainSource
+            """import\s+komikun\.vpn\.webview\.rememberVpnWebRtcMitigationEnabled"""
+        eh shouldContainSource
+            """val\s+vpnMitigationSetting\s*=\s*rememberVpnWebRtcMitigationEnabled\(sourceId\s*=\s*null\)"""
+        eh shouldContainSource """webView\.applyVpnWebRtcMitigation\(session\.usesProxy\s*&&\s*vpnMitigationSetting\)"""
+        eh shouldNotContainSource """!\s*rememberVpnWebRtcMitigationEnabled"""
+        eh shouldNotContainSource """vpnMitigationSetting\s*=\s*!"""
         eh shouldNotContainSource """applyVpnWebRtcMitigation\((true|false)\)"""
+        eh shouldNotContainSource """applyVpnWebRtcMitigation\(session\.usesProxy\)"""
+        eh shouldNotContainSource """applyVpnWebRtcMitigation\([^)]*(\|\||!)"""
+        eh shouldNotContainSource """KunNetworkRouting"""
         val ehOnCreatedAt = eh.indexOf("onCreated = { webView ->")
-        val ehMitigationAt = eh.indexOf("webView.applyVpnWebRtcMitigation(session.usesProxy)")
+        val ehMitigationAt = eh.indexOf("webView.applyVpnWebRtcMitigation(")
         val ehSettingsAt = eh.indexOf("webView.setDefaultSettings()")
         check(ehOnCreatedAt >= 0 && ehMitigationAt > ehOnCreatedAt && ehMitigationAt < ehSettingsAt) {
             "EhLoginWebViewScreen must apply the mitigation at the start of onCreated before loading"
@@ -130,10 +151,20 @@ class VpnWebRtcMitigationTest {
 
         val discord = app("eu/kanade/tachiyomi/ui/setting/connections/DiscordLoginScreen.kt")
         discord shouldContainSource """import\s+komikun\.webview\.applyVpnWebRtcMitigation"""
-        discord shouldContainSource """webView\.applyVpnWebRtcMitigation\(session\.usesProxy\)"""
+        discord shouldContainSource
+            """import\s+komikun\.vpn\.webview\.rememberVpnWebRtcMitigationEnabled"""
+        discord shouldContainSource
+            """val\s+vpnMitigationSetting\s*=\s*rememberVpnWebRtcMitigationEnabled\(sourceId\s*=\s*null\)"""
+        discord shouldContainSource
+            """webView\.applyVpnWebRtcMitigation\(session\.usesProxy\s*&&\s*vpnMitigationSetting\)"""
+        discord shouldNotContainSource """!\s*rememberVpnWebRtcMitigationEnabled"""
+        discord shouldNotContainSource """vpnMitigationSetting\s*=\s*!"""
         discord shouldNotContainSource """applyVpnWebRtcMitigation\((true|false)\)"""
+        discord shouldNotContainSource """applyVpnWebRtcMitigation\(session\.usesProxy\)"""
+        discord shouldNotContainSource """applyVpnWebRtcMitigation\([^)]*(\|\||!)"""
+        discord shouldNotContainSource """KunNetworkRouting"""
         val discordOnCreatedAt = discord.indexOf("onCreated = { webView ->")
-        val discordMitigationAt = discord.indexOf("webView.applyVpnWebRtcMitigation(session.usesProxy)")
+        val discordMitigationAt = discord.indexOf("webView.applyVpnWebRtcMitigation(")
         val discordSettingsAt = discord.indexOf("webView.setDefaultSettings()")
         check(
             discordOnCreatedAt >= 0 &&
@@ -148,12 +179,21 @@ class VpnWebRtcMitigationTest {
     fun `the hidden cloudflare WebView applies the mitigation only for a proxy session and before loading`() {
         val cf = coreCommon("eu/kanade/tachiyomi/network/interceptor/CloudflareInterceptor.kt")
         cf shouldContainSource """import\s+komikun\.webview\.applyVpnWebRtcMitigation"""
-        cf shouldContainSource """wv\.applyVpnWebRtcMitigation\(routeSession\.usesProxy\)"""
+        cf shouldContainSource """originalRequest\.tag\(KunRequestRouteTag::class\.java\)\?\.sourceId"""
+        cf shouldContainSource """KunNetworkRouting\.isWebRtcMitigationEnabled\("""
+        // Positive resolution wiring: proxy session AND the resolved per-source/global setting,
+        // with neither side negated and no OR bypass.
+        cf shouldContainSource
+            """val\s+vpnMitigationRequired\s*=\s*routeSession\.usesProxy\s*&&\s*KunNetworkRouting\.isWebRtcMitigationEnabled\(\s*originalRequest\.tag\(KunRequestRouteTag::class\.java\)\?\.sourceId,?\s*\)"""
+        cf shouldNotContainSource """vpnMitigationRequired\s*=[^\n]*\|\|"""
+        cf shouldNotContainSource """!\s*(?:routeSession\.usesProxy|KunNetworkRouting\.isWebRtcMitigationEnabled)"""
+        cf shouldContainSource """wv\.applyVpnWebRtcMitigation\(vpnMitigationRequired\)"""
         cf shouldNotContainSource """applyVpnWebRtcMitigation\((true|false)\)"""
+        cf shouldNotContainSource """wv\.applyVpnWebRtcMitigation\(routeSession\.usesProxy\)"""
 
         val acquireAt = cf.indexOf("acquireWebViewRouteSession(originalRequest)")
         val createAt = cf.indexOf("val wv = createWebView(originalRequest)")
-        val mitigateAt = cf.indexOf("wv.applyVpnWebRtcMitigation(routeSession.usesProxy)")
+        val mitigateAt = cf.indexOf("wv.applyVpnWebRtcMitigation(vpnMitigationRequired)")
         val loadAt = cf.indexOf("wv.loadUrl(challengeUrl, headers)")
         check(
             acquireAt >= 0 &&
@@ -162,8 +202,53 @@ class VpnWebRtcMitigationTest {
                 loadAt > mitigateAt,
         ) {
             "CloudflareInterceptor must acquire the session, create the WebView, apply the " +
-                "mitigation from routeSession.usesProxy, and only then load the challenge URL"
+                "mitigation from routeSession.usesProxy and the resolved setting, and only then " +
+                "load the challenge URL"
         }
+    }
+
+    @Test
+    fun `the mitigation setting is resolved per source and defaults to the global setting`() {
+        val gate = app("komikun/vpn/webview/VpnWebViewGate.kt")
+        gate shouldContainSource
+            """fun\s+rememberVpnWebRtcMitigationEnabled\(sourceId:\s*Long\?\):\s*Boolean"""
+        gate shouldContainSource
+            """return\s+controller\.isWebRtcMitigationEnabled\(sourceId\)"""
+        gate shouldNotContainSource """!\s*controller\.isWebRtcMitigationEnabled"""
+        gate shouldContainSource """context\.appGraph\.vpnController"""
+        gate shouldNotContainSource """\be\.message\b"""
+
+        val prefs = coreVpn("komikun/vpn/prefs/VpnPreferences.kt")
+        prefs shouldContainSource """enum\s+class\s+SourceWebRtcMitigation"""
+        prefs shouldContainSource """INHERIT"""
+        prefs shouldContainSource """ENABLED"""
+        prefs shouldContainSource """DISABLED"""
+        prefs shouldContainSource
+            """preferenceStore\.getBoolean\(KEY_WEBVIEW_WEBRTC_MITIGATION,\s*true\)"""
+        prefs shouldContainSource
+            """fun\s+isWebRtcMitigationEnabled\(\):\s*Boolean\s*=\s*webViewWebRtcMitigationRaw\.get\(\)"""
+        prefs shouldNotContainSource """!\s*webViewWebRtcMitigationRaw\.get\(\)"""
+        prefs shouldContainSource
+            """fun\s+isWebRtcMitigationEnabled\(sourceId:\s*Long\?\):\s*Boolean\s*=\s*when\s*\("""
+        // The resolver combines the source override with the global setting positively (both
+        // directions) and INHERIT follows the global getter un-negated.
+        prefs shouldContainSource """SourceWebRtcMitigation\.INHERIT\s*->\s*isWebRtcMitigationEnabled\(\)"""
+        prefs shouldContainSource """SourceWebRtcMitigation\.ENABLED\s*->\s*true"""
+        prefs shouldContainSource """SourceWebRtcMitigation\.DISABLED\s*->\s*false"""
+        prefs shouldNotContainSource """!\s*isWebRtcMitigationEnabled\(\)"""
+        prefs shouldNotContainSource """SourceWebRtcMitigation\.(ENABLED|DISABLED)\s*->\s*!"""
+
+        val provider = coreCommon("komikun/network/KunNetworkRouting.kt")
+        provider shouldContainSource
+            """fun\s+isWebRtcMitigationEnabled\(sourceId:\s*Long\?\s*=\s*null\):\s*Boolean\s*=\s*false"""
+        provider shouldContainSource
+            """fun\s+isWebRtcMitigationEnabled\(sourceId:\s*Long\?\s*=\s*null\):\s*Boolean\s*\{\s*val\s+current\s*=\s*provider\s*\?:\s*return\s+false\s*return\s+current\.isWebRtcMitigationEnabled\(sourceId\)\s*\}"""
+        provider shouldNotContainSource """!\s*current\.isWebRtcMitigationEnabled"""
+
+        val host = coreVpn("komikun/vpn/android/VpnHost.kt")
+        host shouldContainSource
+            """override\s+fun\s+isWebRtcMitigationEnabled\(sourceId:\s*Long\?\):\s*Boolean\s*=\s*preferences\.isWebRtcMitigationEnabled\(sourceId\)"""
+        host shouldNotContainSource """!\s*preferences\.isWebRtcMitigationEnabled"""
     }
 
     @Test
@@ -171,6 +256,12 @@ class VpnWebRtcMitigationTest {
         val driver = coreVpn("komikun/vpn/android/AndroidWebViewProxyDriver.kt")
         driver shouldContainSource """\.removeImplicitRules\(\)"""
         driver shouldNotContainSource """\.addDirect\(\)"""
+        // WebView points at the app-owned loopback HTTP relay (which injects proxy auth), never
+        // at an unauthenticated SOCKS listener.
+        driver shouldNotContainSource """socks5"""
+        if (!driver.contains("addProxyRule(\"http://\$safeHost:\$port\")")) {
+            fail("expected the WebView proxy rule to target the loopback HTTP relay")
+        }
 
         val webViewUtil = coreCommon("eu/kanade/tachiyomi/util/system/WebViewUtil.kt")
         webViewUtil shouldContainSource """javaScriptEnabled\s*=\s*true"""

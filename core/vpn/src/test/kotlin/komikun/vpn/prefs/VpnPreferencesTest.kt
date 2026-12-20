@@ -28,6 +28,17 @@ class VpnPreferencesTest {
         assertEquals(SystemVpnPolicy.ALLOW_WITH_WARNING, prefs.systemVpnPolicy())
         assertFalse(prefs.isUserDisconnectedLatched())
         assertTrue(prefs.isWebViewTunneling())
+        assertTrue(prefs.isWebRtcMitigationEnabled())
+        assertTrue(prefs.isWebRtcMitigationEnabled(null))
+        assertEquals(SourceWebRtcMitigation.INHERIT, prefs.sourceWebRtcMitigation(7))
+        assertEquals(
+            SourceWebRtcMitigation.entries,
+            listOf(
+                SourceWebRtcMitigation.INHERIT,
+                SourceWebRtcMitigation.ENABLED,
+                SourceWebRtcMitigation.DISABLED,
+            ),
+        )
         assertEquals(576, VpnPreferences.MTU_OVERRIDE_MIN)
         assertEquals(9000, VpnPreferences.MTU_OVERRIDE_MAX)
     }
@@ -37,7 +48,9 @@ class VpnPreferencesTest {
         val prefs = prefs()
         assertTrue(prefs.isVpnPreferenceKey("pref_vpn_enabled"))
         assertTrue(prefs.isVpnPreferenceKey("pref_vpn_webview_tunneling"))
+        assertTrue(prefs.isVpnPreferenceKey("pref_vpn_webview_webrtc_mitigation"))
         assertTrue(prefs.isVpnPreferenceKey(VpnPreferences.sourceModeKey(7)))
+        assertTrue(prefs.isVpnPreferenceKey(VpnPreferences.sourceWebRtcMitigationKey(7)))
         KunRouteTarget.entries.forEach { target ->
             assertTrue(prefs.isVpnPreferenceKey(VpnPreferences.targetKey(target)), "$target key not prefixed")
         }
@@ -47,6 +60,10 @@ class VpnPreferencesTest {
 
         // The per-source and per-target key formats are exact.
         assertEquals("pref_vpn_source_7_mode", VpnPreferences.sourceModeKey(7))
+        assertEquals(
+            "pref_vpn_source_7_webrtc_mitigation",
+            VpnPreferences.sourceWebRtcMitigationKey(7),
+        )
         assertEquals("pref_vpn_target_sync_yomi", VpnPreferences.targetKey(KunRouteTarget.SYNC_YOMI))
         assertEquals("pref_vpn_target_sync_webdav", VpnPreferences.targetKey(KunRouteTarget.SYNC_WEBDAV))
         assertEquals(
@@ -75,6 +92,7 @@ class VpnPreferencesTest {
         prefs.dnsOverride.set("1.1.1.1, 9.9.9.9")
         prefs.setMtuOverride(1380)
         prefs.setWebViewTunneling(false)
+        prefs.setWebRtcMitigation(false)
 
         assertTrue(prefs.isEnabled())
         assertFalse(prefs.isOnDemand())
@@ -82,6 +100,77 @@ class VpnPreferencesTest {
         assertEquals("1.1.1.1, 9.9.9.9", prefs.dnsOverride.get())
         assertEquals(1380, prefs.mtuOverride())
         assertFalse(prefs.isWebViewTunneling())
+        assertFalse(prefs.isWebRtcMitigationEnabled())
+    }
+
+    @Test
+    fun `global webrtc mitigation uses its pref_vpn key and defaults enabled`() {
+        val store = InMemoryPreferenceStore()
+        val prefs = VpnPreferences(store)
+        assertTrue(prefs.isWebRtcMitigationEnabled())
+        assertTrue(store.getAll().containsKey("pref_vpn_webview_webrtc_mitigation"))
+        assertTrue(store.getBoolean("pref_vpn_webview_webrtc_mitigation", false).get())
+
+        prefs.setWebRtcMitigation(false)
+        assertFalse(prefs.isWebRtcMitigationEnabled())
+        assertFalse(store.getBoolean("pref_vpn_webview_webrtc_mitigation", true).get())
+    }
+
+    @Test
+    fun `per source webrtc mitigation defaults to inherit and round-trips every mode`() {
+        val prefs = prefs()
+        assertEquals(SourceWebRtcMitigation.INHERIT, prefs.sourceWebRtcMitigation(42))
+        for (mode in SourceWebRtcMitigation.entries) {
+            prefs.setSourceWebRtcMitigation(42, mode)
+            assertEquals(mode, prefs.sourceWebRtcMitigation(42), "$mode round-trip")
+        }
+        // Sources are independent.
+        assertEquals(SourceWebRtcMitigation.INHERIT, prefs.sourceWebRtcMitigation(43))
+    }
+
+    @Test
+    fun `unknown stored source webrtc mitigation falls back to inherit`() {
+        val store = InMemoryPreferenceStore()
+        val prefs = VpnPreferences(store)
+        store.getString(
+            VpnPreferences.sourceWebRtcMitigationKey(1),
+            SourceWebRtcMitigation.INHERIT.name,
+        ).set("GARBAGE")
+        assertEquals(SourceWebRtcMitigation.INHERIT, prefs.sourceWebRtcMitigation(1))
+        // A corrupt override must follow the global setting, not force the mitigation off.
+        assertTrue(prefs.isWebRtcMitigationEnabled(1))
+    }
+
+    @Test
+    fun `webrtc mitigation resolver applies source overrides in both directions`() {
+        val prefs = prefs()
+        // Global default is enabled and covers unknown/null sources and INHERIT sources.
+        assertTrue(prefs.isWebRtcMitigationEnabled())
+        assertTrue(prefs.isWebRtcMitigationEnabled(null))
+        assertTrue(prefs.isWebRtcMitigationEnabled(1))
+        assertTrue(prefs.isWebRtcMitigationEnabled(2))
+
+        // A source DISABLED override beats a globally enabled setting.
+        prefs.setSourceWebRtcMitigation(1, SourceWebRtcMitigation.DISABLED)
+        assertFalse(prefs.isWebRtcMitigationEnabled(1))
+        assertTrue(prefs.isWebRtcMitigationEnabled(2))
+        assertTrue(prefs.isWebRtcMitigationEnabled())
+
+        // A source ENABLED override beats a globally disabled setting.
+        prefs.setWebRtcMitigation(false)
+        assertFalse(prefs.isWebRtcMitigationEnabled())
+        assertFalse(prefs.isWebRtcMitigationEnabled(null))
+        assertFalse(prefs.isWebRtcMitigationEnabled(2))
+        prefs.setSourceWebRtcMitigation(2, SourceWebRtcMitigation.ENABLED)
+        assertTrue(prefs.isWebRtcMitigationEnabled(2))
+        assertFalse(prefs.isWebRtcMitigationEnabled(1))
+
+        // Explicit INHERIT returns to the global setting.
+        prefs.setSourceWebRtcMitigation(2, SourceWebRtcMitigation.INHERIT)
+        assertFalse(prefs.isWebRtcMitigationEnabled(2))
+        prefs.setWebRtcMitigation(true)
+        assertTrue(prefs.isWebRtcMitigationEnabled(2))
+        assertFalse(prefs.isWebRtcMitigationEnabled(1))
     }
 
     @Test

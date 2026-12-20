@@ -504,7 +504,10 @@
     <string name="vpn_behavior_title">動作</string>
     <string name="vpn_webview_tunneling">WebViewをトンネル経由にする</string>
     <string name="vpn_webview_tunneling_summary">トンネルが必要な場合、WebViewはローカルWebViewプロキシ経由でルートに従います。オフにするとすべてのWebViewが直接通信になります。</string>
-    <string name="vpn_webview_caveats">WebView（メインブラウザ、ログイン画面、非表示のCloudflareチャレンジWebView）は、ルートがトンネルを必要とするとき、トンネルの認証なしループバックSOCKS5リスナーを指すAndroid WebViewのプロセス全体プロキシオーバーライドを使用します。WebViewはオーバーライドを共有し、直接WebViewとトンネルWebViewは競合してブロックされます。非対応のWebViewバージョンはフェイルクローズします。WebRTC/UDPはプロキシされず、QUICは無効化またはフォールバックされ、暗黙のバイパスルールが削除されているためループバック/プライベート/リンクローカル範囲もプロキシされます。変更前に開いたソケットは残る場合があります。WebViewを直接通信にするにはオフにしてください。</string>
+    <string name="vpn_webview_caveats">WebView（メインブラウザ、ログイン画面、非表示のCloudflareチャレンジWebView）は、トンネル済みWebViewセッションが有効な間、アプリ独自のループバックHTTPリレーを指すAndroid WebViewのプロセス全体プロキシオーバーライドを使用します。リレーはトンネルの上流認証情報を注入し、最後のトンネル済みWebViewセッションが終了するかトンネルが停止すると閉じます。SOCKS5は提供しません。WebViewはオーバーライドを共有し、直接WebViewとトンネルWebViewは競合してブロックされます。非対応のWebViewバージョンはフェイルクローズします。WebRTC/UDPはプロキシされず、QUICは無効化またはフォールバックされ、暗黙のバイパスルールが削除されているためループバック/プライベート/リンクローカル範囲もプロキシされます。変更前に開いたソケットは残る場合があります。WebViewを直接通信にするにはオフにしてください。</string>
+    <string name="vpn_compatibility_title">互換性</string>
+    <string name="vpn_webview_webrtc_mitigation">トンネル経由のWebViewでのWebRTC緩和</string>
+    <string name="vpn_webview_webrtc_mitigation_summary">高度な互換性オプション。トンネル経由のWebViewでは、ドキュメント開始時にRTCPeerConnection、webkitRTCPeerConnection、RTCDataChannel、WebTransportをページのグローバルオブジェクト上でundefinedに置き換えるスクリプトを追加します。フィンガープリントやボット検証に影響する場合があります。サイトが変更されたページを拒否する場合はオフにしてください（WebRTCはトンネル外で引き続き利用可能になります）。</string>
     <string name="vpn_on_demand">オンデマンドルーティング</string>
     <string name="vpn_on_demand_summary">トンネル指定のリクエストが必要としたとき、アプリがトンネルを自動で起動できるようにします</string>
     <string name="vpn_idle_timeout">アイドルタイムアウト</string>
@@ -514,7 +517,7 @@
     <string name="vpn_limitations_title">このVPNの仕組み</string>
     <string name="vpn_limitation_scope">このアプリのトンネル指定通信のみがローカルトンネル経由になります。デバイスの他の通信と直接通信は影響を受けません。これはユーザー空間のローカルプロキシであり、AndroidのVpnServiceやVPNスロットではなく、システム全体のキルスイッチでもありません。他のVPNアプリは引き続き動作します。</string>
     <string name="vpn_limitation_single_profile">トンネルとプロファイルは同時に1つで、プロファイルの切り替えは手動です。プロファイル切り替えやDNS/MTUの変更は旧トンネルを停止し、進行中のトンネル指定呼び出しを中断してから新しい認証情報で開始します - 再生も直接通信へのダウングレードも行いません。手動切断後の自動再接続はなく、プロセス終了後も自動再開しません。</string>
-    <string name="vpn_limitation_local_proxy">トンネルはループバック上のローカルユーザー空間プロキシです。アプリクライアント向けに認証付きでランダムな認証情報を回転するHTTPプロキシと、トンネル実行中に有効なWebView向けの認証なしSOCKS5リスナーを提供します。このデバイス上のネットワーク権限を持つ他のアプリはこれらのループバックポートに到達できます（localhost露出）。ループバックポートは可能な限り安定し、バインド/プローブ失敗時に回転してクライアントとソースを再生成します。</string>
+    <string name="vpn_limitation_local_proxy">トンネルはループバック上のローカルユーザー空間プロキシです。アプリクライアント向けに認証付きでランダムな認証情報を回転するHTTPプロキシと、トンネル済みWebView向けのアプリ独自のループバックHTTPリレーを提供します。リレーはトンネルの上流認証情報を注入し、トンネル済みWebViewセッションが有効な間のみ動作して、最後のセッションが終了するかトンネルが停止すると閉じます。SOCKS5は提供しません。このデバイス上のネットワーク権限を持つ他のアプリはそのウィンドウ中にこれらのループバックポートに到達できます（localhost露出）。トンネルの認証付き HTTP プロキシのループバックポートは可能な限り安定し、バインド/プローブ失敗時に回転してクライアントとソースを再生成します。WebView リレーはトンネル済み WebView セッションが有効な間のみエフェメラルなループバックポートをバインドし、起動のたびに新しいポートを取得します。</string>
     <string name="vpn_limitation_dns">トンネルDNSは厳格です。数値DNS、DNSオーバーライド、アプリのDoHプロバイダーのいずれもないプロファイルは起動を拒否し、システムDNSへフォールバックしません。アプリのDoHプロバイダーを選択すると、トンネル通信はトンネルDoHで解決され、プロファイルの検索ドメインは適用されず、DoQは非対応です。ピアエンドポイントのホスト名はトンネル起動前に下層ネットワークで解決され（数値エンドポイントを推奨）、ネットワーク変更時はホスト名エンドポイントのトンネルを再起動します。数値エンドポイントはエンジンに依存します。</string>
     <string name="vpn_limitation_ignored">wg-quickフック（PostUp/PreUp/Tableなど）とアプリの包含/除外リストはインポート時に警告付きで無視されます。スプリットトンネルのプロファイルは警告付きで受け入れますが、トンネルはこのアプリのローカルプロキシのみです。</string>
     <string name="vpn_limitation_notification">トンネル実行中は常駐フォアグラウンド通知が表示されます。Android 13+で通知権限を拒否するか、サイレント/Do Not Disturbで通知が隠れる場合がありますが、設定画面ではトンネル状態を確認できます。</string>
@@ -525,4 +528,9 @@
     <string name="vpn_source_mode_direct">ダイレクト</string>
     <string name="vpn_source_note">ダイレクトはこのソースの要求とダウンロードでアプリのローカルトンネルをバイパスし、システムネットワークを使用します（システムVPNは適用されます）。VPNを使用はグローバルスイッチに従い、機能がオンでアクティブなプロファイルがあるときにトンネル経由になり、アクティブなプロファイルがなければフェイルクローズします。ソースのHTTP通信とダウンロードに適用されます。表紙画像の読み込みはアプリのデフォルト（Coil）に従う場合があります。</string>
     <string name="vpn_source_webview_note">WebViewはプロセス全体でグローバルのWebViewルートに従います。ソース単位のダイレクトはWebViewをダイレクトにしません（WebView設定を参照）。</string>
+    <string name="vpn_source_webrtc_mitigation">トンネル経由のWebViewでのWebRTC緩和</string>
+    <string name="vpn_source_webrtc_mitigation_summary">トンネル経由のWebViewに対するWebRTC緩和のソース別上書き（ルーティングは変更しません）</string>
+    <string name="vpn_source_webrtc_inherit">継承（グローバル設定に従う）</string>
+    <string name="vpn_source_webrtc_enabled">有効</string>
+    <string name="vpn_source_webrtc_disabled">無効</string>
 </resources>

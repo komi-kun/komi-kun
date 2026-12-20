@@ -29,6 +29,8 @@ class KunNetworkRoutingTest {
         assertSame(KunWebViewSession.Noop, KunNetworkRouting.acquireWebViewSession())
         assertFalse(KunNetworkRouting.isTunnelRouteRequiredForSource(1L))
         assertFalse(KunNetworkRouting.isSystemVpnActive())
+        assertFalse(KunNetworkRouting.isWebRtcMitigationEnabled())
+        assertFalse(KunNetworkRouting.isWebRtcMitigationEnabled(1L))
         // No routing: token 0, DIRECT routes everywhere.
         assertEquals(0L, KunNetworkRouting.routingToken(KunRouteScope.AppDefault))
         assertEquals(0L, KunNetworkRouting.routingToken(KunRouteScope.Source { 1L }))
@@ -145,6 +147,34 @@ class KunNetworkRoutingTest {
         assertEquals("PROFILE_MISMATCH", route.failureCode)
         assertEquals("mismatch", route.failureMessage)
         assertEquals(listOf(5L), provider.webViewRouteCalls)
+    }
+
+    @Test
+    fun `webrtc mitigation hook defaults false and delegates to an overriding provider`() {
+        // A provider that does not model the setting (existing fakes) is safe: defaults false.
+        KunNetworkRouting.install(FakeProvider())
+        assertFalse(KunNetworkRouting.isWebRtcMitigationEnabled())
+        assertFalse(KunNetworkRouting.isWebRtcMitigationEnabled(7L))
+
+        val provider = WebRtcProvider()
+        KunNetworkRouting.install(provider)
+        assertFalse(KunNetworkRouting.isWebRtcMitigationEnabled())
+        assertEquals(listOf<Long?>(null), provider.calls)
+
+        provider.enabled = true
+        assertTrue(KunNetworkRouting.isWebRtcMitigationEnabled())
+        assertTrue(KunNetworkRouting.isWebRtcMitigationEnabled(7L))
+        assertEquals(listOf<Long?>(null, null, 7L), provider.calls)
+    }
+
+    private class WebRtcProvider : KunNetworkRoutingProvider by FakeProvider() {
+        var enabled = false
+        val calls = mutableListOf<Long?>()
+
+        override fun isWebRtcMitigationEnabled(sourceId: Long?): Boolean {
+            calls += sourceId
+            return enabled
+        }
     }
 
     private class NamedLease(private val name: String) : KunLease {

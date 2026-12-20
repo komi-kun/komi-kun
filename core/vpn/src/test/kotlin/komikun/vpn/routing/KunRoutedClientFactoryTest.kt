@@ -45,8 +45,6 @@ class KunRoutedClientFactoryTest {
     ) = ProxyEndpoint(
         httpHost = "127.0.0.1",
         httpPort = 18080,
-        webViewHost = "127.0.0.1",
-        webViewPort = 18081,
         username = username,
         password = password,
         portGeneration = 1L,

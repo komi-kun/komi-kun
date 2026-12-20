@@ -10,6 +10,7 @@ import komikun.network.KunRouteTarget
 import komikun.vpn.android.VpnHost
 import komikun.vpn.policy.SystemVpnPolicy
 import komikun.vpn.prefs.SourceVpnMode
+import komikun.vpn.prefs.SourceWebRtcMitigation
 import komikun.vpn.prefs.VpnPreferences
 import komikun.vpn.profile.ProfileImportResult
 import komikun.vpn.profile.VpnProfileMetadata
@@ -31,7 +32,8 @@ import tachiyomi.core.common.preference.PreferenceStore
  * (the whole Android feature graph + the process-wide [komikun.network.KunNetworkRoutingProvider])
  * and translates user intents into host/manager calls.
  *
- * The tunnel is a userspace WireGuard proxy (WG Tunnel's loopback HTTP/SOCKS listeners): there is
+ * The tunnel is a userspace WireGuard proxy over WG Tunnel's authenticated loopback HTTP
+ * listener (WebView traffic goes through the app-owned authenticated loopback relay): there is
  * no OS-level VPN slot, no system consent flow and no VPN service lifecycle. Construction is
  * graph-scoped ([SingleIn] over [AppScope]); [installRouting] is called once from `App.onCreate`
  * — main process only.
@@ -180,6 +182,30 @@ class VpnController(
         preferences.setWebViewTunneling(enabled)
         host.notifyRoutingPolicyChanged(affectsSources = false)
     }
+
+    /** Whether tunneled WebViews get the WebRTC/WebTransport document-start mitigation. */
+    fun webRtcMitigation(): Boolean = preferences.isWebRtcMitigationEnabled()
+
+    /**
+     * Persists the global WebRTC mitigation switch. This never changes routing, so no client
+     * or generation refresh is needed.
+     */
+    fun setWebRtcMitigation(enabled: Boolean) {
+        preferences.setWebRtcMitigation(enabled)
+    }
+
+    /** The source's WebRTC mitigation override ([SourceWebRtcMitigation.INHERIT] by default). */
+    fun sourceWebRtcMitigation(sourceId: Long): SourceWebRtcMitigation =
+        preferences.sourceWebRtcMitigation(sourceId)
+
+    /** Persists a source's WebRTC mitigation override; routing is unchanged. */
+    fun setSourceWebRtcMitigation(sourceId: Long, mode: SourceWebRtcMitigation) {
+        preferences.setSourceWebRtcMitigation(sourceId, mode)
+    }
+
+    /** Resolved mitigation setting for [sourceId] (null = global), without changing routes. */
+    fun isWebRtcMitigationEnabled(sourceId: Long?): Boolean =
+        preferences.isWebRtcMitigationEnabled(sourceId)
 
     /** Persists the numeric DNS override and restarts a live tunnel with the new config. */
     suspend fun setDnsOverride(value: String) {

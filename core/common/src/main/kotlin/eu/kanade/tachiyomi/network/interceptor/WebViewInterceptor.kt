@@ -94,7 +94,7 @@ abstract class WebViewInterceptor(
      * (the Cloudflare challenge WebView). Reads the request's [KunRequestRouteTag] to learn the
      * originating source/app route: a FAIL tag fails closed before any WebView is created, and
      * [KunNetworkRouting.acquireWebViewSession] returns either a proxy-bound session (shared
-     * process-wide SOCKS5 override) or a direct session (the manager clears/refuses conflicts).
+     * process-wide HTTP relay override) or a direct session (the manager clears/refuses conflicts).
      *
      * Runs on the intercepting OkHttp thread (the session acquisition is suspend, bridged here
      * with [runBlocking]); it must never be called on the main thread. The caller must keep the

@@ -259,6 +259,7 @@ data object SettingsVpnScreen : SearchableSettings {
             mutableStateOf(controller.preferences.systemVpnPolicy() == SystemVpnPolicy.BLOCK_WHEN_VPN_ACTIVE)
         }
         var webViewTunneling by remember(controller) { mutableStateOf(controller.webViewTunneling()) }
+        var webRtcMitigation by remember(controller) { mutableStateOf(controller.webRtcMitigation()) }
 
         val targetOrder = remember {
             listOf(
@@ -983,6 +984,38 @@ data object SettingsVpnScreen : SearchableSettings {
                         ),
                     )
                 },
+            ),
+
+            // Compatibility: advanced WebRTC/WebTransport mitigation toggle for tunneled WebViews.
+            Preference.PreferenceGroup(
+                title = stringResource(KUNMR.strings.vpn_compatibility_title),
+                visible = featureEnabled,
+                preferenceItems = listOf(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation),
+                        content = {
+                            SwitchPreferenceWidget(
+                                title = stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation),
+                                subtitle = stringResource(
+                                    KUNMR.strings.vpn_webview_webrtc_mitigation_summary,
+                                ),
+                                checked = webRtcMitigation,
+                                onCheckedChanged = { checked ->
+                                    scope.launch {
+                                        try {
+                                            controller.setWebRtcMitigation(checked)
+                                            webRtcMitigation = checked
+                                        } catch (e: VpnException) {
+                                            statusMessage = failureMessage(e.failure)
+                                        } catch (e: Exception) {
+                                            statusMessage = failureMessage(null)
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    ),
+                ),
             ),
 
             // What this feature is and is not (local userspace proxy, not an OS VPN).

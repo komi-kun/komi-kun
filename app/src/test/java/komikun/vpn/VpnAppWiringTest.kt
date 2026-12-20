@@ -79,7 +79,9 @@ class VpnAppWiringTest {
             "installRouting", "connect", "disconnect", "setEnabled", "selectActiveProfile",
             "deleteProfile", "renameProfile", "importConfig", "listProfiles", "isProfileReadable",
             "activeProfileId", "sourceMode", "setSourceMode", "isTargetTunnelEnabled",
-            "setTargetTunnelEnabled", "webViewTunneling", "setWebViewTunneling", "setDnsOverride",
+            "setTargetTunnelEnabled", "webViewTunneling", "setWebViewTunneling", "webRtcMitigation",
+            "setWebRtcMitigation", "sourceWebRtcMitigation", "setSourceWebRtcMitigation",
+            "isWebRtcMitigationEnabled", "setDnsOverride",
             "setMtuOverride", "setSystemVpnPolicy", "setOnDemand", "setIdleTimeoutSeconds",
             "setMinHoldSeconds",
         )
@@ -154,6 +156,24 @@ class VpnAppWiringTest {
         setWebView shouldContainSource
             """host\.notifyRoutingPolicyChanged\(affectsSources\s*=\s*false\)"""
 
+        // WebRTC mitigation is a compatibility setting, not a route: it persists but never
+        // bumps routing generations or evicts clients.
+        val setWebRtc = functionBody(controller, "fun setWebRtcMitigation(enabled: Boolean)")
+        setWebRtc shouldContainSource """preferences\.setWebRtcMitigation\(enabled\)"""
+        setWebRtc shouldNotContainSource """notifyRoutingPolicyChanged|withContext|suspend"""
+        val setSourceWebRtc = functionBody(
+            controller,
+            "fun setSourceWebRtcMitigation(sourceId: Long, mode: SourceWebRtcMitigation)",
+        )
+        setSourceWebRtc shouldContainSource """preferences\.setSourceWebRtcMitigation\(sourceId,\s*mode\)"""
+        setSourceWebRtc shouldNotContainSource """notifyRoutingPolicyChanged|withContext|suspend"""
+        controller shouldContainSource
+            """fun\s+webRtcMitigation\(\):\s*Boolean\s*=\s*preferences\.isWebRtcMitigationEnabled\(\)"""
+        controller shouldContainSource
+            """fun\s+sourceWebRtcMitigation\(sourceId:\s*Long\):\s*SourceWebRtcMitigation\s*=\s*preferences\.sourceWebRtcMitigation\(sourceId\)"""
+        controller shouldContainSource
+            """fun\s+isWebRtcMitigationEnabled\(sourceId:\s*Long\?\):\s*Boolean\s*=\s*preferences\.isWebRtcMitigationEnabled\(sourceId\)"""
+
         val setDns = functionBody(controller, "suspend fun setDnsOverride(value: String)")
         setDns shouldContainSource """preferences\.dnsOverride\.set\(value\.trim\(\)\)"""
         setDns shouldContainSource """manager\.onProfileConfigChanged\(\)"""
@@ -207,6 +227,45 @@ class VpnAppWiringTest {
             source.indexOf("key.startsWith(VpnPreferences.KEY_PREFIX)") <
                 source.indexOf("when (value)"),
         ) { "the vpn skip must run before the payload is applied" }
+    }
+
+    @Test
+    fun `webview traffic uses the loopback relay to the authenticated HTTP-only tunnel listener`() {
+        val runtime = File("../core/vpn/src/main/java/komikun/vpn/android/WgTunnelRuntime.kt").readText()
+        // WG Tunnel is configured with ONLY its authenticated HTTP proxy listener; the
+        // unauthenticated SOCKS5 listener is disabled.
+        runtime shouldContainSource """socks5\s*=\s*null"""
+        runtime shouldNotContainSource """ProxyConfig\.Socks5"""
+        runtime shouldContainSource """http\s*=\s*ProxyConfig\.Http\("""
+        runtime shouldContainSource """username\s*=\s*endpoint\.username"""
+        runtime shouldContainSource """password\s*=\s*endpoint\.password"""
+
+        val driver = File("../core/vpn/src/main/java/komikun/vpn/android/AndroidWebViewProxyDriver.kt").readText()
+        driver shouldContainSource """addProxyRule\("http://"""
+        driver shouldNotContainSource """socks5"""
+
+        val host = File("../core/vpn/src/main/java/komikun/vpn/android/VpnHost.kt").readText()
+        host shouldContainSource """webViewRelay\s*=\s*LoopbackHttpRelay\("""
+        host shouldContainSource """endpointProvider\s*=\s*\{\s*endpointStore\.currentOrNull\(\)\s*\}"""
+        host shouldContainSource """relay\s*=\s*webViewRelay"""
+        // Tunnel leaving the UP-for-active-profile state closes the relay immediately.
+        host shouldContainSource """if\s*\(!tunnelUp\)\s*webViewManager\.onTunnelStopped\(\)"""
+        val close = functionBody(host, "override fun close()")
+        val relayStopAt = close.indexOf("webViewRelay.stop()")
+        val managerCloseAt = close.indexOf("manager.close()")
+        val runtimeCloseAt = close.indexOf("runtime.close()")
+        check(relayStopAt >= 0 && managerCloseAt > relayStopAt && runtimeCloseAt > managerCloseAt) {
+            "VpnHost.close must clear the override and stop the relay before closing the manager/runtime"
+        }
+    }
+
+    @Test
+    fun `the WebView relay binds only loopback on an ephemeral port`() {
+        val relay = File("../core/vpn/src/main/java/komikun/vpn/relay/LoopbackHttpRelay.kt").readText()
+        relay shouldContainSource """ServerSocket\(0,\s*BACKLOG,\s*InetAddress\.getByName\(LOOPBACK_HOST\)\)"""
+        relay shouldContainSource """const\s+val\s+LOOPBACK_HOST:\s*String\s*=\s*"127\.0\.0\.1"""
+        relay shouldNotContainSource """ServerSocket\(0\)|INADDR_ANY|0\.0\.0\.0"""
+        relay shouldNotContainSource """HttpURLConnection|URLConnection|\.openConnection\s*\("""
     }
 
     @Test

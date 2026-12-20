@@ -472,7 +472,10 @@
     <string name="vpn_behavior_title">行为</string>
     <string name="vpn_webview_tunneling">将 WebView 通过隧道路由</string>
     <string name="vpn_webview_tunneling_summary">需要隧道时，WebView 会通过本地 WebView 代理遵循其路由；关闭后所有 WebView 直连。</string>
-    <string name="vpn_webview_caveats">当路由需要隧道时，WebView（主浏览器、登录界面和隐藏的 Cloudflare 验证 WebView）使用 Android WebView 的进程级代理覆盖，指向隧道的无认证回环 SOCKS5 监听器。WebView 共享此覆盖；直连 WebView 与隧道 WebView 会冲突并被阻止。不支持此功能的 WebView 版本会故障关闭。WebRTC/UDP 不走代理，QUIC 会被禁用或回退；由于移除了隐式绕过规则，回环/私有/链路本地范围也会走代理；更改前打开的套接字可能保留。关闭此项可使 WebView 直连。</string>
+    <string name="vpn_webview_caveats">当隧道 WebView 会话处于活动状态时，WebView（主浏览器、登录界面和隐藏的 Cloudflare 验证 WebView）使用 Android WebView 的进程级代理覆盖，指向应用自有的回环 HTTP 中继。该中继注入隧道的上游凭据，并在最后一个隧道 WebView 会话结束或隧道停止时关闭；不提供 SOCKS5。WebView 共享此覆盖；直连 WebView 与隧道 WebView 会冲突并被阻止。不支持此功能的 WebView 版本会故障关闭。WebRTC/UDP 不走代理，QUIC 会被禁用或回退；由于移除了隐式绕过规则，回环/私有/链路本地范围也会走代理；更改前打开的套接字可能保留。关闭此项可使 WebView 直连。</string>
+    <string name="vpn_compatibility_title">兼容性</string>
+    <string name="vpn_webview_webrtc_mitigation">隧道 WebView 中的 WebRTC 缓解</string>
+    <string name="vpn_webview_webrtc_mitigation_summary">高级兼容性选项。对于隧道 WebView，会在文档开始时添加脚本，将页面全局对象上的 RTCPeerConnection、webkitRTCPeerConnection、RTCDataChannel 和 WebTransport 替换为 undefined。可能影响指纹识别和机器人检查；如果网站拒绝修改后的页面，请关闭此项（WebRTC 仍可在隧道外使用）。</string>
     <string name="vpn_on_demand">按需路由</string>
     <string name="vpn_on_demand_summary">允许应用在指定走隧道的请求需要时自动启动隧道</string>
     <string name="vpn_idle_timeout">空闲超时</string>
@@ -482,7 +485,7 @@
     <string name="vpn_limitations_title">此 VPN 的工作方式</string>
     <string name="vpn_limitation_scope">只有此应用中指定走隧道的流量会经过本地隧道；设备的其余部分和直连流量不受影响。这是用户空间本地代理，不是 Android VpnService，也不占用 VPN 插槽，更不是系统级断网开关；其他 VPN 应用仍可工作。</string>
     <string name="vpn_limitation_single_profile">同一时间只有一个隧道和一个配置文件处于活动状态，切换配置文件需手动进行。切换配置文件或更改 DNS/MTU 会停止旧隧道并中止进行中的指定走隧道的调用，然后使用新凭据启动 - 不会重放，也不会降级为直连。手动断开后不会自动重连，进程死亡后也不会自动恢复隧道。</string>
-    <string name="vpn_limitation_local_proxy">隧道是回环上的本地用户空间代理：为应用客户端提供需认证且轮换随机凭据的 HTTP 代理，以及为 WebView 提供的无认证 SOCKS5 监听器（隧道运行时有效）。此设备上任何拥有网络权限的其他应用都可以访问这些回环端口（localhost 暴露）。回环端口尽可能保持稳定，在绑定/探测失败时轮换，从而重新生成客户端和来源。</string>
+    <string name="vpn_limitation_local_proxy">隧道是回环上的本地用户空间代理：为应用客户端提供需认证且轮换随机凭据的 HTTP 代理，以及为隧道 WebView 提供的应用自有回环 HTTP 中继。中继注入隧道的上游凭据，仅在隧道 WebView 会话活动期间运行，并在最后一个会话结束或隧道停止时关闭；不提供 SOCKS5。此设备上任何拥有网络权限的其他应用在该窗口期内都可以访问这些回环端口（localhost 暴露）。隧道的认证 HTTP 代理回环端口尽可能保持稳定，在绑定/探测失败时轮换，从而重新生成客户端和来源。WebView 中继仅在隧道 WebView 会话活动期间绑定临时回环端口，并在每次启动时获得新端口。</string>
     <string name="vpn_limitation_dns">隧道 DNS 是严格的：没有数字 DNS、DNS 覆盖或应用 DoH 提供者的配置文件会拒绝启动，绝不回退到系统 DNS。选择应用 DoH 提供者后，隧道流量通过隧道 DoH 解析，不应用配置文件搜索域，也不支持 DoQ。对等端点主机名在启动隧道前于底层网络解析（建议使用数字端点）；网络变化会重启主机名端点隧道，数字端点依赖引擎。</string>
     <string name="vpn_limitation_ignored">导入时会忽略 wg-quick 钩子（PostUp/PreUp/Table 等）和应用包含/排除列表并给出警告；分割隧道配置文件会被接受并给出警告，但隧道仅为此应用的本地代理。</string>
     <string name="vpn_limitation_notification">隧道运行时显示常驻前台通知；在 Android 13+ 上拒绝通知权限或勿扰模式隐藏通知可能导致看不到状态通知，但设置界面仍会显示隧道状态。</string>
@@ -493,4 +496,9 @@
     <string name="vpn_source_mode_direct">直连</string>
     <string name="vpn_source_note">直连会为此来源的请求和下载绕过应用的本地隧道，使用系统网络（系统 VPN 仍然适用）。使用 VPN 跟随全局开关：功能开启且有活动配置文件时走隧道，没有活动配置文件时故障关闭。适用于来源 HTTP 流量和下载；封面图片加载可能跟随应用默认设置（Coil）。</string>
     <string name="vpn_source_webview_note">WebView 是进程级的并跟随全局 WebView 路由；按来源直连不会使 WebView 直连（请参阅 WebView 设置）。</string>
+    <string name="vpn_source_webrtc_mitigation">隧道 WebView 中的 WebRTC 缓解</string>
+    <string name="vpn_source_webrtc_mitigation_summary">针对隧道 WebView 的 WebRTC 缓解的按来源覆盖；路由不变</string>
+    <string name="vpn_source_webrtc_inherit">继承（跟随全局设置）</string>
+    <string name="vpn_source_webrtc_enabled">启用</string>
+    <string name="vpn_source_webrtc_disabled">禁用</string>
 </resources>

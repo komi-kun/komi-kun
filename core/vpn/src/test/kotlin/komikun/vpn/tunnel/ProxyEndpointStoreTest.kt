@@ -17,7 +17,7 @@ class ProxyEndpointStoreTest {
     private val validCreds = "u".repeat(16) to "p".repeat(16)
 
     private fun storeWith(
-        ports: () -> Pair<Int, Int> = { 20000 to 20001 },
+        ports: () -> Int = { 20000 },
         creds: () -> Pair<String, String> = { validCreds },
     ) = ProxyEndpointStore(portAllocator = ports, credentialGenerator = creds)
 
@@ -26,7 +26,7 @@ class ProxyEndpointStoreTest {
         var allocated = 0
         val store = storeWith(ports = {
             allocated++
-            20000 to 20001
+            20000
         })
         assertNull(store.currentOrNull())
         assertNull(store.endpoint.value)
@@ -47,9 +47,7 @@ class ProxyEndpointStoreTest {
         val endpoint = store.ensureEndpoint()
         assertEquals(ProxyEndpointStore.HOST, endpoint.httpHost)
         assertEquals("127.0.0.1", endpoint.httpHost)
-        assertEquals(ProxyEndpointStore.HOST, endpoint.webViewHost)
         assertEquals(20000, endpoint.httpPort)
-        assertEquals(20001, endpoint.webViewPort)
         assertEquals("u".repeat(16), endpoint.username)
         assertEquals("p".repeat(16), endpoint.password)
         assertEquals(1L, endpoint.portGeneration)
@@ -63,7 +61,6 @@ class ProxyEndpointStoreTest {
         assertFalse(text.contains(endpoint.username), "username leaked into toString")
         assertFalse(text.contains(endpoint.password), "password leaked into toString")
         assertTrue(text.contains("httpPort=20000"))
-        assertTrue(text.contains("webViewPort=20001"))
         assertTrue(text.contains("portGeneration=1"))
         assertTrue(text.contains("credentialGeneration=1"))
         assertTrue(text.contains("redacted"))
@@ -73,11 +70,11 @@ class ProxyEndpointStoreTest {
     fun `port boundaries are inclusive`() {
         assertEquals(
             ProxyEndpointStore.PORT_MIN,
-            storeWith(ports = { ProxyEndpointStore.PORT_MIN to 20001 }).ensureEndpoint().httpPort,
+            storeWith(ports = { ProxyEndpointStore.PORT_MIN }).ensureEndpoint().httpPort,
         )
         assertEquals(
             ProxyEndpointStore.PORT_MAX,
-            storeWith(ports = { 20000 to ProxyEndpointStore.PORT_MAX }).ensureEndpoint().webViewPort,
+            storeWith(ports = { ProxyEndpointStore.PORT_MAX }).ensureEndpoint().httpPort,
         )
     }
 
@@ -95,20 +92,16 @@ class ProxyEndpointStoreTest {
 
     @Test
     fun `invalid port proposals fail closed with PROXY_ENDPOINT_INVALID and no value leak`() {
-        val cases: List<Pair<String, () -> Pair<Int, Int>>> = listOf(
-            "http port below range" to { ProxyEndpointStore.PORT_MIN - 1 to 20001 },
-            "http port above range" to { ProxyEndpointStore.PORT_MAX + 1 to 20001 },
-            "webview port below range" to { 20000 to 80 },
-            "webview port above range" to { 20000 to ProxyEndpointStore.PORT_MAX + 1 },
-            "ports equal" to { 20000 to 20000 },
+        val cases: List<Pair<String, () -> Int>> = listOf(
+            "port below range" to { ProxyEndpointStore.PORT_MIN - 1 },
+            "port above range" to { ProxyEndpointStore.PORT_MAX + 1 },
+            "privileged port" to { 80 },
         )
         for ((name, ports) in cases) {
             val e = assertThrows(VpnRouteException::class.java, { storeWith(ports = ports).ensureEndpoint() }, name)
             assertEquals(VpnFailure.PROXY_ENDPOINT_INVALID, e.failure, name)
             val message = e.message.orEmpty()
-            val (http, webView) = ports()
-            assertFalse(message.contains("$http"), "$name: http port leaked")
-            assertFalse(message.contains("$webView"), "$name: webview port leaked")
+            assertFalse(message.contains("${ports()}"), "$name: port leaked")
         }
     }
 
@@ -190,9 +183,7 @@ class ProxyEndpointStoreTest {
 
         val rotated = store.rotateCredentials()
         assertEquals(first.httpHost, rotated.httpHost)
-        assertEquals(first.webViewHost, rotated.webViewHost)
         assertEquals(first.httpPort, rotated.httpPort)
-        assertEquals(first.webViewPort, rotated.webViewPort)
         assertEquals(first.portGeneration, rotated.portGeneration, "port generation must not move")
         assertEquals(2L, rotated.credentialGeneration)
         assertNotEquals(first.username, rotated.username)
@@ -202,25 +193,23 @@ class ProxyEndpointStoreTest {
     }
 
     @Test
-    fun `rotatePorts allocates fresh distinct ports and new credentials and bumps both generations`() {
-        val portPairs = listOf(20000 to 20001, 20100 to 20101)
+    fun `rotatePorts allocates a fresh port and new credentials and bumps both generations`() {
+        val portList = listOf(20000, 20100)
         var portCall = 0
         var credCall = 0
         val store = storeWith(
-            ports = { portPairs[portCall++] },
+            ports = { portList[portCall++] },
             creds = {
                 credCall++
                 "u".repeat(16) + credCall to "p".repeat(16) + credCall
             },
         )
         val first = store.ensureEndpoint()
-        assertEquals(20000 to 20001, first.httpPort to first.webViewPort)
+        assertEquals(20000, first.httpPort)
 
         val rotated = store.rotatePorts()
         assertEquals(20100, rotated.httpPort)
-        assertEquals(20101, rotated.webViewPort)
         assertEquals(ProxyEndpointStore.HOST, rotated.httpHost)
-        assertEquals(ProxyEndpointStore.HOST, rotated.webViewHost)
         assertEquals(2L, rotated.portGeneration)
         assertEquals(2L, rotated.credentialGeneration)
         assertNotEquals(first.httpPort, rotated.httpPort)
@@ -267,16 +256,13 @@ class ProxyEndpointStoreTest {
         var endpoint = store.ensureEndpoint()
         repeat(5) {
             assertEquals(ProxyEndpointStore.HOST, endpoint.httpHost)
-            assertEquals(ProxyEndpointStore.HOST, endpoint.webViewHost)
             assertTrue(endpoint.httpPort in ProxyEndpointStore.PORT_MIN..ProxyEndpointStore.PORT_MAX)
-            assertTrue(endpoint.webViewPort in ProxyEndpointStore.PORT_MIN..ProxyEndpointStore.PORT_MAX)
-            assertNotEquals(endpoint.httpPort, endpoint.webViewPort, "http and webview ports must differ")
             assertTrue(endpoint.username.length >= ProxyEndpointStore.CREDENTIAL_MIN_LENGTH)
             assertTrue(endpoint.password.length >= ProxyEndpointStore.CREDENTIAL_MIN_LENGTH)
             assertTrue(endpoint.username.all { it.isLetterOrDigit() || it == '_' || it == '-' })
             assertTrue(endpoint.password.all { it.isLetterOrDigit() || it == '_' || it == '-' })
             val rotated = store.rotatePorts()
-            assertNotEquals(endpoint.httpPort to endpoint.webViewPort, rotated.httpPort to rotated.webViewPort)
+            assertNotEquals(endpoint.httpPort, rotated.httpPort)
             assertNotEquals(endpoint.username, rotated.username)
             endpoint = rotated
         }

@@ -20,17 +20,16 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Stock androidx.webkit `PROXY_OVERRIDE` driver: points the process-wide WebView proxy at the
- * tunnel's unauthenticated loopback SOCKS5 listener.
+ * app-owned loopback HTTP relay, which injects the tunnel's authenticated HTTP proxy credentials.
  *
- * - Only loopback literal hosts are accepted (the listener is loopback-only; no bypass rules and
+ * - Only loopback literal hosts are accepted (the relay is loopback-only; no bypass rules and
  *   no implicit direct rules are configured).
- * - The rule is `socks5://<host>:<port>` (IPv6 literals bracketed) — the locked v1 scheme. A
- *   device whose WebView rejects the scheme throws and the manager fails closed
- *   (`WEBVIEW_PROXY_FAILED`).
+ * - The rule is `http://<host>:<port>` (IPv6 literals bracketed). A device whose WebView rejects
+ *   the scheme throws and the manager fails closed (`WEBVIEW_PROXY_FAILED`).
  * - Every callback waits on a dedicated single-thread daemon executor with a fresh generation
  *   token and a bounded timeout; stale callbacks from a timed-out/previous operation are ignored,
- *   and all platform exceptions are wrapped in [WebViewProxyDriverException] (no secrets exist in
- *   this unauthenticated socks override).
+ *   and all platform exceptions are wrapped in [WebViewProxyDriverException] (the driver never
+ *   sees or logs credentials).
  */
 class AndroidWebViewProxyDriver(
     @Suppress("UNUSED_PARAMETER") context: Context,
@@ -70,7 +69,7 @@ class AndroidWebViewProxyDriver(
         val safeHost = if (host.contains(':')) "[$host]" else host
         val config = try {
             ProxyConfig.Builder()
-                .addProxyRule("socks5://$safeHost:$port")
+                .addProxyRule("http://$safeHost:$port")
                 .removeImplicitRules()
                 .build()
         } catch (e: Exception) {

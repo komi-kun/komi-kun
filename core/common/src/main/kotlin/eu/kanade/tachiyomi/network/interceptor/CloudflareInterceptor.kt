@@ -16,6 +16,8 @@ import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toWebViewHeaders
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRequestRouteTag
 import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.CoroutineScope
 import logcat.LogPriority
@@ -158,6 +160,12 @@ class CloudflareInterceptor(
                 runCatching { routeSession.close() }
             }
         }
+        // The mitigation is resolved from the request's route tag (source override when known,
+        // else the global setting) and only applies when the acquired session uses the proxy.
+        val vpnMitigationRequired = routeSession.usesProxy &&
+            KunNetworkRouting.isWebRtcMitigationEnabled(
+                originalRequest.tag(KunRequestRouteTag::class.java)?.sourceId,
+            )
         // KUN <--
 
         // We need to lock this thread until the WebView finds the challenge solution url, because
@@ -197,8 +205,9 @@ class CloudflareInterceptor(
                     // KUN -->
                     // In-app VPN follow-up: install the WebRTC/WebTransport document-start
                     // mitigation before the hidden challenge WebView loads anything, only when
-                    // the acquired session routes through the proxy (direct stays untouched).
-                    wv.applyVpnWebRtcMitigation(routeSession.usesProxy)
+                    // the acquired session routes through the proxy and the resolved mitigation
+                    // setting is enabled (direct stays untouched; proxying continues when off).
+                    wv.applyVpnWebRtcMitigation(vpnMitigationRequired)
                     // KUN <--
 
                     fun onChallengeEvent(event: String) {

@@ -29,8 +29,6 @@ class LoopbackProxyAuthenticatorTest {
     ) = ProxyEndpoint(
         httpHost = host,
         httpPort = port,
-        webViewHost = host,
-        webViewPort = port + 1,
         username = username,
         password = password,
     )
@@ -110,7 +108,7 @@ class LoopbackProxyAuthenticatorTest {
             ),
         )
         val store = ProxyEndpointStore(
-            portAllocator = { 20000 to 20001 },
+            portAllocator = { 20000 },
             credentialGenerator = { credentials.removeFirst() },
         )
         val auth = LoopbackProxyAuthenticator { store.currentOrNull() }

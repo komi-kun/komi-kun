@@ -10,7 +10,7 @@ import komikun.vpn.tunnel.VpnTunnelState
 /**
  * Where a request's traffic goes once routing has decided.
  *
- * The in-app tunnel is a userspace PROXY (loopback HTTP/SOCKS), not a TUN capture, so there is
+ * The in-app tunnel is a userspace PROXY (authenticated loopback HTTP), not a TUN capture, so there is
  * no "normal/system default" state distinct from [Direct]: every request either goes around
  * the proxy entirely, through the proxy for one profile, or fails closed.
  */

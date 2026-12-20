@@ -19,8 +19,6 @@ class ClientRouteSnapshotPolicyTest {
     ) = ProxyEndpoint(
         httpHost = "127.0.0.1",
         httpPort = 20000,
-        webViewHost = "127.0.0.1",
-        webViewPort = 20001 + (portGeneration - 1L).toInt(),
         username = username,
         password = password,
         portGeneration = portGeneration,
