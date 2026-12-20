@@ -74,6 +74,9 @@ import exh.source.getMainSource
 import exh.source.isEhBasedManga
 import exh.util.defaultReaderType
 import exh.util.mangaType
+import komikun.network.KunLease
+import komikun.network.KunNetworkRouting
+import komikun.network.KunSessionLeaseType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -487,6 +490,17 @@ class ReaderViewModel(
     // KUN -->
     /** The chapter load in flight, so a re-targeted session does not race the one it replaces. */
     private var initJob: Job? = null
+
+    // In-app VPN: a routing session lease is held only while the active chapter is online (not
+    // downloaded/local) and its source route requires the tunnel. The lock + request generation
+    // make a chapter switch/teardown race-safe: a lease acquired for a superseded request is
+    // closed instead of held. Only komikun.network.* is touched here — this file is a GPL-free seam.
+    private val routingLeaseLock = Any()
+    private var routingLeaseRequest = 0L
+    private var heldRoutingLease: KunLease? = null
+
+    @Volatile
+    private var readerCleared = false
     // KUN <--
 
     init {
@@ -524,7 +538,80 @@ class ReaderViewModel(
                 appScope.launch { downloadManager.addDownloadsToStartOfQueue(listOf(it)) }
             }
         }
+        // KUN -->
+        releaseRoutingLease()
+        // KUN <--
     }
+
+    // KUN -->
+    /**
+     * Refreshes the reader's routing session lease for [readerChapter]: hold one only for online
+     * (non-downloaded, non-local) content whose source route requires the tunnel; release it for
+     * downloaded/local chapters or a direct source route. Safe to call on every chapter switch.
+     */
+    private fun refreshRoutingLease(readerChapter: ReaderChapter?) {
+        val online = readerChapter?.pageLoader?.isLocal == false
+        val sourceId = if (online) {
+            val manga = state.value.manga
+            val chapter = readerChapter?.chapter
+            if (manga != null && chapter != null && manga.source == MERGED_SOURCE_ID) {
+                state.value.mergedManga?.get(chapter.mangaId)?.source
+            } else {
+                manga?.source
+            }
+        } else {
+            null
+        }
+        updateRoutingLease(sourceId)
+    }
+
+    private fun updateRoutingLease(sourceId: Long?) {
+        var request = 0L
+        var previous: KunLease? = null
+        var acquire = false
+        var cleared = false
+        synchronized(routingLeaseLock) {
+            cleared = readerCleared
+            if (!cleared) {
+                request = ++routingLeaseRequest
+                previous = heldRoutingLease
+                heldRoutingLease = null
+                acquire = sourceId != null && KunNetworkRouting.isTunnelRouteRequiredForSource(sourceId)
+            }
+        }
+        if (cleared) return
+        previous?.close()
+        if (!acquire || sourceId == null) return
+        appScope.launch {
+            // Best-effort: a fail-closed acquisition error must not crash the reader — the routing
+            // interceptor fails the affected requests instead.
+            val lease = runCatching {
+                KunNetworkRouting.acquireSessionLease(KunSessionLeaseType.READER, sourceId)
+            }.getOrNull() ?: return@launch
+            var orphan = false
+            synchronized(routingLeaseLock) {
+                if (readerCleared || request != routingLeaseRequest) {
+                    orphan = true
+                } else {
+                    heldRoutingLease = lease
+                }
+            }
+            if (orphan) lease.close()
+        }
+    }
+
+    /** Synchronous and idempotent ([KunLease.close] is), safe from the reader teardown path. */
+    private fun releaseRoutingLease() {
+        var lease: KunLease? = null
+        synchronized(routingLeaseLock) {
+            readerCleared = true
+            routingLeaseRequest++
+            lease = heldRoutingLease
+            heldRoutingLease = null
+        }
+        lease?.close()
+    }
+    // KUN <--
 
     /**
      * Called when the user pressed the back button and is going to leave the reader. Used to
@@ -708,6 +795,11 @@ class ReaderViewModel(
                 )
             }
         }
+        // KUN -->
+        // Refresh the routing lease for the chapter that just became current: online tunnel
+        // sources hold one, downloaded/local/direct chapters release it.
+        refreshRoutingLease(newChapters.currChapter)
+        // KUN <--
         return newChapters
     }
 

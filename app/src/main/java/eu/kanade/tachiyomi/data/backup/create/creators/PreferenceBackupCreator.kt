@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.preferenceKey
 import eu.kanade.tachiyomi.source.sourcePreferences
+import komikun.vpn.prefs.VpnPreferences
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.domain.source.service.SourceManager
@@ -43,7 +44,13 @@ class PreferenceBackupCreator(
     @Suppress("UNCHECKED_CAST")
     private fun Map<String, *>.toBackupPreferences(): List<BackupPreference> {
         return this
-            .filterKeys { !Preference.isAppState(it) }
+            // KUN -->
+            // The in-app VPN state (prefix `pref_vpn_`) never leaves the device: it backs both
+            // manual backup and SyncYomi preference sync. Tunnel state is device-local and the
+            // profile blobs contain encrypted keys, so the whole prefix is dropped here — the
+            // single funnel every export path goes through.
+            .filterKeys { !Preference.isAppState(it) && !it.startsWith(VpnPreferences.KEY_PREFIX) }
+            // KUN <--
             .mapNotNull { (key, value) ->
                 when (value) {
                     is Int -> BackupPreference(key, IntPreferenceValue(value))

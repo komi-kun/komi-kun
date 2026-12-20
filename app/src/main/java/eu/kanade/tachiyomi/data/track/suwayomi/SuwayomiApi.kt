@@ -26,17 +26,22 @@ class SuwayomiApi(
     private var connection: Connection? = null
 
     private suspend fun connection(): Connection {
-        connection?.let { return it }
         val source = sourceManager.get(sourceId) as HttpSource
         val baseUrl = source.baseUrl.trimEnd('/')
+        // KUN -->
+        // Rebind when the source instance or its generation-aware client changed (route/port
+        // change), so the cached Apollo client never outlives its routing generation.
+        val currentClient = source.client
+        connection?.takeIf { it.source === source && it.client === currentClient }?.let { return it }
+        // KUN <--
         val graphQlClient = ApolloClient.Builder()
             .serverUrl("$baseUrl/api/graphql")
-            .okHttpClient(source.client)
+            .okHttpClient(currentClient)
             .dispatcher(Dispatchers.IO)
             // required to log the error body in dataOrElse, which also properly closes it
             .httpExposeErrorBody(true)
             .build()
-        return Connection(source, baseUrl, graphQlClient).also { connection = it }
+        return Connection(source, baseUrl, graphQlClient, currentClient).also { connection = it }
     }
 
     suspend fun sourcePreferences(): SharedPreferences {
@@ -119,5 +124,8 @@ class SuwayomiApi(
         val source: HttpSource,
         val baseUrl: String,
         val graphQlClient: ApolloClient,
+        // KUN -->
+        val client: okhttp3.OkHttpClient,
+        // KUN <--
     )
 }

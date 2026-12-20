@@ -66,6 +66,7 @@ import exh.log.xLogE
 import exh.source.EnhancedHttpSource
 import komikun.titlefilter.ui.SourcePreferencesUiPolicy
 import komikun.titlefilter.ui.TitleFilterSourceSection
+import komikun.vpn.ui.VpnSourceSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
@@ -85,6 +86,7 @@ fun SourcePreferencesScreen(sourceId: Long) {
     // KUN -->
     val preferences = remember(context) { context.appGraph.titleFilterPreferences }
     val isHentaiEnabled = remember(context) { context.appGraph.exhPreferences.isHentaiEnabled.get() }
+    val vpnController = remember(context) { context.appGraph.vpnController }
     // KUN <--
 
     // The preferences are made anew after a configuration change, so an open dialog is restored by key
@@ -154,6 +156,12 @@ fun SourcePreferencesScreen(sourceId: Long) {
                     onOpenPatterns = {
                         navigator.push(TitleFilterPatternsRoute(sourceId = sourceId))
                     },
+                )
+            }
+            item(key = "vpn") {
+                VpnSourceSection(
+                    sourceId = sourceId,
+                    controller = vpnController,
                 )
             }
             // KUN <--

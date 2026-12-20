@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
@@ -36,7 +37,11 @@ class Shikimori(id: Long) : BaseTracker(id, "Shikimori"), DeletableTracker {
 
     private val interceptor by lazy { ShikimoriInterceptor(this) }
 
-    private val api by lazy { ShikimoriApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<ShikimoriApi>()
+    private val api: ShikimoriApi
+        get() = apiCache.get(client) { ShikimoriApi(id, it, interceptor) }
+    // KUN <--
 
     override fun getScoreList(): List<String> = SCORE_LIST
 

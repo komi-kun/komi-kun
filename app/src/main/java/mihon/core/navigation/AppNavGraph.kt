@@ -88,6 +88,7 @@ import exh.ui.batchadd.BatchAddScreen
 import exh.ui.metadata.MetadataViewScreen
 import exh.ui.smartsearch.SmartSearchScreen
 import komikun.titlefilter.ui.TitleFilterPatternsScreen
+import komikun.vpn.ui.SettingsVpnScreen
 import mihon.feature.migration.config.MigrationConfigScreen
 import mihon.feature.migration.list.MigrationListScreen
 import mihon.feature.upcoming.UpcomingScreen
@@ -418,6 +419,9 @@ fun EntryProviderScope<NavKey>.appEntries() {
     }
     entry<SettingsOcrScreen> {
         SettingsOcrScreen.Content()
+    }
+    entry<SettingsVpnScreen> {
+        SettingsVpnScreen.Content()
     }
     entry<SettingsDiscordScreen> {
         SettingsDiscordScreen.Content()

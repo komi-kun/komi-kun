@@ -110,6 +110,7 @@ import mihon.core.migration.nextMigrationTarget
 import mihon.core.ocr.cache.OcrJob
 import mihon.dictionary.host.DictionarySessionOwner
 import mihon.telemetry.TelemetryConfig
+import okhttp3.Call
 import org.conscrypt.Conscrypt
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.DictionaryOcrPreferences
@@ -250,6 +251,24 @@ class App :
         // KUN -->
         // Drop MyAnimeList tokens issued to a different OAuth client before any tracker work starts.
         graph.trackerManager.myAnimeList.invalidateOAuthIfClientChanged()
+        // In-app VPN: register the routing provider so every OkHttp client built from here on is
+        // scoped — the interceptor and dedicated pool attach even while the feature is off, so a
+        // client cached before enabling still routes afterwards. This is the userspace WG Tunnel
+        // proxy (no OS-level VPN slot or VPN service). Main process only: the crash-handler
+        // process (`:error_handler`) has no client traffic to route. Building the controller also
+        // initializes the WG Tunnel backend runtime before any sticky `TunnelService` can run,
+        // since Application.onCreate always runs first.
+        // getProcessName() needs API 28; below that the process identity cannot be checked, and
+        // installing there is harmless — a secondary process builds no clients and starts no
+        // tunnel.
+        val isMainProcess: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageName == getProcessName()
+        } else {
+            true
+        }
+        if (isMainProcess) {
+            graph.vpnController.installRouting()
+        }
         // KUN <--
         Injekt.importModule(injektMetroInteropModule)
         // KUN -->
@@ -460,7 +479,14 @@ class App :
 
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(this).apply {
-            val callFactoryLazy = lazy { networkHelper.value.client }
+            // KUN -->
+            // Dynamic Call.Factory: resolves the current app-default client per request, so a
+            // routing-generation rollover (a source-mode / profile / tunnel change) is picked up
+            // without rebuilding the image loader. Source-owned fetchers still prefer their
+            // source's client; everything else rides the AppDefault route.
+            val callFactory = Call.Factory { request -> networkHelper.value.client.newCall(request) }
+            val callFactoryLazy: Lazy<Call.Factory> = lazyOf(callFactory)
+            // KUN <--
             val coverCache = coverCache.value
             val sourceManager = sourceManager.value
             // KUN -->

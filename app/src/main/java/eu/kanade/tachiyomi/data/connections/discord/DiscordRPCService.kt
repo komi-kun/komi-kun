@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.data.connections.ConnectionsManager
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.notificationBuilder
+import komikun.network.KunRouteTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -468,7 +469,10 @@ class DiscordRPCService : Service() {
             return RPCExternalAsset(
                 applicationId = RICH_PRESENCE_APPLICATION_ID,
                 token = connectionsPreferences(context).connectionsToken(context.appGraph.connectionsManager.discord).get(),
-                client = context.appGraph.networkHelper.client,
+                // KUN -->
+                // The Discord API call follows the DISCORD_RPC VPN target route (default proxy).
+                client = context.appGraph.networkHelper.targetClient(KunRouteTarget.DISCORD_RPC),
+                // KUN <--
                 json = json,
             )
         }

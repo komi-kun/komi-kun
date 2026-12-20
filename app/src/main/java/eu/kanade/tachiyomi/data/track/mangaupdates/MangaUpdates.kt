@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.mangaupdates.dto.MUListItem
 import eu.kanade.tachiyomi.data.track.mangaupdates.dto.MURating
@@ -40,7 +41,11 @@ class MangaUpdates(id: Long) : BaseTracker(id, "MangaUpdates"), DeletableTracker
 
     private val interceptor by lazy { MangaUpdatesInterceptor(this) }
 
-    private val api by lazy { MangaUpdatesApi(client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<MangaUpdatesApi>()
+    private val api: MangaUpdatesApi
+        get() = apiCache.get(client) { MangaUpdatesApi(it, interceptor) }
+    // KUN <--
 
     override fun getLogo(): Int = R.drawable.brand_mangaupdates
 

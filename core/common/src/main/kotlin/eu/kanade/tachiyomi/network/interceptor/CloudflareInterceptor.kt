@@ -16,6 +16,9 @@ import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toWebViewHeaders
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRequestRouteTag
+import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.CoroutineScope
 import logcat.LogPriority
 import okhttp3.HttpUrl
@@ -29,6 +32,7 @@ import tachiyomi.i18n.MR
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -138,6 +142,32 @@ class CloudflareInterceptor(
     }
 
     private fun resolveWithWebView(originalRequest: Request, originalClearance: String?) {
+        // KUN -->
+        // The hidden Cloudflare challenge WebView must not bypass the fail-closed WebView route
+        // while the in-app VPN is armed: acquire the request's WebView session (source/app route)
+        // BEFORE creating any WebView. A FAIL route, a busy direct/tunneled WebView conflict, an
+        // unsupported WebView engine or a missing endpoint throws here and the request fails —
+        // it never falls back to a direct WebView load. The session stays held until the hidden
+        // WebView is destroyed below (and is closed on timeout/cancel/exception paths too).
+        val routeSession = try {
+            acquireWebViewRouteSession(originalRequest)
+        } catch (e: Exception) {
+            throw IOException(e)
+        }
+        val routeSessionClosed = AtomicBoolean(false)
+        fun closeRouteSessionOnce() {
+            if (routeSessionClosed.compareAndSet(false, true)) {
+                runCatching { routeSession.close() }
+            }
+        }
+        // The mitigation is resolved from the request's route tag (source override when known,
+        // else the global setting) and only applies when the acquired session uses the proxy.
+        val vpnMitigationRequired = routeSession.usesProxy &&
+            KunNetworkRouting.isWebRtcMitigationEnabled(
+                originalRequest.tag(KunRequestRouteTag::class.java)?.sourceId,
+            )
+        // KUN <--
+
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
@@ -162,132 +192,197 @@ class CloudflareInterceptor(
         }
         val headers = originalRequest.headers.toWebViewHeaders()
 
-        executor.execute {
-            webview = createWebView(originalRequest)
+        // KUN -->
+        var teardownPosted = false
+        try {
+            // KUN <--
+            executor.execute {
+                // KUN -->
+                try {
+                    // KUN <--
+                    val wv = createWebView(originalRequest)
+                    webview = wv
+                    // KUN -->
+                    // In-app VPN follow-up: install the WebRTC/WebTransport document-start
+                    // mitigation before the hidden challenge WebView loads anything, only when
+                    // the acquired session routes through the proxy and the resolved mitigation
+                    // setting is enabled (direct stays untouched; proxying continues when off).
+                    wv.applyVpnWebRtcMitigation(vpnMitigationRequired)
+                    // KUN <--
 
-            fun onChallengeEvent(event: String) {
-                when (event) {
-                    // The challenge cannot be solved non-interactively, abort.
-                    "interactiveBegin" -> latch.countDown()
-                    "fail" -> {
-                        challengeFailed = true
-                        latch.countDown()
-                    }
-                }
-            }
-
-            if (useIsolatedWorld) {
-                // An isolated world keeps the bridge out of the page's reach
-                val world = WebViewCompat.getExecutionWorld(webview, "mihon")
-                val origins = setOf(originalRequest.url.origin())
-                WebViewCompat.addWebMessageListener(webview, "mihon", origins, world) { _, message, _, isMainFrame, _ ->
-                    if (isMainFrame) message.data?.let(::onChallengeEvent)
-                }
-                listenerScriptHandler = WebViewCompat.addJavaScriptOnEvent(
-                    webview,
-                    listenerScript,
-                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
-                    origins,
-                    world,
-                )
-            } else {
-                webview.addJavascriptInterface(
-                    object {
-                        @Suppress("unused")
-                        @JavascriptInterface
-                        fun postMessage(event: String) {
-                            // KMK -->
-                            // WebView calls this on its JavaBridge thread: handle the event on the main thread, as
-                            // the isolated-world listener does, so onPageFinished sees what it sets
-                            executor.execute { onChallengeEvent(event) }
-                            // KMK <--
-                        }
-                    },
-                    "mihon",
-                )
-            }
-
-            webview.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) {
-                        cloudflareBypassed = true
-                        latch.countDown()
-                    }
-
-                    if (url == challengeUrl) {
-                        if (!challengeFound) {
-                            // The first request didn't return the challenge, abort.
-                            latch.countDown()
-                        } else if (!useIsolatedWorld) {
-                            view.evaluateJavascript(listenerScript, null)
+                    fun onChallengeEvent(event: String) {
+                        when (event) {
+                            // The challenge cannot be solved non-interactively, abort.
+                            "interactiveBegin" -> latch.countDown()
+                            "fail" -> {
+                                challengeFailed = true
+                                latch.countDown()
+                            }
                         }
                     }
-                }
 
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?,
-                ) {
-                    if (request?.isForMainFrame == true) {
-                        if (errorResponse?.responseHeaders["cf-mitigated"] == "challenge") {
-                            // Found the Cloudflare challenge page.
-                            challengeFound = true
-                        } else {
-                            // Unlock thread, the challenge wasn't found.
-                            latch.countDown()
-                        }
-                    }
-                }
-
-                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    // Not handling it kills the app, failing the bypass is enough
-                    logcat(LogPriority.ERROR) {
-                        "WebView renderer gone during Cloudflare bypass: crashed=${detail.didCrash()}, " +
-                            "priority=${detail.rendererPriorityAtExit()}, url=$origRequestUrl"
-                    }
-                    isRenderProcessGone = true
-                    latch.countDown()
-                    return true
-                }
-            }
-
-            webview.loadUrl(challengeUrl, headers)
-        }
-
-        latch.awaitFor30Seconds()
-
-        executor.execute {
-            // Only destroy can be called on a WebView whose renderer is gone
-            if (!cloudflareBypassed && !isRenderProcessGone && webview?.isOutdated() == true) {
-                // Prompt user to update WebView if it seems too outdated
-                context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
-            }
-
-            webview?.run {
-                if (!isRenderProcessGone) {
                     if (useIsolatedWorld) {
-                        WebViewCompat.removeWebMessageListener(
-                            this,
-                            WebViewCompat.getExecutionWorld(this, "mihon"),
-                            "mihon",
+                        // An isolated world keeps the bridge out of the page's reach
+                        val world = WebViewCompat.getExecutionWorld(wv, "mihon")
+                        val origins = setOf(originalRequest.url.origin())
+                        WebViewCompat.addWebMessageListener(wv, "mihon", origins, world) { _, message, _, isMainFrame, _ ->
+                            if (isMainFrame) message.data?.let(::onChallengeEvent)
+                        }
+                        listenerScriptHandler = WebViewCompat.addJavaScriptOnEvent(
+                            wv,
+                            listenerScript,
+                            WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                            origins,
+                            world,
                         )
                     } else {
-                        removeJavascriptInterface("mihon")
+                        wv.addJavascriptInterface(
+                            object {
+                                @Suppress("unused")
+                                @JavascriptInterface
+                                fun postMessage(event: String) {
+                                    // KMK -->
+                                    // WebView calls this on its JavaBridge thread: handle the event on the main thread, as
+                                    // the isolated-world listener does, so onPageFinished sees what it sets
+                                    executor.execute { onChallengeEvent(event) }
+                                    // KMK <--
+                                }
+                            },
+                            "mihon",
+                        )
                     }
-                    listenerScriptHandler?.remove()
-                    stopLoading()
-                }
-                destroy()
-            }
-        }
 
-        // Throw exception if we failed to bypass Cloudflare
-        if (!cloudflareBypassed) {
-            // A clearance from a failed challenge would only be rejected again
-            cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
-            throw CloudflareBypassException()
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) {
+                                cloudflareBypassed = true
+                                latch.countDown()
+                            }
+
+                            if (url == challengeUrl) {
+                                if (!challengeFound) {
+                                    // The first request didn't return the challenge, abort.
+                                    latch.countDown()
+                                } else if (!useIsolatedWorld) {
+                                    view.evaluateJavascript(listenerScript, null)
+                                }
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?,
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                if (errorResponse?.responseHeaders["cf-mitigated"] == "challenge") {
+                                    // Found the Cloudflare challenge page.
+                                    challengeFound = true
+                                } else {
+                                    // Unlock thread, the challenge wasn't found.
+                                    latch.countDown()
+                                }
+                            }
+                        }
+
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            // Not handling it kills the app, failing the bypass is enough
+                            logcat(LogPriority.ERROR) {
+                                "WebView renderer gone during Cloudflare bypass: crashed=${detail.didCrash()}, " +
+                                    "priority=${detail.rendererPriorityAtExit()}, url=$origRequestUrl"
+                            }
+                            isRenderProcessGone = true
+                            latch.countDown()
+                            return true
+                        }
+                    }
+
+                    wv.loadUrl(challengeUrl, headers)
+                    // KUN -->
+                } catch (t: Throwable) {
+                    // Setup/load failed before the latch could count down: release the waiter, stop and
+                    // destroy any half-created WebView, and close the WebView session so it never leaks.
+                    logcat(LogPriority.ERROR, t) { "Cloudflare challenge WebView setup failed" }
+                    latch.countDown()
+                    val created = webview
+                    webview = null
+                    if (created != null) {
+                        runCatching { created.stopLoading() }
+                        runCatching { created.destroy() }
+                    }
+                    closeRouteSessionOnce()
+                }
+                // KUN <--
+            }
+
+            latch.awaitFor30Seconds()
+
+            executor.execute {
+                // KUN -->
+                try {
+                    // KUN <--
+                    // Only destroy can be called on a WebView whose renderer is gone
+                    if (!cloudflareBypassed && !isRenderProcessGone && webview?.isOutdated() == true) {
+                        // Prompt user to update WebView if it seems too outdated
+                        context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
+                    }
+
+                    webview?.run {
+                        if (!isRenderProcessGone) {
+                            if (useIsolatedWorld) {
+                                WebViewCompat.removeWebMessageListener(
+                                    this,
+                                    WebViewCompat.getExecutionWorld(this, "mihon"),
+                                    "mihon",
+                                )
+                            } else {
+                                removeJavascriptInterface("mihon")
+                            }
+                            listenerScriptHandler?.remove()
+                            stopLoading()
+                        }
+                        destroy()
+                    }
+                    // KUN -->
+                } finally {
+                    // Close only after the hidden WebView is destroyed, so the process-wide proxy
+                    // override stays applied for the whole challenge load.
+                    closeRouteSessionOnce()
+                }
+                // KUN <--
+            }
+            // KUN -->
+            teardownPosted = true
+            // KUN <--
+
+            // Throw exception if we failed to bypass Cloudflare
+            if (!cloudflareBypassed) {
+                // A clearance from a failed challenge would only be rejected again
+                cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
+                throw CloudflareBypassException()
+            }
+            // KUN -->
+        } catch (t: Throwable) {
+            if (!teardownPosted) {
+                // No teardown task will close the session: queue a cleanup on the same main
+                // executor (ordered after any WebView-creation task) that destroys whatever
+                // WebView exists and closes the session; if the executor is unusable, close now.
+                val posted = runCatching {
+                    executor.execute {
+                        val created = webview
+                        webview = null
+                        if (created != null) {
+                            runCatching { created.stopLoading() }
+                            runCatching { created.destroy() }
+                        }
+                        closeRouteSessionOnce()
+                    }
+                }.isSuccess
+                if (!posted) closeRouteSessionOnce()
+            }
+            throw t
         }
+        // KUN <--
     }
 }
 

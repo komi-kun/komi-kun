@@ -28,6 +28,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import komikun.titlefilter.TitleFilterPreferences
+import komikun.vpn.prefs.VpnPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -252,10 +253,12 @@ internal fun isAppPreferenceInEnabledSection(
     key: String,
     appSettings: Boolean,
     sourceSettings: Boolean,
-): Boolean = if (TitleFilterPreferences.isPerSourcePreferenceKey(key)) {
-    sourceSettings
-} else {
-    appSettings
+): Boolean = when {
+    // The in-app VPN state (prefix `pref_vpn_`) is device-local and never syncs or restores,
+    // regardless of which settings sections are enabled.
+    key.startsWith(VpnPreferences.KEY_PREFIX) -> false
+    TitleFilterPreferences.isPerSourcePreferenceKey(key) -> sourceSettings
+    else -> appSettings
 }
 
 internal fun filterAppPreferencesBySections(

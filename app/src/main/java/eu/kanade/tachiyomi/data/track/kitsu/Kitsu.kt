@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.kitsu.dto.KitsuOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
@@ -69,7 +70,11 @@ class Kitsu(id: Long) : BaseTracker(id, "Kitsu"), DeletableTracker {
 
     private val interceptor by lazy { KitsuInterceptor(this) }
 
-    private val api by lazy { KitsuApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<KitsuApi>()
+    private val api: KitsuApi
+        get() = apiCache.get(client) { KitsuApi(id, it, interceptor) }
+    // KUN <--
 
     private val scorePreference by lazy { trackPreferences.kitsuScoreType }
 

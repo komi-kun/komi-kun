@@ -28,6 +28,30 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import tachiyomi.domain.track.model.Track as DomainTrack
 
+// KUN -->
+/**
+ * Holds one tracker API bound to the [NetworkHelper.client] generation it was built with.
+ * A route/master-switch/port change returns a new client instance, so the next access rebuilds
+ * the API (and its derived auth client); a profile switch keeps the same client/token and
+ * leaves it untouched.
+ */
+internal class ClientBoundApi<T : Any> {
+    @Volatile
+    private var entry: Pair<OkHttpClient, T>? = null
+    private val lock = Any()
+
+    operator fun get(client: OkHttpClient, build: (OkHttpClient) -> T): T {
+        entry?.takeIf { it.first === client }?.let { return it.second }
+        synchronized(lock) {
+            entry?.takeIf { it.first === client }?.let { return it.second }
+            val api = build(client)
+            entry = client to api
+            return api
+        }
+    }
+}
+// KUN <--
+
 abstract class BaseTracker(
     override val id: Long,
     override val name: String,

@@ -142,12 +142,34 @@ preserves the whole frame, including its explanatory comment, instead of taking 
 Strings for a ported Mihon/SY feature stay in their upstream module (`MR`/`SYMR`): that is an upstream
 sync, not new fork code.
 
+**Network-egress ports** (`HttpSource`, `NetworkHelper`, the sync services, OkHttp client creation,
+Discord websocket, Coil, OCR/audio/extension clients): the fork routes every client through the
+`KunNetworkRouting` seam (`core/common/.../komikun/network/KunNetworkRouting.kt`, wired per the
+`// KUN` blocks at each call site) — `KunRouteScope.Source` for sources via `HttpSource.scopedClient`,
+`AppDefault` for app-wide clients, and `KunRouteScope.Target(KunRouteTarget)` for the named targets
+(`SYNC_YOMI`, `SYNC_WEBDAV`, `OCR_MODELS`, `DICTIONARY_AUDIO`, `EXTENSION_UPDATES`, `DISCORD_RPC`;
+`SYNC_GOOGLE_DRIVE` is unavailable/direct-only); see `docs/design/vpn.md`. The current design is an
+**app-local userspace WireGuard localhost proxy** (WG Tunnel Maven artifacts): no `VpnService`, TUN,
+`allowBypass`, `bindProcessToNetwork`, live `ProxySelector`/`setDefault`, or per-call
+`withConnectionPool`. When a conflict resolution or adaptation touches one of these sites, keep
+the seam call **and its agreed scope** — never drop it to the raw upstream client — keep cached
+clients generation-aware (token-keyed `KunScopedClientCache`/dynamic getters, not a `by lazy`
+client; `ExtensionManager` observes `sourceRouteGeneration` and force reloads sources), and keep
+WebViews behind the `VpnWebViewGate`/`AndroidWebViewProxyDriver` Option-C path (hidden Cloudflare
+WebView uses `KunRequestRouteTag`; only the driver may touch `ProxyController`). Never add a bare
+`OkHttpClient()`/`HttpURLConnection`/ungated WebView. Re-run the wiring guards
+`./gradlew :app:testDebugUnitTest --tests "*NetworkEgressWiringTest" --tests "*VpnTargetsAndClientsWiringTest" --tests "*VpnAppWiringTest"`
+(and `VpnBackupExclusionTest`/`VpnUiWiringTest` if the port touches prefs, UI or the manifest), which
+pin every site's hook/scope and ban the removed TUN-era APIs at source level. VPN preferences stay
+`pref_vpn_`-prefixed and excluded from backup/restore/SyncYomi.
+
 ## 5. Verify
 
 ```bash
 ./gradlew spotlessApply spotlessCheck          # CI gate
 ./gradlew :app:compileDebugKotlin              # or assembleDebug for a full check
 ./gradlew :data:verifyDebugDatabaseMigration   # if .sq / .sqm changed
+./gradlew :app:testDebugUnitTest --tests "*NetworkEgressWiringTest"  # if a network-egress site changed
 ```
 
 ## 6. Log + PR

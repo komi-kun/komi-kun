@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.comick.dto.ComickOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
@@ -19,7 +20,11 @@ class Comick(id: Long) : BaseTracker(id, "Comick"), DeletableTracker {
     private val json: Json by injectLazy()
 
     private val interceptor by lazy { ComickInterceptor(this) }
-    private val api by lazy { ComickApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<ComickApi>()
+    private val api: ComickApi
+        get() = apiCache.get(client) { ComickApi(id, it, interceptor) }
+    // KUN <--
 
     override fun getLogo() = R.drawable.brand_comick
 

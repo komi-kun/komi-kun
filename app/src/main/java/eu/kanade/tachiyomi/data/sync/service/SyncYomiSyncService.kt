@@ -21,6 +21,10 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.PUT
 import eu.kanade.tachiyomi.network.await
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRouteScope
+import komikun.network.KunRouteTarget
+import komikun.network.KunScopedClientCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -141,7 +145,18 @@ class SyncYomiSyncService(
 
     // KMK -->
     companion object {
-        private val client by lazy { OkHttpClient() }
+        // KUN -->
+        // SyncYomi is a named VPN route target: generation-aware (rebuilt when the target's
+        // routing token moves). Default direct; with its tunnel toggle on, proxy/fail-closed.
+        private val syncRouteScope = KunRouteScope.Target(KunRouteTarget.SYNC_YOMI)
+
+        private val clientCache = KunScopedClientCache(KunRouteScope.Target(KunRouteTarget.SYNC_YOMI)) {
+            OkHttpClient.Builder()
+        }
+
+        private val client: OkHttpClient
+            get() = clientCache.get()
+        // KUN <--
 
         // SY -->
         // KUN -->
@@ -462,11 +477,27 @@ class SyncYomiSyncService(
 
     // SY -->
     // KUN -->
-    // One client for the whole run, so the dispatcher and connection pool are shared by the requests
-    // of one sync run instead of a fresh client (and pool) being built per call. `SyncManager` builds
-    // a new service per run, so nothing is shared across runs. The retrying layer is in [SyncHttp];
-    // the merge is sent through `sendOnce`, every idempotent request through `send`.
-    private val syncHttp by lazy { RetryingHttp(buildSyncClient(CONNECT_TIMEOUT, SYNC_TIMEOUT)) }
+    // One client per routing generation for the whole run, so the dispatcher and connection pool are
+    // shared by the requests of one sync run instead of a fresh client (and pool) being built per
+    // call; a route/port change rebuilds it. `SyncManager` builds a new service per run, so nothing
+    // is shared across runs. The retrying layer is in [SyncHttp]; the merge is sent through
+    // `sendOnce`, every idempotent request through `send`.
+    private val syncHttpLock = Any()
+
+    @Volatile
+    private var syncHttpCache: Pair<Long, RetryingHttp>? = null
+
+    private val syncHttp: RetryingHttp
+        get() {
+            val token = KunNetworkRouting.routingToken(syncRouteScope)
+            syncHttpCache?.takeIf { it.first == token }?.let { return it.second }
+            synchronized(syncHttpLock) {
+                syncHttpCache?.takeIf { it.first == token }?.let { return it.second }
+                val retrying = RetryingHttp(buildSyncClient(CONNECT_TIMEOUT, SYNC_TIMEOUT))
+                syncHttpCache = token to retrying
+                return retrying
+            }
+        }
 
     // The server this run belongs to: the pending tombstones were recorded for it, and a change while
     // a request is in flight must not have them cleared for a server that never received them.
