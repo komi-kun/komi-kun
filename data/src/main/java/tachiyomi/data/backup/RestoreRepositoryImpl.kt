@@ -77,39 +77,63 @@ class RestoreRepositoryImpl(
      */
     private suspend fun findMangaBySourceAndUrl(sourceId: Long, url: String): Manga? {
         val (canonicalSource, canonicalUrl) = HitomiIdentity.normalizeIdentity(sourceId, url)
-        // This lookup already covers the canonical source's exact row and its legacy aliases.
-        mangaRepository.getMangaByUrlAndSourceId(canonicalUrl, canonicalSource)?.let { return it }
-        if (!HitomiIdentity.isHitomiSourceId(sourceId)) return null
+        // The repository lookup already covers the canonical source's exact row, residual old-id
+        // rows (exact and legacy) and the source's legacy aliases, preferring the requested source.
+        val found = mangaRepository.getMangaByUrlAndSourceId(canonicalUrl, canonicalSource)
+            ?: return null
 
-        // Residual rows still carrying the old in-app source id are the only ones left to find.
-        // Check the exact canonical row through the unique index (the partial legacy index
-        // excludes canonical URLs, so an already-canonical old-id row would otherwise be missed)
-        // and only then the non-canonical old-id aliases through the partial index.
-        val exactOld = database.mangaQueries
-            .getMangaByUrlAndSource(HitomiIdentity.OLD_SOURCE_ID, canonicalUrl, MangaMapper::mapManga)
-            .awaitAsOneOrNull()
-        val galleryId = HitomiUrl.hlIdFromUrl(canonicalUrl)
-        val legacyOld = if (galleryId == null) {
-            emptyList()
+        // Restore rewrites the selected row to the canonical target identity. If another row
+        // already holds that identity (e.g. an old-id and a first-delegated canonical row coexist,
+        // or a favourite legacy alias beat a canonical row), renaming the selected row would
+        // violate UNIQUE(source_id, remote_url). Merge into the occupying target row instead and
+        // carry the selected row's library state; the alias row stays in place, so its chapters are
+        // not lost.
+        val selected = if (found.source == canonicalSource && found.url == canonicalUrl) {
+            found
         } else {
-            database.mangaQueries
-                .getHitomiLegacyCandidatesBySourceIds(
-                    listOf(HitomiIdentity.OLD_SOURCE_ID),
-                    MangaMapper::mapManga,
-                )
-                .awaitAsList()
-        }
-        return (listOfNotNull(exactOld) + legacyOld)
-            .filter { row ->
-                val (rowSource, rowUrl) = HitomiIdentity.normalizeIdentity(row.source, row.url)
-                rowSource == canonicalSource && rowUrl == canonicalUrl
+            val target = database.mangaQueries
+                .getMangaByUrlAndSource(canonicalSource, canonicalUrl, MangaMapper::mapManga)
+                .awaitAsOneOrNull()
+            if (target != null && target.id != found.id) {
+                target.withLibraryStateFrom(found)
+            } else {
+                found
             }
-            .sortedWith(
-                compareBy<Manga> { if (it.favorite) 0 else 1 }
-                    .thenBy { if (it.url == canonicalUrl) 0 else 1 }
-                    .thenBy { it.id },
-            )
-            .firstOrNull()
+        }
+        // A residual canonical old-id row can coexist with the selected target row; carry its
+        // favourite/library state onto the restored row so the duplicate does not hide it.
+        val oldCanonical = if (
+            canonicalSource == HitomiIdentity.delegatedSourceId(HitomiIdentity.OLD_SOURCE_ID)
+        ) {
+            database.mangaQueries
+                .getMangaByUrlAndSource(HitomiIdentity.OLD_SOURCE_ID, canonicalUrl, MangaMapper::mapManga)
+                .awaitAsOneOrNull()
+        } else {
+            null
+        }
+        return if (oldCanonical != null && oldCanonical.id != selected.id) {
+            selected.withLibraryStateFrom(oldCanonical)
+        } else {
+            selected
+        }
+    }
+
+    private fun Manga.withLibraryStateFrom(other: Manga): Manga {
+        val favorite = favorite || other.favorite
+        val dateAdded = if (favorite) {
+            listOfNotNull(dateAdded, other.dateAdded)
+                .filter { it > Manga.UNKNOWN_FAVORITE_AT }
+                .minOrNull()
+                ?: Manga.UNKNOWN_FAVORITE_AT
+        } else {
+            null
+        }
+        return copy(
+            favorite = favorite,
+            dateAdded = dateAdded,
+            favoriteModifiedAt = max(favoriteModifiedAt ?: 0L, other.favoriteModifiedAt ?: 0L)
+                .takeIf { it > 0L },
+        )
     }
 
     private fun RestoredManga.withNormalizedHitomiIdentity(): RestoredManga {

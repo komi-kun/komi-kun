@@ -33,358 +33,421 @@ class HitomiBrowseQueryPerformanceTest {
     private val jvSource = HitomiIdentity.SOURCE_IDS[3]
 
     @Test
-    fun `batched network page insert reads bounded rows and preserves hitomi alias promotion`() = runBlocking {
-        val delegate = newDriver()
-        try {
-            val driver = RecordingSqlDriver(delegate)
-            val database = DatabaseBindings.providesDatabase(driver)
-            val repository = MangaRepositoryImpl(database)
-            driver.seedCanonicalHitomiRows(1_200)
-            driver.insertMangaRow(
-                id = 5_000,
-                sourceId = HitomiIdentity.OLD_SOURCE_ID,
-                url = "/doujinshi/legacy-batch-20001.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-                notes = "my notes",
-            )
-            driver.insertMangaRow(
-                id = 5_001,
-                sourceId = jvSource,
-                url = "/imageset/legacy-jv-20002.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-                notes = "jv notes",
-            )
-            driver.insertMangaRow(
-                id = 5_002,
-                sourceId = jvSource,
-                url = "/doujinshi/legacy-jv-20003.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-                notes = "jv notes",
-            )
+    fun `batched network page insert reads bounded rows and preserves hitomi alias promotion`() {
+        runBlocking {
+            val delegate = newDriver()
+            try {
+                val driver = RecordingSqlDriver(delegate)
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = MangaRepositoryImpl(database)
+                driver.seedCanonicalHitomiRows(1_200)
+                driver.insertMangaRow(
+                    id = 5_000,
+                    sourceId = HitomiIdentity.OLD_SOURCE_ID,
+                    url = "/doujinshi/legacy-batch-20001.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                    notes = "my notes",
+                )
+                driver.insertMangaRow(
+                    id = 5_001,
+                    sourceId = jvSource,
+                    url = "/imageset/legacy-jv-20002.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                    notes = "jv notes",
+                )
+                driver.insertMangaRow(
+                    id = 5_002,
+                    sourceId = jvSource,
+                    url = "/doujinshi/legacy-jv-20003.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                    notes = "jv notes",
+                )
 
-            val page = listOf(
-                networkManga(HitomiIdentity.OLD_SOURCE_ID, "/manga/listing-20001.html"),
-                networkManga(allSource, canonical(20002)),
-                networkManga(jvSource, "/imageset/listing-20003.html"),
-                networkManga(enSource, canonical(20004)),
-                networkManga(HitomiIdentity.OLD_SOURCE_ID, canonical(20005)),
-            )
+                val page = listOf(
+                    networkManga(HitomiIdentity.OLD_SOURCE_ID, "/manga/listing-20001.html"),
+                    networkManga(allSource, canonical(20002)),
+                    networkManga(jvSource, "/imageset/listing-20003.html"),
+                    networkManga(enSource, canonical(20004)),
+                    networkManga(HitomiIdentity.OLD_SOURCE_ID, canonical(20005)),
+                )
 
-            driver.queries.clear()
-            val inserted = repository.insertNetworkManga(page, updateInfo = true)
-            val selects = driver.selectQueries()
+                driver.queries.clear()
+                val inserted = repository.insertNetworkManga(page, updateInfo = true)
+                val selects = driver.selectQueries()
 
-            inserted.size shouldBe 5
-            // Pre-delegation legacy row promoted in place through the first delegated source.
-            inserted[0].id shouldBe 5_000L
-            inserted[0].source shouldBe allSource
-            inserted[0].url shouldBe canonical(20001)
-            inserted[0].favorite shouldBe true
-            inserted[0].notes shouldBe "my notes"
-            // The first delegated source must not promote another language's legacy row.
-            assertNotEquals(5_001L, inserted[1].id)
-            inserted[1].source shouldBe allSource
-            inserted[1].url shouldBe canonical(20002)
-            inserted[1].favorite shouldBe false
-            driver.mangaRow(5_001).run {
-                sourceId shouldBe jvSource
-                url shouldBe "/imageset/legacy-jv-20002.html"
-                favorite shouldBe true
+                inserted.size shouldBe 5
+                // Pre-delegation legacy row promoted in place through the first delegated source.
+                inserted[0].id shouldBe 5_000L
+                inserted[0].source shouldBe allSource
+                inserted[0].url shouldBe canonical(20001)
+                inserted[0].favorite shouldBe true
+                inserted[0].notes shouldBe "my notes"
+                // The first delegated source must not promote another language's legacy row.
+                assertNotEquals(5_001L, inserted[1].id)
+                inserted[1].source shouldBe allSource
+                inserted[1].url shouldBe canonical(20002)
+                inserted[1].favorite shouldBe false
+                driver.mangaRow(5_001).run {
+                    sourceId shouldBe jvSource
+                    url shouldBe "/imageset/legacy-jv-20002.html"
+                    favorite shouldBe true
+                }
+                // The language source promotes its own legacy row in place.
+                inserted[2].id shouldBe 5_002L
+                inserted[2].source shouldBe jvSource
+                inserted[2].url shouldBe canonical(20003)
+                inserted[2].favorite shouldBe true
+                inserted[3].source shouldBe enSource
+                inserted[3].url shouldBe canonical(20004)
+                inserted[4].source shouldBe allSource
+                inserted[4].url shouldBe canonical(20005)
+                driver.scalarLong(
+                    "SELECT count(*) FROM manga WHERE source_id = $allSource AND remote_url = '${canonical(20001)}'",
+                ) shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM manga WHERE source_id = $jvSource AND remote_url = '${canonical(20002)}'",
+                ) shouldBe 0L
+                driver.scalarLong("SELECT count(*) FROM manga") shouldBe 1_206L
+
+                // One bounded exact-existence query per distinct page source (3), one gallery-id
+                // legacy query per missing page key (5), and one indexed result read per
+                // inserted/updated entry (5).
+                assertEquals(13, selects.size, "selects: ${selects.map { it.sql }}")
+                val exactQueries = selects.filter { it.sql.contains("remote_url IN") }
+                assertEquals(3, exactQueries.size, "exact existence must be batched per source")
+                assertTrue(exactQueries.all { it.usesIndex("sqlite_autoindex_manga_1") })
+                val legacyQueries = selects.filter { it.sql.contains("remote_url NOT GLOB") }
+                assertEquals(5, legacyQueries.size, "legacy lookups must be bounded per missing gallery")
+                assertTrue(legacyQueries.all { it.usesIndex("manga_hitomi_legacy_index") })
+                assertTrue(legacyQueries.all { it.sql.contains("source_id IN") })
+                assertTrue(legacyQueries.all { !it.sql.contains("LIKE") })
+                assertEquals(5, selects.size - 3 - 5)
+                assertTrue(
+                    selects.sumOf { it.rowsRead } <= 10,
+                    "expected bounded rows, read ${selects.map { it.sql to it.rowsRead }}",
+                )
+                assertTrue(
+                    selects.all { it.touchesRemoteUrl() },
+                    "unbounded source scan: ${selects.map { it.sql }}",
+                )
+                assertTrue(selects.none { it.hasTableScan() }, "table scan: ${selects.map { it.plan }}")
+                assertTrue(
+                    selects.all {
+                        it.usesIndex("manga_hitomi_legacy_index") || it.usesIndex("sqlite_autoindex_manga_1")
+                    },
+                    "unexpected plan: ${selects.map { it.sql to it.plan }}",
+                )
+            } finally {
+                delegate.close()
             }
-            // The language source promotes its own legacy row in place.
-            inserted[2].id shouldBe 5_002L
-            inserted[2].source shouldBe jvSource
-            inserted[2].url shouldBe canonical(20003)
-            inserted[2].favorite shouldBe true
-            inserted[3].source shouldBe enSource
-            inserted[3].url shouldBe canonical(20004)
-            inserted[4].source shouldBe allSource
-            inserted[4].url shouldBe canonical(20005)
-            driver.scalarLong(
-                "SELECT count(*) FROM manga WHERE source_id = $allSource AND remote_url = '${canonical(20001)}'",
-            ) shouldBe 1L
-            driver.scalarLong(
-                "SELECT count(*) FROM manga WHERE source_id = $jvSource AND remote_url = '${canonical(20002)}'",
-            ) shouldBe 0L
-            driver.scalarLong("SELECT count(*) FROM manga") shouldBe 1_206L
-
-            // One bounded exact-existence query per distinct page source (3), one legacy query, and
-            // one indexed result read per inserted/updated entry (5).
-            assertEquals(9, selects.size, "selects: ${selects.map { it.sql }}")
-            val exactQueries = selects.filter { it.sql.contains("remote_url IN") }
-            assertEquals(3, exactQueries.size, "exact existence must be batched per source")
-            assertTrue(exactQueries.all { it.usesIndex("sqlite_autoindex_manga_1") })
-            val legacyQuery = selects.single { it.sql.contains("remote_url NOT GLOB") }
-            assertEquals(5, selects.size - 3 - 1)
-            assertTrue(
-                selects.sumOf { it.rowsRead } <= 10,
-                "expected bounded rows, read ${selects.map { it.sql to it.rowsRead }}",
-            )
-            assertTrue(
-                selects.all { it.touchesRemoteUrl() },
-                "unbounded source scan: ${selects.map { it.sql }}",
-            )
-            assertTrue(legacyQuery.sql.contains("source_id IN"))
-            assertTrue(!legacyQuery.sql.contains("LIKE"))
-            assertTrue(legacyQuery.usesIndex("manga_hitomi_legacy_index"))
-            assertTrue(selects.none { it.hasTableScan() }, "table scan: ${selects.map { it.plan }}")
-            assertTrue(
-                selects.all { it.usesIndex("manga_hitomi_legacy_index") || it.usesIndex("sqlite_autoindex_manga_1") },
-                "unexpected plan: ${selects.map { it.sql to it.plan }}",
-            )
-        } finally {
-            delegate.close()
         }
     }
 
     @Test
-    fun `membership and exact lookups read bounded rows across canonical and legacy hitomi rows`() = runBlocking {
-        val delegate = newDriver()
-        try {
-            val driver = RecordingSqlDriver(delegate)
-            val database = DatabaseBindings.providesDatabase(driver)
-            val repository = MangaRepositoryImpl(database)
-            val getManga = GetManga(repository)
-            driver.seedCanonicalHitomiRows(1_200)
-            driver.insertMangaRow(6_000, enSource, canonical(30001))
-            driver.insertMangaRow(6_001, enSource, canonical(30002))
-            driver.insertMangaRow(
-                id = 6_002,
-                sourceId = enSource,
-                url = canonical(30003),
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-            )
-            driver.insertMangaRow(
-                id = 5_000,
-                sourceId = jvSource,
-                url = "/imageset/legacy-browse-30001.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-            )
-            driver.insertMangaRow(
-                id = 5_001,
-                sourceId = enSource,
-                url = "/doujinshi/legacy-browse-30002.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-            )
-            driver.insertMangaRow(7_000, OTHER_SOURCE_ID, "/other/exact-30001")
-
-            // Family membership: indexed exact shadow + partial-index legacy favorite.
-            driver.queries.clear()
-            val membership = repository.getMembershipMangaByUrlAndSourceIds(
-                canonical(30001),
-                HitomiIdentity.SOURCE_IDS,
-                preferredSourceId = enSource,
-            )
-            membership?.id shouldBe 5_000L
-            membership?.source shouldBe jvSource
-            membership?.favorite shouldBe true
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
-                assertTrue(selects.any { it.sql.contains("remote_url = ?") && it.sql.contains("source_id IN") })
-                assertTrue(
-                    selects.single { it.sql.contains("remote_url NOT GLOB") }
-                        .usesIndex("manga_hitomi_legacy_index"),
+    fun `membership and exact lookups read bounded rows across canonical and legacy hitomi rows`() {
+        runBlocking {
+            val delegate = newDriver()
+            try {
+                val driver = RecordingSqlDriver(delegate)
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = MangaRepositoryImpl(database)
+                val getManga = GetManga(repository)
+                driver.seedCanonicalHitomiRows(1_200)
+                driver.insertMangaRow(6_000, enSource, canonical(30001))
+                driver.insertMangaRow(6_001, enSource, canonical(30002))
+                driver.insertMangaRow(
+                    id = 6_002,
+                    sourceId = enSource,
+                    url = canonical(30003),
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
                 )
-                assertTrue(selects.single { it.sql.contains("remote_url = ?") }.usesIndex("sqlite_autoindex_manga_1"))
+                driver.insertMangaRow(
+                    id = 5_000,
+                    sourceId = jvSource,
+                    url = "/imageset/legacy-browse-30001.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                )
+                driver.insertMangaRow(
+                    id = 5_001,
+                    sourceId = enSource,
+                    url = "/doujinshi/legacy-browse-30002.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                )
+                driver.insertMangaRow(7_000, OTHER_SOURCE_ID, "/other/exact-30001")
+
+                // Family membership: indexed exact shadow + partial-index legacy favorite.
+                driver.queries.clear()
+                val membership = repository.getMembershipMangaByUrlAndSourceIds(
+                    canonical(30001),
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                )
+                membership?.id shouldBe 5_000L
+                membership?.source shouldBe jvSource
+                membership?.favorite shouldBe true
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
+                    assertTrue(selects.any { it.sql.contains("remote_url = ?") && it.sql.contains("source_id IN") })
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url = ?") }
+                            .usesIndex("sqlite_autoindex_manga_1"),
+                    )
+                }
+
+                // Reactive membership path combines the same two bounded queries.
+                driver.queries.clear()
+                repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
+                    canonical(30001),
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                ).first()?.id shouldBe 5_000L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
+                    assertTrue(selects.all { it.touchesRemoteUrl() })
+                }
+
+                // Hide-in-library's per-card awaitForMembership and subscribeForMembership are bounded.
+                driver.queries.clear()
+                getManga.awaitForMembership(canonical(30001), enSource)?.id shouldBe 5_000L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
+                driver.queries.clear()
+                getManga.subscribeForMembership(canonical(30001), enSource).first()?.id shouldBe 5_000L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
+
+                // Exact lookup: legacy favorite beats an exact canonical nonfavorite, still bounded.
+                driver.queries.clear()
+                val exactLegacy = repository.getMangaByUrlAndSourceId(canonical(30002), enSource)
+                exactLegacy?.id shouldBe 5_001L
+                exactLegacy?.favorite shouldBe true
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
+                    assertTrue(selects.any { it.sql.contains("remote_url = ?") })
+                    assertTrue(selects.any { it.sql.contains("remote_url NOT GLOB") })
+                }
+
+                // Exact flow mirrors suspend with the same bounded combined queries.
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceIdAsFlow(canonical(30002), enSource).first()?.id shouldBe 5_001L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
+
+                // An exact favorite returns from the unique index alone in the suspend path.
+                driver.queries.clear()
+                val exactFavorite = repository.getMangaByUrlAndSourceId(canonical(30003), enSource)
+                exactFavorite?.id shouldBe 6_002L
+                exactFavorite?.favorite shouldBe true
+                driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2)
+
+                // Non-Hitomi membership and exact lookups stay a single exact query.
+                driver.queries.clear()
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    "/other/exact-30001",
+                    listOf(OTHER_SOURCE_ID),
+                    preferredSourceId = OTHER_SOURCE_ID,
+                )?.id shouldBe 7_000L
+                driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2) { selects ->
+                    assertTrue(selects.single().sql.contains("remote_url = ?"))
+                }
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId("/other/exact-30001", OTHER_SOURCE_ID)?.id shouldBe 7_000L
+                driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2)
+            } finally {
+                delegate.close()
             }
-
-            // Reactive membership path combines the same two bounded queries.
-            driver.queries.clear()
-            repository.getMembershipMangaByUrlAndSourceIdsAsFlow(
-                canonical(30001),
-                HitomiIdentity.SOURCE_IDS,
-                preferredSourceId = enSource,
-            ).first()?.id shouldBe 5_000L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
-                assertTrue(selects.all { it.touchesRemoteUrl() })
-            }
-
-            // Hide-in-library's per-card awaitForMembership and subscribeForMembership are bounded.
-            driver.queries.clear()
-            getManga.awaitForMembership(canonical(30001), enSource)?.id shouldBe 5_000L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
-            driver.queries.clear()
-            getManga.subscribeForMembership(canonical(30001), enSource).first()?.id shouldBe 5_000L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
-
-            // Exact lookup: legacy favorite beats an exact canonical nonfavorite, still bounded.
-            driver.queries.clear()
-            val exactLegacy = repository.getMangaByUrlAndSourceId(canonical(30002), enSource)
-            exactLegacy?.id shouldBe 5_001L
-            exactLegacy?.favorite shouldBe true
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
-                assertTrue(selects.any { it.sql.contains("remote_url = ?") })
-                assertTrue(selects.any { it.sql.contains("remote_url NOT GLOB") })
-            }
-
-            // Exact flow mirrors suspend with the same bounded combined queries.
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceIdAsFlow(canonical(30002), enSource).first()?.id shouldBe 5_001L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
-
-            // An exact favorite returns from the unique index alone in the suspend path.
-            driver.queries.clear()
-            val exactFavorite = repository.getMangaByUrlAndSourceId(canonical(30003), enSource)
-            exactFavorite?.id shouldBe 6_002L
-            exactFavorite?.favorite shouldBe true
-            driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2)
-
-            // Non-Hitomi membership and exact lookups stay a single exact query.
-            driver.queries.clear()
-            repository.getMembershipMangaByUrlAndSourceIds(
-                "/other/exact-30001",
-                listOf(OTHER_SOURCE_ID),
-                preferredSourceId = OTHER_SOURCE_ID,
-            )?.id shouldBe 7_000L
-            driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2) { selects ->
-                assertTrue(selects.single().sql.contains("remote_url = ?"))
-            }
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceId("/other/exact-30001", OTHER_SOURCE_ID)?.id shouldBe 7_000L
-            driver.assertBoundedQueries(expectedSelects = 1, maxRows = 2)
-        } finally {
-            delegate.close()
         }
     }
 
     @Test
-    fun `legacy hitomi url forms and canonical old source id rows resolve without shadows`() = runBlocking {
-        val delegate = newDriver()
-        try {
-            val driver = RecordingSqlDriver(delegate)
-            val database = DatabaseBindings.providesDatabase(driver)
-            val repository = MangaRepositoryImpl(database)
-            val firstDelegated = HitomiIdentity.SOURCE_IDS.first()
-            driver.seedCanonicalHitomiRows(1_200)
-            driver.insertMangaRow(
-                id = 8_001,
-                sourceId = enSource,
-                url = "https://hitomi.la/galleries/2d-slug-40001.html",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-            )
-            driver.insertMangaRow(
-                id = 8_002,
-                sourceId = jvSource,
-                url = "/manga/slug-40002",
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-            )
-            driver.insertMangaRow(
-                id = 8_003,
-                sourceId = enSource,
-                url = "https://hitomi.la/galleries/40003abc.html",
-            )
-            driver.insertMangaRow(
-                id = 8_004,
-                sourceId = HitomiIdentity.OLD_SOURCE_ID,
-                url = canonical(40004),
-                favoriteAt = 1_000,
-                favoriteModifiedAt = 1_500,
-                notes = "old canonical",
-            )
-
-            // A digit-leading slug path is still non-canonical and must stay in the partial index.
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceId(canonical(40001), enSource)?.id shouldBe 8_001L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
-                assertTrue(
-                    selects.single { it.sql.contains("remote_url NOT GLOB") }
-                        .usesIndex("manga_hitomi_legacy_index"),
+    fun `legacy hitomi url forms and canonical old source id rows resolve without shadows`() {
+        runBlocking {
+            val delegate = newDriver()
+            try {
+                val driver = RecordingSqlDriver(delegate)
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = MangaRepositoryImpl(database)
+                val firstDelegated = HitomiIdentity.SOURCE_IDS.first()
+                driver.seedCanonicalHitomiRows(1_200)
+                driver.insertMangaRow(
+                    id = 8_001,
+                    sourceId = enSource,
+                    url = "https://hitomi.la/galleries/2d-slug-40001.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
                 )
-            }
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceIdAsFlow(canonical(40001), enSource).first()?.id shouldBe 8_001L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
-
-            // A `.html`-less legacy URL is matched by its canonical identity.
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceId(canonical(40002), jvSource)?.id shouldBe 8_002L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 2) { selects ->
-                assertTrue(
-                    selects.single { it.sql.contains("remote_url NOT GLOB") }
-                        .usesIndex("manga_hitomi_legacy_index"),
+                driver.insertMangaRow(
+                    id = 8_002,
+                    sourceId = jvSource,
+                    url = "/manga/slug-40002",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
                 )
-            }
-
-            // A malformed slug id must not match the plain numeric id, and stays exact by its own URL.
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceId(canonical(40003), enSource) shouldBe null
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceId(
-                "https://hitomi.la/galleries/40003abc.html",
-                enSource,
-            )?.id shouldBe 8_003L
-            driver.assertBoundedQueries(expectedSelects = 1, maxRows = 1)
-
-            // Family membership uses the partial index for the digit-leading legacy favorite.
-            driver.queries.clear()
-            repository.getMembershipMangaByUrlAndSourceIds(
-                canonical(40001),
-                HitomiIdentity.SOURCE_IDS,
-                preferredSourceId = enSource,
-            )?.id shouldBe 8_001L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 4) { selects ->
-                assertTrue(
-                    selects.single { it.sql.contains("remote_url NOT GLOB") }
-                        .usesIndex("manga_hitomi_legacy_index"),
+                driver.insertMangaRow(
+                    id = 8_003,
+                    sourceId = enSource,
+                    url = "https://hitomi.la/galleries/40003abc.html",
                 )
-            }
+                driver.insertMangaRow(
+                    id = 8_004,
+                    sourceId = HitomiIdentity.OLD_SOURCE_ID,
+                    url = canonical(40004),
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                    notes = "old canonical",
+                )
 
-            // A canonical residual old-source-id row is found by the first delegated source through
-            // the unique index, without family membership widening across source ids.
-            driver.queries.clear()
-            val oldCanonical = repository.getMangaByUrlAndSourceId(canonical(40004), firstDelegated)
-            oldCanonical?.id shouldBe 8_004L
-            oldCanonical?.favorite shouldBe true
-            driver.assertBoundedQueries(expectedSelects = 1, maxRows = 1) { selects ->
-                assertTrue(selects.single().usesIndex("sqlite_autoindex_manga_1"))
-            }
-            driver.queries.clear()
-            repository.getMangaByUrlAndSourceIdAsFlow(canonical(40004), firstDelegated).first()?.id shouldBe 8_004L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 1) { selects ->
-                assertTrue(selects.single { it.sql.contains("remote_url = ?") }.usesIndex("sqlite_autoindex_manga_1"))
-            }
-            driver.queries.clear()
-            repository.getMembershipMangaByUrlAndSourceIds(
-                canonical(40004),
-                listOf(HitomiIdentity.OLD_SOURCE_ID),
-                preferredSourceId = firstDelegated,
-            )?.id shouldBe 8_004L
-            driver.assertBoundedQueries(expectedSelects = 2, maxRows = 1)
+                // A digit-leading slug path is still non-canonical and must stay in the partial index.
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId(canonical(40001), enSource)?.id shouldBe 8_001L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                }
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceIdAsFlow(canonical(40001), enSource).first()?.id shouldBe 8_001L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
 
-            // Inserting the canonical gallery promotes the residual old-id row in place: no shadow.
-            driver.queries.clear()
-            val promoted = repository.insertNetworkManga(
-                listOf(networkManga(firstDelegated, canonical(40004))),
-                updateInfo = true,
-            ).single()
-            promoted.id shouldBe 8_004L
-            promoted.source shouldBe firstDelegated
-            promoted.url shouldBe canonical(40004)
-            promoted.favorite shouldBe true
-            promoted.notes shouldBe "old canonical"
-            driver.assertBoundedQueries(expectedSelects = 3, maxRows = 4) { selects ->
-                assertTrue(selects.any { it.usesIndex("sqlite_autoindex_manga_1") })
+                // A `.html`-less legacy URL is matched by its canonical identity.
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId(canonical(40002), jvSource)?.id shouldBe 8_002L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 2) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                }
+
+                // A malformed slug id must not match the plain numeric id, and stays exact by its own URL.
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId(canonical(40003), enSource) shouldBe null
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 3)
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId(
+                    "https://hitomi.la/galleries/40003abc.html",
+                    enSource,
+                )?.id shouldBe 8_003L
+                driver.assertBoundedQueries(expectedSelects = 1, maxRows = 1)
+
+                // Family membership uses the partial index for the digit-leading legacy favorite.
+                driver.queries.clear()
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    canonical(40001),
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                )?.id shouldBe 8_001L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 4) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                }
+
+                // A canonical residual old-source-id row is found by the first delegated source
+                // through the unique index; the requested source's old-id alias is ranked after any
+                // requested-source row, so the lookup still checks that source's legacy rows.
+                driver.queries.clear()
+                val oldCanonical = repository.getMangaByUrlAndSourceId(canonical(40004), firstDelegated)
+                oldCanonical?.id shouldBe 8_004L
+                oldCanonical?.favorite shouldBe true
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 1) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url = ?") }
+                            .usesIndex("sqlite_autoindex_manga_1"),
+                    )
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                }
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceIdAsFlow(canonical(40004), firstDelegated).first()?.id shouldBe 8_004L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 1) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url = ?") }
+                            .usesIndex("sqlite_autoindex_manga_1"),
+                    )
+                }
+                driver.queries.clear()
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    canonical(40004),
+                    listOf(HitomiIdentity.OLD_SOURCE_ID),
+                    preferredSourceId = firstDelegated,
+                )?.id shouldBe 8_004L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 1)
+
+                // Inserting the canonical gallery promotes the residual old-id row in place: no shadow.
+                driver.queries.clear()
+                val promoted = repository.insertNetworkManga(
+                    listOf(networkManga(firstDelegated, canonical(40004))),
+                    updateInfo = true,
+                ).single()
+                promoted.id shouldBe 8_004L
+                promoted.source shouldBe firstDelegated
+                promoted.url shouldBe canonical(40004)
+                promoted.favorite shouldBe true
+                promoted.notes shouldBe "old canonical"
+                driver.assertBoundedQueries(expectedSelects = 3, maxRows = 4) { selects ->
+                    assertTrue(selects.any { it.usesIndex("sqlite_autoindex_manga_1") })
+                }
+                driver.scalarLong("SELECT count(*) FROM manga WHERE id = 8004") shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM manga WHERE source_id = $firstDelegated " +
+                        "AND remote_url = '${canonical(40004)}'",
+                ) shouldBe 1L
+                driver.scalarLong(
+                    "SELECT count(*) FROM manga WHERE source_id = ${HitomiIdentity.OLD_SOURCE_ID} " +
+                        "AND remote_url = '${canonical(40004)}'",
+                ) shouldBe 0L
+                driver.scalarLong("SELECT count(*) FROM manga") shouldBe 1_204L
+            } finally {
+                delegate.close()
             }
-            driver.scalarLong("SELECT count(*) FROM manga WHERE id = 8004") shouldBe 1L
-            driver.scalarLong(
-                "SELECT count(*) FROM manga WHERE source_id = $firstDelegated " +
-                    "AND remote_url = '${canonical(40004)}'",
-            ) shouldBe 1L
-            driver.scalarLong(
-                "SELECT count(*) FROM manga WHERE source_id = ${HitomiIdentity.OLD_SOURCE_ID} " +
-                    "AND remote_url = '${canonical(40004)}'",
-            ) shouldBe 0L
-            driver.scalarLong("SELECT count(*) FROM manga") shouldBe 1_204L
-        } finally {
-            delegate.close()
+        }
+    }
+
+    @Test
+    fun `legacy lookup rows stay bounded when many unrelated legacy aliases exist`() {
+        runBlocking {
+            val delegate = newDriver()
+            try {
+                val driver = RecordingSqlDriver(delegate)
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = MangaRepositoryImpl(database)
+                driver.seedLegacyHitomiRows(enSource, 400)
+                driver.insertMangaRow(
+                    id = 9_999,
+                    sourceId = enSource,
+                    url = "/imageset/slug-49999.html",
+                    favoriteAt = 1_000,
+                    favoriteModifiedAt = 1_500,
+                )
+
+                driver.queries.clear()
+                repository.getMangaByUrlAndSourceId(canonical(49999), enSource)?.id shouldBe 9_999L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 2) { selects ->
+                    assertTrue(
+                        selects.single { it.sql.contains("remote_url NOT GLOB") }
+                            .usesIndex("manga_hitomi_legacy_index"),
+                    )
+                }
+
+                driver.queries.clear()
+                repository.getMembershipMangaByUrlAndSourceIds(
+                    canonical(49999),
+                    HitomiIdentity.SOURCE_IDS,
+                    preferredSourceId = enSource,
+                )?.id shouldBe 9_999L
+                driver.assertBoundedQueries(expectedSelects = 2, maxRows = 2)
+            } finally {
+                delegate.close()
+            }
         }
     }
 
@@ -440,6 +503,21 @@ class HitomiBrowseQueryPerformanceTest {
                     id = index + 1L,
                     sourceId = HitomiIdentity.SOURCE_IDS[index % HitomiIdentity.SOURCE_IDS.size],
                     url = canonical(10_000L + index),
+                )
+            }
+        } finally {
+            execute(null, "COMMIT", 0).await()
+        }
+    }
+
+    private suspend fun SqlDriver.seedLegacyHitomiRows(sourceId: Long, count: Int) {
+        execute(null, "BEGIN TRANSACTION", 0).await()
+        try {
+            repeat(count) { index ->
+                insertMangaRow(
+                    id = 20_000L + index,
+                    sourceId = sourceId,
+                    url = "/doujinshi/legacy-unrelated-${30_000L + index}.html",
                 )
             }
         } finally {

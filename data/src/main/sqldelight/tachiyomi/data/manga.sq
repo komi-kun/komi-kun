@@ -831,11 +831,14 @@ SELECT * FROM manga
 WHERE source_id IN :sourceIds
 AND remote_url = :remoteUrl;
 
--- Non-canonical (legacy) rows of a set of Hitomi sources, used by the batched network-insert
--- promotion, exact/alias lookups and membership lookup. The literal source list and URL predicate
--- repeat `manga_hitomi_legacy_index`'s partial-index WHERE so only legacy rows are read; the
--- caller matches canonical identities, source ids and the ranking in Kotlin. Canonical old-id
--- rows are fetched separately through the unique exact query above.
+-- Non-canonical (legacy) rows of a set of Hitomi sources and one gallery id, used by the batched
+-- network-insert promotion, exact/alias lookups and membership lookup. The literal source list and
+-- URL predicate repeat `manga_hitomi_legacy_index`'s partial-index WHERE so only legacy rows are
+-- read. The gallery-id GLOB patterns narrow the candidates in SQL for every URL shape the parser
+-- accepts (a `-` or `/` before the id, optional `.html` in any case, optional trailing slash or
+-- query/fragment), so a per-card lookup does not return every legacy alias of the source; the
+-- caller still verifies the canonical identity and the ranking in Kotlin. Canonical old-id rows
+-- are fetched separately through the unique exact query above.
 getHitomiLegacyCandidatesBySourceIds:
 SELECT * FROM manga
 WHERE source_id IN :sourceIds
@@ -852,6 +855,16 @@ AND source_id IN (
 AND (
     remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'
     OR remote_url GLOB 'https://hitomi.la/galleries/*[^0-9]*.html'
+)
+AND (
+    lower(remote_url) GLOB ('*-' || :galleryId || '.html')
+    OR lower(remote_url) GLOB ('*-' || :galleryId || '.html[?#/]*')
+    OR lower(remote_url) GLOB ('*-' || :galleryId)
+    OR lower(remote_url) GLOB ('*-' || :galleryId || '[?#/]*')
+    OR lower(remote_url) GLOB ('*/' || :galleryId || '.html')
+    OR lower(remote_url) GLOB ('*/' || :galleryId || '.html[?#/]*')
+    OR lower(remote_url) GLOB ('*/' || :galleryId)
+    OR lower(remote_url) GLOB ('*/' || :galleryId || '[?#/]*')
 );
 
 -- Tombstone sweep: lightweight live rows under the candidate Hitomi sources, paged by id. The

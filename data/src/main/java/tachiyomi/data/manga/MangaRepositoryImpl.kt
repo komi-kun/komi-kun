@@ -100,24 +100,23 @@ class MangaRepositoryImpl(
         }
         val aliasSourceIds = aliasSourceIdsFor(sourceId)
         // Indexed exact lookup first (UNIQUE(source_id, remote_url)) for the target source and its
-        // alias ids: a canonical favourite row wins the favorite > canonical-url > id ranking
-        // outright, so the common canonical restore lookup reads one index row instead of mapping
-        // every row of the source.
+        // alias ids: a requested-source canonical favourite row wins the whole ranking outright, so
+        // the common canonical restore lookup reads one index row instead of mapping every row of
+        // the source. An alias-source (old-id) favourite is ranked below the requested-source row,
+        // so it cannot early-return across a coexisting target row.
         val exact = database.mangaQueries
             .getMangaByUrlAndSourceIds(aliasSourceIds, canonicalUrl, MangaMapper::mapManga)
             .awaitAsList()
-        exact.filter { it.favorite }.minByOrNull { it.id }?.let { return it }
-        // A legacy alias row can still win (a favourite alias outranks an exact non-favourite row),
-        // so query only the aliases' non-canonical rows through the partial index, then apply the
-        // exact identity check and the favorite > canonical > id ranking. A query with no parseable
-        // gallery id can only match its unique exact row, already known.
-        if (HitomiUrl.hlIdFromUrl(canonicalUrl) == null) {
-            return exact.selectLegacyHitomiRow(canonicalUrl)
-        }
-        val candidates = database.mangaQueries
-            .getHitomiLegacyCandidatesBySourceIds(aliasSourceIds, MangaMapper::mapManga)
-            .awaitAsList()
-        return (exact + candidates).selectLegacyHitomiRow(canonicalUrl)
+        exact.filter { it.source == sourceId && it.favorite }.minByOrNull { it.id }?.let { return it }
+        // A same-source legacy alias row can still win (a favourite alias outranks an exact
+        // non-favourite row), so query only the aliases' non-canonical rows through the partial
+        // index narrowed by gallery id, then apply the exact identity check and the source >
+        // favorite > canonical > id ranking. A query with no parseable gallery id can only match
+        // its unique exact rows, already known.
+        val galleryId = HitomiUrl.hlIdFromUrl(canonicalUrl)
+            ?: return exact.selectLegacyHitomiRow(canonicalUrl, sourceId)
+        val candidates = legacyHitomiCandidates(aliasSourceIds, galleryId)
+        return (exact + candidates).selectLegacyHitomiRow(canonicalUrl, sourceId)
     }
 
     override fun getMangaByUrlAndSourceIdAsFlow(url: String, sourceId: Long): Flow<Manga?> {
@@ -128,28 +127,33 @@ class MangaRepositoryImpl(
                 .subscribeToOneOrNull()
         }
         val aliasSourceIds = aliasSourceIdsFor(sourceId)
-        // Combine the indexed exact rows with the partial-index legacy aliases, so both stay
-        // reactive without loading every row of the source.
+        // Combine the indexed exact rows with the partial-index legacy aliases narrowed by gallery
+        // id, so both stay reactive without loading every legacy row of the source.
         val exactFlow = database.mangaQueries
             .getMangaByUrlAndSourceIds(aliasSourceIds, canonicalUrl, MangaMapper::mapManga)
             .subscribeToList()
-        if (HitomiUrl.hlIdFromUrl(canonicalUrl) == null) {
+        val galleryId = HitomiUrl.hlIdFromUrl(canonicalUrl)
+        if (galleryId == null) {
             return exactFlow
-                .map { rows -> rows.selectLegacyHitomiRow(canonicalUrl) }
+                .map { rows -> rows.selectLegacyHitomiRow(canonicalUrl, sourceId) }
                 .distinctUntilChanged()
         }
-        val legacyFlow = database.mangaQueries
-            .getHitomiLegacyCandidatesBySourceIds(aliasSourceIds, MangaMapper::mapManga)
-            .subscribeToList()
+        val legacyFlow = legacyHitomiCandidatesAsFlow(aliasSourceIds, galleryId)
         return combine(exactFlow, legacyFlow) { exact, legacy ->
-            (exact + legacy).selectLegacyHitomiRow(canonicalUrl)
+            (exact + legacy).selectLegacyHitomiRow(canonicalUrl, sourceId)
         }.distinctUntilChanged()
     }
 
-    private fun List<Manga>.selectLegacyHitomiRow(canonicalUrl: String): Manga? =
+    private fun List<Manga>.selectLegacyHitomiRow(
+        canonicalUrl: String,
+        preferredSourceId: Long? = null,
+    ): Manga? =
         filter { HitomiUrl.canonicalUrl(it.url) == canonicalUrl }
             .sortedWith(
-                compareBy<Manga> { if (it.favorite) 0 else 1 }
+                compareBy<Manga> {
+                    if (preferredSourceId != null && it.source != preferredSourceId) 1 else 0
+                }
+                    .thenBy { if (it.favorite) 0 else 1 }
                     .thenBy { if (it.url == canonicalUrl) 0 else 1 }
                     .thenBy { it.id },
             )
@@ -183,10 +187,8 @@ class MangaRepositoryImpl(
                 mapper = MangaMapper::mapManga,
             )
             .awaitAsOneOrNull()
-        if (HitomiUrl.hlIdFromUrl(lookupUrl) == null) return exact
-        val legacy = database.mangaQueries
-            .getHitomiLegacyCandidatesBySourceIds(sourceIds, MangaMapper::mapManga)
-            .awaitAsList()
+        val galleryId = HitomiUrl.hlIdFromUrl(lookupUrl) ?: return exact
+        val legacy = legacyHitomiCandidates(sourceIds, galleryId)
         return (listOfNotNull(exact) + legacy).selectMembershipManga(lookupUrl, sourceIds, preferredSourceId)
     }
 
@@ -217,14 +219,30 @@ class MangaRepositoryImpl(
                 mapper = MangaMapper::mapManga,
             )
             .subscribeToOneOrNull()
-        if (HitomiUrl.hlIdFromUrl(lookupUrl) == null) return exactFlow.distinctUntilChanged()
-        val legacyFlow = database.mangaQueries
-            .getHitomiLegacyCandidatesBySourceIds(sourceIds, MangaMapper::mapManga)
-            .subscribeToList()
+        val galleryId = HitomiUrl.hlIdFromUrl(lookupUrl) ?: return exactFlow.distinctUntilChanged()
+        val legacyFlow = legacyHitomiCandidatesAsFlow(sourceIds, galleryId)
         return combine(exactFlow, legacyFlow) { exact, legacy ->
             (listOfNotNull(exact) + legacy).selectMembershipManga(lookupUrl, sourceIds, preferredSourceId)
         }.distinctUntilChanged()
     }
+
+    private suspend fun legacyHitomiCandidates(sourceIds: List<Long>, galleryId: String): List<Manga> =
+        database.mangaQueries
+            .getHitomiLegacyCandidatesBySourceIds(
+                sourceIds = sourceIds,
+                galleryId = galleryId,
+                mapper = MangaMapper::mapManga,
+            )
+            .awaitAsList()
+
+    private fun legacyHitomiCandidatesAsFlow(sourceIds: List<Long>, galleryId: String): Flow<List<Manga>> =
+        database.mangaQueries
+            .getHitomiLegacyCandidatesBySourceIds(
+                sourceIds = sourceIds,
+                galleryId = galleryId,
+                mapper = MangaMapper::mapManga,
+            )
+            .subscribeToList()
 
     private fun isHitomiMembershipLookup(sourceIds: List<Long>, preferredSourceId: Long): Boolean =
         sourceIds.any { HitomiIdentity.isHitomiSourceId(it) } ||
@@ -536,21 +554,18 @@ class MangaRepositoryImpl(
             val legacyByKey = if (missingKeys.isEmpty()) {
                 emptyMap()
             } else {
-                val aliasSourceIds = missingKeys
-                    .flatMap { (sourceId, _) -> aliasSourceIdsFor(sourceId) }
-                    .distinct()
-                val legacyRowsBySource = database.mangaQueries
-                    .getHitomiLegacyCandidatesBySourceIds(aliasSourceIds, MangaMapper::mapManga)
-                    .awaitAsList()
-                    .groupBy { it.source }
                 missingKeys.mapNotNull { key ->
                     val (sourceId, remoteUrl) = key
-                    aliasSourceIdsFor(sourceId)
-                        .flatMap { source ->
-                            legacyRowsBySource[source].orEmpty() +
-                                exactRowsBySource[source].orEmpty()
-                        }
-                        .selectLegacyHitomiRow(remoteUrl)
+                    val aliasSourceIds = aliasSourceIdsFor(sourceId)
+                    val galleryId = HitomiUrl.hlIdFromUrl(remoteUrl)
+                    val legacyRows = if (galleryId == null) {
+                        emptyList()
+                    } else {
+                        legacyHitomiCandidates(aliasSourceIds, galleryId)
+                    }
+                    val exactAliasRows = aliasSourceIds.flatMap { exactRowsBySource[it].orEmpty() }
+                    (legacyRows + exactAliasRows)
+                        .selectLegacyHitomiRow(remoteUrl, sourceId)
                         ?.let { legacy -> key to legacy }
                 }.toMap()
             }
