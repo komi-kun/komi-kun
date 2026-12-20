@@ -41,7 +41,9 @@ class AndroidKeyStoreProfileCipher : ProfileCipher {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .build()
-        return KeyGenerator.getInstance(ANDROID_KEYSTORE).apply { init(spec) }.generateKey()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            .apply { init(spec) }
+            .generateKey()
     }
 
     override fun encrypt(plaintext: ByteArray): ByteArray {

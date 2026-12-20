@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toWebViewHeaders
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.CoroutineScope
 import logcat.LogPriority
 import okhttp3.HttpUrl
@@ -193,6 +194,12 @@ class CloudflareInterceptor(
                     // KUN <--
                     val wv = createWebView(originalRequest)
                     webview = wv
+                    // KUN -->
+                    // In-app VPN follow-up: install the WebRTC/WebTransport document-start
+                    // mitigation before the hidden challenge WebView loads anything, only when
+                    // the acquired session routes through the proxy (direct stays untouched).
+                    wv.applyVpnWebRtcMitigation(routeSession.usesProxy)
+                    // KUN <--
 
                     fun onChallengeEvent(event: String) {
                         when (event) {

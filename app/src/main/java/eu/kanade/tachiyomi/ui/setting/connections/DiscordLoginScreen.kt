@@ -44,6 +44,7 @@ import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.toast
 import komikun.vpn.webview.VpnWebViewBlockedScreen
 import komikun.vpn.webview.rememberVpnWebViewGate
+import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -249,6 +250,11 @@ fun DiscordLoginScreen() {
                 .padding(contentPadding),
             navigator = webViewNavigator,
             onCreated = { webView ->
+                // KUN -->
+                // In-app VPN follow-up: install the WebRTC/WebTransport document-start
+                // mitigation before the login page can load (proxy-route sessions only).
+                webView.applyVpnWebRtcMitigation(session.usesProxy)
+                // KUN <--
                 webView.setDefaultSettings()
 
                 // Debug mode (chrome://inspect/#devices)

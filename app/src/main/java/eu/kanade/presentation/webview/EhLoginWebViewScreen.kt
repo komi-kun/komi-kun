@@ -41,6 +41,7 @@ import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.setUserAgent
 import komikun.vpn.webview.VpnWebViewBlockedScreen
 import komikun.vpn.webview.rememberVpnWebViewGate
+import komikun.webview.applyVpnWebRtcMitigation
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Close
 import tachiyomi.i18n.MR
@@ -158,6 +159,11 @@ fun EhLoginWebViewScreen(
                         .fillMaxSize()
                         .padding(bottom = 48.dp),
                     onCreated = { webView ->
+                        // KUN -->
+                        // In-app VPN follow-up: install the WebRTC/WebTransport document-start
+                        // mitigation before the login page can load (proxy-route sessions only).
+                        webView.applyVpnWebRtcMitigation(session.usesProxy)
+                        // KUN <--
                         webView.setDefaultSettings()
                         // The one E-Hentai requests are sent with, so the session is made with the user agent it's used with
                         webView.setUserAgent(userAgent)

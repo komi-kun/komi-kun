@@ -54,6 +54,7 @@ import eu.kanade.tachiyomi.util.system.toast
 import komikun.vpn.webview.VpnWebViewBlockedPane
 import komikun.vpn.webview.VpnWebViewLoadingPane
 import komikun.vpn.webview.rememberVpnWebViewGate
+import komikun.webview.applyVpnWebRtcMitigation
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.icons.materialsymbols.MaterialSymbols
@@ -99,6 +100,9 @@ fun WebViewScreenContent(
     val vpnGate = rememberVpnWebViewGate(sourceId)
     val webViewSession = vpnGate.session
     val vpnAllowed = webViewSession != null
+    // Follow-up mitigation: only a tunnel-required WebView gets the document-start script;
+    // a direct-route WebView is left untouched.
+    val vpnMitigationRequired = webViewSession?.usesProxy == true
     // KUN <--
 
     val windowStack = remember {
@@ -483,6 +487,12 @@ fun WebViewScreenContent(
                         factory = { context ->
                             currentWindow.webView
                                 ?: WebView(context).also { webView ->
+                                    // KUN -->
+                                    // In-app VPN follow-up: install the WebRTC/WebTransport
+                                    // document-start mitigation before the popup transport is
+                                    // wired or any page can load.
+                                    webView.applyVpnWebRtcMitigation(vpnMitigationRequired)
+                                    // KUN <--
                                     currentWindow.webView = webView
                                     currentWindow.popupMessage?.let {
                                         initializePopup(webView, it)

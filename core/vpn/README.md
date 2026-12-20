@@ -233,6 +233,24 @@ the `KunWebViewSession` API. It is a no-op until the app installs the `VpnHost` 
   Cloudflare WebView reads the request's `KunRequestRouteTag` (via `WebViewInterceptor`'s
   `acquireWebViewRouteSession`) and fails closed on a `FAIL` tag, holding the session until the
   hidden WebView is destroyed.
+- WebRTC/WebTransport mitigation (best-effort, no UI toggle): tunnel-required WebViews
+  (`session.usesProxy`) call `komikun.webview.applyVpnWebRtcMitigation(true)` from `:core:common`
+  before loading, which registers a `WebViewCompat.addDocumentStartJavaScript(..., setOf("*"))`
+  script guarded by `WebViewFeature.DOCUMENT_START_SCRIPT`; direct-route WebViews pass through
+  untouched. The script shadows `RTCPeerConnection`, `webkitRTCPeerConnection`, `RTCDataChannel`
+  and `WebTransport` on `globalThis` as `undefined`, non-writable and non-configurable (per-target
+  try/catch with `delete` fallback), leaves `MediaStream`/normal media/`fetch`/XHR/POST/cookies/
+  `WebSocket`/ServiceWorker and JavaScript enabled alone. Injection points:
+  `WebViewScreenContent` factory (before popup wiring), `EhLoginWebViewScreen`/`DiscordLoginScreen`
+  `onCreated`, and `CloudflareInterceptor` after `createWebView` before `loadUrl`. Limitations:
+  unsupported `DOCUMENT_START_SCRIPT` skips gracefully (page loads; WebRTC may remain); the
+  wildcard covers main frame/iframes per WebKit; dedicated/shared workers are not targetable;
+  QUIC/HTTP3/WebTransport do not bypass the non-QUIC SOCKS proxy and WebSockets are proxied, but
+  this remains a mitigation, not a guarantee (ordinary WebRTC can still use direct UDP/TCP).
+- IP-literal WebView URLs fail through the SOCKS5 override (Chromium sends an IP literal as a
+  SOCKS5 DOMAINNAME; WG Tunnel's SOCKS server tries to resolve it via tunnel DNS and gets
+  NXDOMAIN → `net::ERR_SOCKS_CONNECTION_FAILED`). Hostname URLs work. Observed on device
+  2026-12-20; no app-side rewrite in v1.
 
 ## Security notes
 
@@ -268,11 +286,20 @@ The JVM suites cover `ConfigProcessorTest`, `DohProviderCatalogTest`, `VpnProfil
 module). Seam/app wiring and backup exclusion live in `:core:common`
 (`KunNetworkRoutingTest`, `KunScopedClientCacheTest`) and `app/src/test/java/komikun/vpn/`
 (`NetworkEgressWiringTest`, `VpnAppWiringTest`, `VpnTargetsAndClientsWiringTest`,
-`VpnBackupExclusionTest`, `VpnUiWiringTest`).
+`VpnBackupExclusionTest`, `VpnUiWiringTest`, `VpnWebRtcMitigationTest`).
 
-Device behaviour is **untested** — the unit tests are JVM-only and never load the Android-ABI
-`.so`s or run a real WebView/engine. The device-validation matrix in `docs/design/vpn.md` is the
-merge blocker list.
+**Device validation (2026-12-20):** a disposable API 35 x86_64 emulator plus WireGuard container
+lab ran the debug APK against a temporary (uncommitted) instrumentation harness — 9/9 + 1/1 tests
+plus a live `am force-stop` check — covering egress/DNS/NO_DNS, DoH, profile cipher, loopback
+probes, rotation/switch/MTU abort, hostname endpoint handover, idle/latch/notification/process
+death, source/target policies and WebRTC/STUN/QUIC captures. It fixed a device cipher blocker
+(`AndroidKeyStoreProfileCipher`: `KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,
+ANDROID_KEYSTORE)`) and found that Option-C WebViews cannot load IP-literal URLs. The run was
+API 35 x86_64 emulator-only: arm64/physical device, API 37/16 KB, real Cloudflare/Service
+Worker, system-VPN coexistence, unsupported WebView feature fallbacks and worker WebRTC coverage
+remain untested (see `docs/design/vpn.md` §16). The unit tests are JVM-only and never load the
+Android-ABI `.so`s or run a real WebView/engine on their own; the v1 matrix remains the merge
+checklist, not a full device pass.
 
 ## Licensing & provenance
 

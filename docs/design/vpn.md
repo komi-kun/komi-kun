@@ -89,8 +89,23 @@ is untouched. Module internals live in [`core/vpn/README.md`](../../core/vpn/REA
   loopback/private/link-local addresses are proxied too (no implicit bypass), and the listener is
   unauthenticated because WebView cannot reliably answer a proxy auth challenge. Any other app on
   the device with network permission can reach that loopback port while the tunnel is up.
-- WebRTC/UDP is not proxied; QUIC is disabled or falls back (possibly to TCP) depending on
-  WebView; sockets/pages opened before the override or while it is unclear may survive; service
+- WebRTC/UDP is not proxied; QUIC/HTTP3/WebTransport do not bypass the non-QUIC SOCKS proxy
+  (QUIC is disabled or falls back to TCP depending on WebView), and WebSockets go through the
+  proxy. Ordinary `RTCPeerConnection`/legacy `webkitRTCPeerConnection`/`RTCDataChannel` can still
+  use direct UDP/TCP because no WebView setting disables them without disabling JavaScript.
+  Tunnel-required WebViews therefore get a **document-start mitigation** (§10): the script shadows
+  those names plus `WebTransport` as `undefined` non-writable non-configurable, wildcard origins
+  cover the main frame and iframes, and it is best-effort — unsupported
+  `WebViewFeature.DOCUMENT_START_SCRIPT` skips it gracefully (page still loads, RTCPeerConnection
+  may remain), dedicated/shared workers are not targeted by WebView document-start scripts, and
+  this is a mitigation, not a guarantee. Direct-route WebViews are untouched, JavaScript stays
+  enabled, and normal media/network APIs are not changed.
+- IP-literal WebView destinations (e.g. `http://10.66.0.81/…`) fail under the SOCKS5 override:
+  Chromium sends the literal as a SOCKS5 DOMAINNAME, WG Tunnel's SOCKS5 server resolves it through
+  tunnel DNS and gets NXDOMAIN, and WebView shows `net::ERR_SOCKS_CONNECTION_FAILED` (observed on
+  device 2026-12-20, §16). Hostname URLs work end to end. A hidden Cloudflare flow that starts on
+  an IP-literal URL is affected; normal domain WebViews are not.
+- Sockets/pages opened before the override or while it is unclear may survive; service
   worker/WebView engine details are device-dependent.
 - Unsupported `WebViewFeature.PROXY_OVERRIDE`, apply/clear failure or timeout fails closed: no
   direct fallback. A stale override state blocks direct WebViews until a confirmed clear.
@@ -101,6 +116,7 @@ is untouched. Module internals live in [`core/vpn/README.md`](../../core/vpn/REA
 |------|----------|
 | `core/common/src/main/kotlin/komikun/network/KunNetworkRouting.kt` | **The seam** (Apache-2.0, GPL-free): `KunNetworkRouting`, `KunNetworkRoutingProvider`, `KunRouteScope.{Source,AppDefault,Target}`, `KunRouteTarget`, `KunSessionLeaseType`, `KunLease`, `KunRouteAction`, `KunRouteInfo`, `KunRequestRouteTag`, `KunWebViewProxyEndpoint`, `KunWebViewSession`, `KunRouteException`. |
 | `core/common/src/main/kotlin/komikun/network/KunScopedClientCache.kt` | Generation-aware OkHttp client cache (token-keyed; `get()` rebuilds through `builderFactory` + `scopeClient`). |
+| `core/common/src/main/kotlin/komikun/webview/KunWebViewDocumentMitigation.kt` | GPL-free WebView follow-up: `KUN_VPN_WEBRTC_MITIGATION_JS` and `WebView.applyVpnWebRtcMitigation(tunnelRequired)` (guarded `addDocumentStartJavaScript` with `setOf("*")`; only tunnel-required WebViews). Used by the app WebView screens and the hidden Cloudflare WebView. |
 | `core/vpn/src/main/java/komikun/vpn/{model,prefs,config,profile,policy}/` | Pure Kotlin: failure codes, `VpnPreferences`/`SourceVpnMode`, `ConfigProcessor`/`PreparedTunnelSpec`/`TunnelDnsResolution`, `DohProviderCatalog`, `VpnProfileRepository`/`ProfilePayloadFraming`, `RoutePolicy`/`RouteDecision`/`SystemVpnPolicy`. |
 | `core/vpn/src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager`, `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
 | `core/vpn/src/main/java/komikun/vpn/routing/` | Pure routing: `KunRoutingGateway`, `KunRoutedClientFactory`, `ClientRouteSnapshotPolicy`, `KunTunnelLeaseInterceptor`, `KunDirectRouteGuardInterceptor`, `LoopbackProxyAuthenticator`, `RoutingTokenPolicy`, `RequestRouteTag`, `ResponseBodyRelease`, `EndpointNetworkRestartPolicy`, `WebViewProxySessionManager`. |
@@ -552,6 +568,33 @@ re-resolve under the new one.
   `KunRouteException` before any WebView is created; otherwise it `runBlocking`s
   `KunNetworkRouting.acquireWebViewSession(tag?.sourceId)` (null = app-wide). The Cloudflare
   interceptor closes that session exactly once on every path (teardown, timeout, failure).
+- **WebRTC/WebTransport document-start mitigation (best-effort, not a guarantee)**:
+  `komikun.webview.applyVpnWebRtcMitigation(tunnelRequired)` in `:core:common` registers
+  `KUN_VPN_WEBRTC_MITIGATION_JS` with
+  `WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))`, first guarded by
+  `WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)`. It returns `false`
+  without throwing when the feature is unsupported or registration fails (the page still loads,
+  with the documented limitation that direct WebRTC/WebTransport may remain) and returns `false`
+  untouched for direct routes (`tunnelRequired = false`, i.e. `session.usesProxy == false`).
+  The script shadows `RTCPeerConnection`, `webkitRTCPeerConnection`, `RTCDataChannel` and
+  `WebTransport` on `globalThis` as `undefined`, non-writable and non-configurable, wrapping each
+  target independently in `try`/`catch` with a `delete` fallback; it does **not** touch
+  `MediaStream`/`getUserMedia`/media APIs, `fetch`/XHR/POST/cookies/WebSocket/ServiceWorker, and
+  JavaScript stays enabled (no UI toggle, no `javaScriptEnabled = false`). Injection happens
+  **before any page can load**: `WebViewScreenContent` from its `WebView` factory (also before
+  the popup transport `initializePopup`), `EhLoginWebViewScreen` and `DiscordLoginScreen` at the
+  start of Accompanist's `onCreated` (invoked inside its factory before its load effect), and
+  `CloudflareInterceptor.resolveWithWebView` after `createWebView` and before
+  `wv.loadUrl(challengeUrl, headers)`, each from the held session's `usesProxy`. Popup/retained
+  WebViews are injected on every creation. The wildcard origin rule applies to the main frame and
+  its iframes per WebKit; dedicated/shared workers are **not** targetable by WebView document-start
+  scripts and remain a documented gap (workers can attempt WebRTC/WebTransport through their own
+  direct UDP/TCP).
+- **IP-literal URLs fail (device-observed, 2026-12-20)**: Chromium forwards an IP-literal
+  destination through the SOCKS5 proxy override as a DOMAINNAME; the WG Tunnel SOCKS5 server tries
+  to resolve the literal via tunnel DNS and fails with NXDOMAIN, so WebView reports
+  `net::ERR_SOCKS_CONNECTION_FAILED` (hostname URLs resolve/load normally). No app-side rewrite is
+  implemented in v1; see §2.1 and §16.
 - **Leases**: WebView sessions set the session lease; while held, idle close is suppressed.
 
 ## 11. Profiles, encryption, import and sanitizer
@@ -711,11 +754,11 @@ user-disconnect latch, WebView tunneling, per-source `pref_vpn_source_<id>_mode`
 | `KunRoutedClientFactoryTest`, `ClientRouteSnapshotPolicyTest`, `LoopbackProxyAuthenticatorTest`, `RoutingTokenPolicyTest`, `KunTunnelLeaseInterceptorTest`, `EndpointNetworkRestartPolicyTest` | `core/vpn/.../routing` | explicit fixed proxy per generation, explicit snapshot route/token overriding gateway reads, DIRECT/FAIL guards, pool/cache behavior, idempotent reconfiguration, token rules (portGeneration only), interceptor order/forced failures/101/body release/tracked-handle cancel, stale credential refusal/retry cap/endpoint match, hostname-endpoint restart predicate; snapshot bounded retry on route/port-generation change, credential-rotation stability, fail-closed `ROUTE_CHANGED`/`UNSTABLE_TOKEN` when unsettled. |
 | `WebViewProxySessionManagerTest` | `core/vpn/.../routing` | Option C refcount, direct/proxy conflicts, unsupported/apply/clear failures, port rotation re-apply, session validity, cleanup rendezvous, FAIL route, close. |
 | `KunNetworkRoutingTest`, `KunScopedClientCacheTest` | `core/common/src/test/kotlin/komikun/network/` | seam install/uninstall/identity/no-op default, token-keyed cache rebuild/invalidate. |
-| `NetworkEgressWiringTest`, `VpnAppWiringTest`, `VpnTargetsAndClientsWiringTest`, `VpnBackupExclusionTest`, `VpnUiWiringTest` | `app/src/test/java/komikun/vpn/` | every egress site uses the seam/scopes, forbidden TUN-era APIs absent, only the driver touches `ProxyController`, install order/main process, manifest removals/permission, controller API, route generations, target/client wiring and `ClientBoundApi`, ExtensionManager force reload, reader/downloader leases, tracked handles, backup/restore prefix exclusion, UI/search/nav registration, failure mapping, import cap, only four toggles + disabled Drive, per-source `USE_VPN`/`DIRECT`, WebView gates/hidden Cloudflare, notification/string/parity checks. |
+| `NetworkEgressWiringTest`, `VpnAppWiringTest`, `VpnTargetsAndClientsWiringTest`, `VpnBackupExclusionTest`, `VpnUiWiringTest`, `VpnWebRtcMitigationTest` | `app/src/test/java/komikun/vpn/` | every egress site uses the seam/scopes, forbidden TUN-era APIs absent, only the driver touches `ProxyController`, install order/main process, manifest removals/permission, controller API, route generations, target/client wiring and `ClientBoundApi`, ExtensionManager force reload, reader/downloader leases, tracked handles, backup/restore prefix exclusion, UI/search/nav registration, failure mapping, import cap, only four toggles + disabled Drive, per-source `USE_VPN`/`DIRECT`, WebView gates/hidden Cloudflare, document-start WebRTC/WebTransport mitigation script/helper/wiring (proxy-only, before load, direct untouched, no `addDirect()`, JS enabled), notification/string/parity checks. |
 
-Verified on this branch (host JVM builds; no Gradle run in this doc change):
+Verified on this branch (host JVM gates re-run after the WebView WebRTC mitigation):
 
-- `core:vpn` 249 tests, `core:common` 61, `core:ocr` 361, `core:dictionary` 422, `app` 1576 (1
+- `core:vpn` 249 tests, `core:common` 61, `core:ocr` 361, `core:dictionary` 422, `app` 1666 (1
   pre-existing skip) — all pass; `assembleDebug` succeeds; APK splits are `arm64-v8a`,
   `armeabi-v7a`, `x86_64`, `universal` with no `x86`; native libs `libam-go.so`, `libam-quick.so`,
   `libam.so`, `libhev-socks5-tunnel.so`; 64-bit LOAD alignment `0x4000`; no `libwg-go` /
@@ -724,10 +767,21 @@ Verified on this branch (host JVM builds; no Gradle run in this doc change):
   merged debug manifest verified (no `VpnService`/`BIND_VPN_SERVICE`, `TunnelService` +
   `FOREGROUND_SERVICE_SPECIAL_USE` present).
 
-**Device behavior is untested.** There is no emulator/instrumented run for this feature; the only
-instrumented test in the repo remains `OcrBakeArchiveTest` (device-only). The JVM tests never load
-the Android-ABI `.so`s, never run a real WebView, engine or network, and do not prove handover,
-DNS leak or proxy behavior on a device.
+**Device validation run (2026-12-20).** A disposable API 35 (Android 15) `google_apis` x86_64
+emulator (`-dns-server` pointed at a disposable WireGuard lab container; tunnel `10.66.0.0/24`,
+server `10.66.0.1`, client `10.66.0.2`) ran the production debug APK and temporary instrumentation
+harness (in `app/src/androidTest/java/komikun/vpn/`, **not committed**): `DeviceLabValidationTest`
+9/9 pass, `DeviceLabColdStartTest` 1/1 pass, plus a host-issued `am force-stop` live-kill check.
+This covered the matrix below against the API 35 x86_64 emulator only; see §16 for exact
+pass/partial/not-tested boundaries. It fixed one real device blocker
+(`AndroidKeyStoreProfileCipher`: `KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,
+ANDROID_KEYSTORE)` instead of the single-arg form, which threw `NoSuchAlgorithmException` on
+device and blocked every import) and discovered one Option-C limitation (IP-literal WebView URLs,
+§2.1/§10). **Remaining gaps:** no arm64/physical device, no API 37/16 KB boot image, no real
+Cloudflare challenge/Service Worker (insecure HTTP context blocked it), no system-VPN coexistence
+test app, workers not covered by the mitigation, and no UI uiautomator navigation. The JVM tests
+still never load the Android-ABI `.so`s or run a real WebView/engine; the only committed
+instrumented test in the repo remains `OcrBakeArchiveTest` (device-only).
 
 ## 16. Device validation matrix (merge blockers)
 
@@ -751,8 +805,15 @@ is claimed device-verified; record the outcome per build:
    permission, attempt to connect to the SOCKS/HTTP ports while the tunnel is up; confirm the
    HTTP port requires the rotating credentials and the SOCKS port is loopback-only/unauthenticated
    as documented; confirm closure stops listeners.
-6. **WebRTC / QUIC / ServiceWorker leak checks**: WebView page attempts WebRTC/UDP and QUIC;
-   verify behavior matches the known caveats (UDP not proxied; QUIC disabled/fallback) and no
+6. **WebRTC / WebTransport / QUIC / ServiceWorker leak checks**: on a tunnel-required WebView
+   page, verify `window.RTCPeerConnection`, `webkitRTCPeerConnection`, `RTCDataChannel` and
+   `WebTransport` are `undefined` non-writable non-configurable in the main frame and iframes,
+   while `MediaStream`/normal media APIs, `fetch`/XHR/POST/cookies/`WebSocket`/ServiceWorker keep
+   working; verify a direct-route WebView does not receive the script; verify a WebView without
+   `DOCUMENT_START_SCRIPT` skips gracefully (no crash; RTCPeerConnection may remain — documented
+   limitation); verify the worker gap (a dedicated/shared worker can still attempt
+   WebRTC/WebTransport and is not targeted by document-start scripts); attempt QUIC and
+   UDP; verify behavior matches the known caveats (UDP not proxied; QUIC disabled/fallback) and no
    unexpected direct path opens; verify service worker/old sockets behavior.
 7. **Single tunnel / on-demand notification / background FGS / port / probe**: background
    (app-swiped or idle) on-demand start, notification permission denied/DND, Android 14/15/16
@@ -802,6 +863,62 @@ is claimed device-verified; record the outcome per build:
     survive (document/observe); process-wide override cleared after the last proxy WebView closes
     and direct WebViews open only after a confirmed clear.
 
+### Validation run — 2026-12-20
+
+**Setup.** Disposable incus container `vpn-lab-7f3a` (`10.55.6.186`): WireGuard server wg0
+`10.66.0.1/24` UDP 51820, tunnel-only endpoints, dnsmasq/underlay DNS `.53`/`.54`, HTTP/HTTPS/WS/
+challenge/QUIC/STUN sentinels and wg0/eth0 packet captures. Disposable API 35 (Android 15)
+`google_apis` x86_64 emulator `emulator-5556`, WebView `124.0.6367.219`, `-dns-server
+10.55.6.186`; direct vs tunnel egress distinguished by source IP (`10.55.6.1` vs `10.66.0.2`).
+Committed production APK `app-x86_64-debug.apk` + temporary instrumentation harness (deleted
+before commit): `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`, adb install, `am
+instrument -e class komikun.vpn.DeviceLabValidationTest` (**OK, 9 tests**),
+`DeviceLabColdStartTest` (**OK, 1 test**), `DeviceLabLiveKillTest` + host `am force-stop`.
+
+**Fixed device blocker.** `AndroidKeyStoreProfileCipher` called single-arg
+`KeyGenerator.getInstance(ANDROID_KEYSTORE)`, which throws `NoSuchAlgorithmException:
+AndroidKeyStore KeyGenerator not available` on device and blocked every profile import; fixed to
+`KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)`. Re-import,
+decrypt and persistence across a cold restart verified on device.
+
+**Matrix outcome (items above):**
+
+| Item | Outcome | Evidence / boundary |
+|---|---|---|
+| 1 DNS / Private DNS / DoH / NO_DNS | **PASS** | Profile `.53` (`tunnel.test`→10.66.0.80), override `.54` (`override.test`, zero `.53` queries), profile DNS `.54`; DoH Cloudflare mapped, TCP/443 `162.159.36.1` through tunnel (`10.66.0.2` wg0, NAT eth0), no `.53`/underlay lookup; strict Private DNS bogus specifier no leak (one intermediate `PrivateDnsBroken` revalidation 502/5 s DNS timeout, settled run 200); `NO_DNS` import warning + connect `VpnConfigException:NO_DNS` → `ERROR`, request `KunRouteException:NO_DNS`, no tunnel UP. |
+| 2 Cloudflare POST/XHR/cookie handoff | **PASS (synthetic) / NOT TESTED (real)** | Synthetic 503 `cf-mitigated: challenge` through hidden WebView: fetch/XHR POST/cookie/WS/challenge passed via tunnel source `10.66.0.2`, hidden-WebView report confirms mitigation, retry 200 with cookies; real Cloudflare challenge not attempted. |
+| 3 Handover / hostname endpoint | **PASS** | Hostname-endpoint profile UP; airplane network toggle restarted/re-resolved generations 20→22; numeric profile generation 23 unchanged; idle close ~15 s and on-demand restart works. (Wi-Fi↔cellular specifically not exercised.) |
+| 4 DNS/MTU edit or profile switch with live traffic | **PASS** | Profile switch aborted in-flight `/slow` (client `SocketException: Socket closed` ~200 ms, server `slow_aborted` `ConnectionResetError`) then new profile UP/rotated credential/new request; same-profile MTU edit aborted the client call while the server `/slow` still buffered to `slow_complete` after 20 s — client socket closed, no direct egress (residual server-side observation). |
+| 5 External loopback probes | **PASS** | Shell UID 2000: binds only `127.0.0.1:46575` (HTTP) / `:37455` (SOCKS); HTTP proxy returns `407` + Basic challenge, rejects bogus credentials `407`; unauthenticated SOCKS greeting `05 00` and shell SOCKS5 CONNECT works (expected Option-C exposure); both listeners closed after disconnect. |
+| 6 WebRTC/WebTransport/QUIC/ServiceWorker | **PARTIAL** | Mitigated WebView: four constructors `undefined` non-writable/non-configurable/non-enumerable in main frame and iframe, `MediaStream`/`fetch`/XHR/WS intact; baseline unmitigated WebView emitted STUN from `10.55.6.1`, mitigated page emitted none; QUIC UDP/443 captures/logs 0; WS/fetch via tunnel. Service Worker not runnable (insecure HTTP origin, `sw=undefined`), workers not covered, no h3 server, real Cloudflare not tested. |
+| 7 Single tunnel / notification / FGS / port rotation | **PASS (API 35 subset)** | `TunnelService` FGS notification after `POST_NOTIFICATIONS` grant (channel `komikun_vpn`, id `0x5610`); notification denied on fresh install leaves no record (documented caveat); binding the old HTTP port forced rotation `46575/37455`→`42775/44359`, `portGen 1→2`, route/source generations bump, stale client `ROUTE_CHANGED`; Disconnect broadcast → DOWN. DND, Android 14/16 FGS restrictions and background-start restrictions not tested. |
+| 8 Profile switch / credential rotation | **PASS** | Same-profile reconnect keeps ports/portGen and bumps `credGen`; profile switch aborts old calls, rotates creds, new request uses new client IP/profile. |
+| 9 Source/global Direct↔tunnel regeneration | **PASS (partial)** | Synthetic source 424242 `USE_VPN`↔`DIRECT`: generation bumps, old source client `ROUTE_CHANGED`, direct sentinel `10.55.6.1` vs tunnel `10.66.0.2`; target defaults (sync/Drive/OCR/dictionary direct), SYNC_YOMI toggle→proxy, extension updates/app updates/Discord proxy default, Google Drive toggle inert, disconnect latch `USER_DISCONNECTED`. **Partial:** ExtensionManager source reload not directly observed (no third-party extension fixture). |
+| 10 Sync targets fail closed / background | **PARTIAL** | Target policy asserts fail closed under latch (`USER_DISCONNECTED`, no direct sentinel); no full sync/background run. |
+| 11 Google Drive direct | **PASS (policy only)** | Drive target route stays DIRECT and toggle inert; no actual Drive sync executed. |
+| 12 System VPN coexistence | **NOT TESTED** | No foreign `VpnService` test app in the lab. |
+| 13 `socks5://` accepted by WebView `ProxyController` | **PARTIAL** | WebView 124 accepts the SOCKS5 override and hostname pages load via tunnel; unsupported/old WebView and apply/clear failure-on-device not exercised (unit tests cover fail-closed). |
+| 14 16 KB page loading | **NOT TESTED** | API 35 x86_64 4 KB image only; static APK alignment 0x4000 and native libs verified. |
+| 15 Profile import/paste/encryption/undecryptable | **PASS (partial)** | 5 profiles import/encrypt/decrypt on device and survive cold restart; `missing_dns` warning, NO_DNS failures; SAF/paste size cap, keystore loss/`PROFILE_UNDECRYPTABLE` and backup exclusion not exercised on device (JVM tests cover). |
+| 16 Process death | **PASS** | Live `am force-stop` while UP removed process, `TunnelService`, listeners and notification; cold start `IDLE gen0`, no auto-tunnel, profiles readable, explicit connect works. |
+| 17 Notification permission / FGS | **PASS (API 35)** | Denied install has no notification record; granted shows FGS notification; Disconnect action → DOWN. DND/Android 14/16 restrictions not tested. |
+| 18 Secondary process caveat | **NOT TESTED** | Host tests pin main-process installation only. |
+| 19 Loopback/private ranges + override lifecycle | **PARTIAL** | Process-wide override applied for proxy WebView and cleared after close; tunnel-only private destinations (`10.66.0.80`) work over hostname; **IP-literal URLs fail** (`net::ERR_SOCKS_CONNECTION_FAILED`, §10); old-socket survival not tested. |
+
+**Packaging/runtime (API 35 x86_64 only):** install + cold launch pass, `TunnelService` present
+(`specialUse`), manifest removes `VpnService`/`VpnCompanionService`/`BIND_VPN_SERVICE`, x86_64
+native libs stored uncompressed (`extractNativeLibs=false`, mapped from `base.apk`) and tunnel
+traffic proves the engine loads, keystore works, no VPN consent/slot, no `FATAL`/`UnsatisfiedLink`.
+UI settings screens were verified via controller/instrumentation assertions, not uiautomator
+navigation.
+
+**Residual merge blockers / follow-up gaps:** arm64/physical-device run; API 37 / 16 KB boot
+image; decision/fix for IP-literal WebView URLs; real Cloudflare + HTTPS/Service Worker context;
+system-VPN coexistence (`ALLOW_WITH_WARNING` / `BLOCK_WHEN_VPN_ACTIVE`); worker WebRTC/WebTransport
+coverage; unsupported `PROXY_OVERRIDE`/`DOCUMENT_START_SCRIPT` fail-closed on device;
+ExtensionManager reload with a real extension; full sync/background runs; Android 14/16 FGS
+restrictions/DND; secondary process.
+
 ## 17. Threat and leak model (honest)
 
 - This is an **app-level fail-closed proxy**, not an OS-wide kill switch. Other apps keep using
@@ -821,6 +938,14 @@ is claimed device-verified; record the outcome per build:
 - **In-flight/old surfaces**: sockets opened before a route/override change, an override that
   failed to apply or clear (kept fail-closed), WebRTC/UDP and QUIC fallback, and WebView engine
   behavior are not perfectly enforceable by a userspace proxy; the device matrix covers them.
+  The document-start WebRTC/WebTransport mitigation on tunnel-required WebViews is best-effort:
+  it only covers pages whose main frame/iframes receive the script, is skipped when
+  `WebViewFeature.DOCUMENT_START_SCRIPT` is unsupported, does not reach dedicated/shared workers,
+  and does not disable JavaScript; direct UDP/TCP may still be reachable through other engine
+  APIs or pages whose WebView route is direct by design. The SOCKS5 override also rejects
+  IP-literal WebView destinations (Chromium DOMAINNAME → tunnel DNS NXDOMAIN →
+  `ERR_SOCKS_CONNECTION_FAILED`, observed on device 2026-12-20), so a hidden Cloudflare flow or
+  page starting at an IP literal fails closed rather than loading direct.
 - **Secrets**: configs, private keys, preshared keys, credentials and ciphertext never appear in
   prefs/plain files/logs/notifications/backups; parse/cipher/resolver exceptions are never
   chained into user-visible messages; the routing/auth/probe classes never stringify credentials.
