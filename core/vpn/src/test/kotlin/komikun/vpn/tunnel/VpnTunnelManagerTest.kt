@@ -7,6 +7,8 @@ import komikun.vpn.config.PreparedTunnelSpec
 import komikun.vpn.model.VpnException
 import komikun.vpn.model.VpnFailure
 import komikun.vpn.model.VpnRouteException
+import komikun.vpn.policy.LocalNetworkPermissionState
+import komikun.vpn.policy.LocalNetworkPolicy
 import komikun.vpn.policy.SystemVpnPolicy
 import komikun.vpn.prefs.SourceVpnMode
 import komikun.vpn.prefs.VpnPreferences
@@ -53,6 +55,12 @@ class VpnTunnelManagerTest {
         val stops = mutableListOf<Long>()
         val notifications = mutableListOf<VpnTunnelState>()
 
+        /** Exact generations for which [requiresLocalNetwork] reports true. */
+        val localNetworkRequiredGenerations = mutableSetOf<Long>()
+
+        /** When true, the next [start] records its exact generation as local-required. */
+        var localNetworkRequiredOnStart = false
+
         override val proxyEndpoint = kotlinx.coroutines.flow.MutableStateFlow<ProxyEndpoint?>(
             ProxyEndpoint(
                 httpHost = ProxyEndpointStore.HOST,
@@ -68,6 +76,7 @@ class VpnTunnelManagerTest {
             startError?.let { throw it }
             startedSpecs += spec
             startedGenerations += generation
+            if (localNetworkRequiredOnStart) localNetworkRequiredGenerations += generation
         }
 
         override suspend fun stop(generation: Long) {
@@ -79,13 +88,18 @@ class VpnTunnelManagerTest {
         override suspend fun updateNotification(state: VpnTunnelState) {
             notifications += state
         }
+
+        override fun requiresLocalNetwork(generation: Long): Boolean =
+            generation > 0L && generation in localNetworkRequiredGenerations
     }
 
     private class FakeEnvironment : VpnEnvironment {
         var systemVpn = false
         var network = true
+        var localNetworkPermission = LocalNetworkPermissionState(enforced = false, granted = false)
         override fun hasSystemVpnActive(): Boolean = systemVpn
         override fun isNetworkAvailable(): Boolean = network
+        override fun localNetworkPermissionState(): LocalNetworkPermissionState = localNetworkPermission
     }
 
     private class Fixture {
@@ -119,7 +133,10 @@ class VpnTunnelManagerTest {
             prefs.setOnDemand(true)
         }
 
-        fun importProfile(name: String): String {
+        fun importProfile(
+            name: String,
+            endpoint: String = "198.51.100.1:51820",
+        ): String {
             val config = """
                 [Interface]
                 PrivateKey = $PRIVATE_KEY
@@ -129,7 +146,7 @@ class VpnTunnelManagerTest {
                 [Peer]
                 PublicKey = $PEER_PUBLIC_KEY
                 AllowedIPs = 0.0.0.0/0, ::/0
-                Endpoint = 198.51.100.1:51820
+                Endpoint = $endpoint
             """.trimIndent()
             return repository.importConfig(config, displayName = name).profile.id
         }
@@ -150,8 +167,11 @@ class VpnTunnelManagerTest {
         )
     }
 
-    private fun Fixture.armedProfile(name: String = "A"): String {
-        val id = importProfile(name)
+    private fun Fixture.armedProfile(
+        name: String = "A",
+        endpoint: String = "198.51.100.1:51820",
+    ): String {
+        val id = importProfile(name, endpoint)
         repository.setActive(id)
         return id
     }
@@ -1168,5 +1188,397 @@ class VpnTunnelManagerTest {
         f.runtime.startGate!!.complete(Unit)
         first.await().close()
         assertEquals(TunnelPhase.UP, manager.state.value.phase)
+    }
+
+    // --- Local Network Protection (API 37 + targetSdk 37) -------------------------------------
+
+    private fun granted(enforced: Boolean = true, granted: Boolean = true) =
+        LocalNetworkPermissionState(enforced = enforced, granted = granted)
+
+    @Test
+    fun `local numeric endpoint without permission fails closed before starting without backoff`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.20:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val e = acquireExpectingFailure(manager)
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, e.failure)
+        assertEquals(0, f.runtime.startCalls)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+
+        // Repeated attempts stay the typed permission failure: no backoff, no circuit, no clock advance.
+        repeat(4) {
+            val again = acquireExpectingFailure(manager)
+            assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, again.failure)
+        }
+        assertEquals(0, f.runtime.startCalls)
+
+        // Granting the permission fixes it immediately.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = true)
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(1, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `local suffix hostname without permission fails closed before starting`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "printer.local:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val e = acquireExpectingFailure(manager)
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, e.failure)
+        assertEquals(0, f.runtime.startCalls)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+    }
+
+    @Test
+    fun `explicit connect to a local endpoint without permission fails closed typed`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "10.0.0.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val e = expectThrow<VpnRouteException> { manager.connect() }
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, e.failure)
+        assertEquals(0, f.runtime.startCalls)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+    }
+
+    @Test
+    fun `on-demand background start to a local endpoint fails closed typed without direct fallback`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.30:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        // App-wide session lease (background activity): proxy-designated, so it must throw the
+        // typed permission failure rather than return Noop/Direct.
+        val e = expectThrow<VpnRouteException> {
+            manager.acquireSessionLease(KunSessionLeaseType.WEBVIEW, sourceId = null)
+        }
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, e.failure)
+        assertEquals(0, f.runtime.startCalls)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+    }
+
+    @Test
+    fun `public endpoint starts without local network permission`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "198.51.100.1:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(1, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `local endpoint is not gated when LNP is not enforced`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "10.0.0.5:51820")
+            environment.localNetworkPermission = granted(enforced = false, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(1, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `local endpoint starts when LNP permission is granted`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "10.0.0.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(1, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `revoking permission while a local tunnel is up retires fail closed and regrant allows retry`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease()
+        var cancels = 0
+        manager.registerTrackedHandle(1L) { cancels++ }
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(1, cancels)
+        // Fail closed: no restart and no fallback while permission is missing.
+        assertEquals(1, f.runtime.startCalls)
+        val blocked = acquireExpectingFailure(manager)
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, blocked.failure)
+
+        // Regrant + refresh clears the permission failure; retry starts a new generation immediately.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = true)
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertNull(manager.state.value.lastFailureCode)
+        assertNull(manager.state.value.lastFailureMessage)
+
+        val retry = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(2, f.runtime.startCalls)
+        lease.close()
+        retry.close()
+    }
+
+    @Test
+    fun `revoking permission does not retire a public tunnel`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "198.51.100.1:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease()
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertTrue(f.runtime.stops.isEmpty())
+        lease.close()
+    }
+
+    @Test
+    fun `revoking permission while a resolved hostname tunnel is up retires via the runtime flag`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "vpn.example.com:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+            // The real runtime sets this after resolution found a local literal.
+            runtime.localNetworkRequiredOnStart = true
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+        assertEquals(listOf(1L), f.runtime.stops)
+        lease.close()
+    }
+
+    @Test
+    fun `runtime loss of a local tunnel without permission maps to permission failure without backoff`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        manager.acquireTunnelLease() // generation 1
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.onRuntimeLost(1L)
+
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+
+        // No backoff/circuit was charged: granting the permission allows an immediate retry.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = true)
+        manager.refreshLocalNetworkPermission()
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(2, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `runtime local-network flag is exact per generation and does not leak to a restart`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "198.51.100.1:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+            runtime.localNetworkRequiredOnStart = true
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease() // generation 1: runtime reported local
+        assertTrue(f.runtime.requiresLocalNetwork(1L))
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+
+        // Restart to a fresh public generation where the runtime does NOT require local network.
+        f.runtime.localNetworkRequiredOnStart = false
+        manager.onNetworkChanged()
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertFalse(f.runtime.requiresLocalNetwork(2L))
+
+        // Revoking permission must not retire generation 2: the generation-1 flag is not reused.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertFalse(f.runtime.stops.contains(2L))
+        lease.close()
+    }
+
+    @Test
+    fun `profile switch clears the local-network generation so the new public profile stays up`() = runTest {
+        val f = Fixture().apply {
+            val a = armedProfile("A", endpoint = "192.168.1.5:51820")
+            importProfile("B", endpoint = "198.51.100.1:51820")
+            repository.setActive(a)
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val requestLease = manager.acquireTunnelLease() // generation 1: local profile A
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        val profileB = f.repository.list().first { it.name == "B" }.id
+        f.repository.setActive(profileB)
+        manager.onActiveProfileChanged(oldProfileId = null, newProfileId = profileB) // generation 2: public B
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+
+        // Revoking permission must not retire the public profile B generation.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(listOf(1L), f.runtime.stops)
+        requestLease.close()
+    }
+
+    @Test
+    fun `runtime loss of a local tunnel with permission granted stays TUNNEL_ERROR with backoff`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease() // generation 1: local, permission granted
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+
+        manager.onRuntimeLost(1L)
+
+        val state = manager.state.value
+        assertEquals(TunnelPhase.ERROR, state.phase)
+        assertEquals(VpnFailure.TUNNEL_ERROR.name, state.lastFailureCode)
+        assertEquals("Local tunnel stopped unexpectedly", state.lastFailureMessage)
+        assertEquals(listOf(1L), f.runtime.stops)
+
+        // Permission is granted, so the normal unexpected-stop backoff applies.
+        lease.close()
+        val backoff = acquireExpectingFailure(manager)
+        assertEquals(VpnFailure.BACKOFF, backoff.failure)
+        f.now += 2_000
+        val retry = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(2L, manager.state.value.generation)
+        retry.close()
+    }
+
+    @Test
+    fun `refreshLocalNetworkPermission while still denied stays ERROR with permission code`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val lease = manager.acquireTunnelLease()
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+        assertEquals(
+            LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+            manager.state.value.lastFailureMessage,
+        )
+        val stopsAfterRetire = f.runtime.stops.toList()
+
+        manager.refreshLocalNetworkPermission() // still denied
+
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+        assertEquals(
+            LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+            manager.state.value.lastFailureMessage,
+        )
+        assertEquals(stopsAfterRetire, f.runtime.stops)
+        assertEquals(1, f.runtime.startCalls)
+        lease.close()
+    }
+
+    @Test
+    fun `refreshLocalNetworkPermission while granted clears a permission error to IDLE`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = false)
+        }
+        val manager = f.manager(backgroundScope)
+
+        val blocked = acquireExpectingFailure(manager)
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, blocked.failure)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(0, f.runtime.startCalls)
+
+        // Still denied: refresh keeps the permission ERROR.
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+
+        // Granted: refresh clears the permission failure to IDLE without starting anything.
+        f.environment.localNetworkPermission = granted(enforced = true, granted = true)
+        manager.refreshLocalNetworkPermission()
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertNull(manager.state.value.lastFailureCode)
+        assertNull(manager.state.value.lastFailureMessage)
+        assertEquals(0, f.runtime.startCalls)
     }
 }

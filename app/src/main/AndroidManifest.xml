@@ -54,6 +54,14 @@
          the merger de-duplicates the identical declaration. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <!-- Local Network Protection (API 37, app targets SDK 37): the in-app VPN's underlay
+         connects to peer endpoints that may live on the local network (RFC1918/link-local/ULA/
+         `.local`), which Android gates behind ACCESS_LOCAL_NETWORK at runtime (loopback is
+         exempt and never gated, so no loopback-interface permission is needed). The WG Tunnel
+         backend AAR already merges this permission; it is declared explicitly here so the app
+         manifest owns the requirement (the merger de-duplicates the identical declaration). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
     <!-- Anki mining: talk to AnkiDroid's `com.ichi2.anki.flashcards` provider (plan 05 §B3).
          The shared FileProvider (`${applicationId}.provider` + provider_paths' external-files-path)
          already exposes `getExternalFilesDir(null)/anki_media` for media handover. -->

@@ -8,6 +8,8 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import komikun.network.KunRouteTarget
 import komikun.vpn.android.VpnHost
+import komikun.vpn.model.VpnException
+import komikun.vpn.policy.LocalNetworkPermissionState
 import komikun.vpn.policy.SystemVpnPolicy
 import komikun.vpn.prefs.SourceVpnMode
 import komikun.vpn.prefs.SourceWebRtcMitigation
@@ -247,5 +249,34 @@ class VpnController(
     /** Registers the host as the process-wide routing provider. Idempotent. */
     fun installRouting() {
         host.installRouting()
+    }
+
+    /**
+     * Current Android Local Network Protection state (enforced only on API 37+ with targetSdk
+     * 37+). Loopback/public endpoints are never gated; a local-network peer endpoint or direct
+     * LAN source URL needs the permission while enforced.
+     */
+    fun localNetworkPermissionState(): LocalNetworkPermissionState =
+        host.localNetworkPermissionState()
+
+    /**
+     * Re-evaluates Local Network Protection after a grant/revocation or a return from OS
+     * settings: the manager retires a live local-network tunnel fail-closed on revocation and
+     * clears a prior permission failure once granted. Records the state only; it never prompts.
+     *
+     * Best effort: a long transition can refuse the refresh (e.g. TUNNEL_SWITCHING), which must
+     * never crash the settings screen; the failure is swallowed (never logged or surfaced) and
+     * the caller's subsequent state read still reflects the current permission state.
+     */
+    suspend fun refreshLocalNetworkPermission() {
+        withContext(Dispatchers.IO + NonCancellable) {
+            try {
+                host.refreshLocalNetworkPermission()
+            } catch (_: VpnException) {
+                // Transition still in flight: the next resume/refresh retries.
+            } catch (_: Exception) {
+                // Best effort for any other failure; state read still updates.
+            }
+        }
     }
 }

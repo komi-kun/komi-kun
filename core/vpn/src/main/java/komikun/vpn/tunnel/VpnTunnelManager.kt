@@ -6,6 +6,8 @@ import komikun.network.KunSessionLeaseType
 import komikun.vpn.model.VpnException
 import komikun.vpn.model.VpnFailure
 import komikun.vpn.model.VpnRouteException
+import komikun.vpn.policy.LocalNetworkPolicy
+import komikun.vpn.policy.LocalNetworkRuntimePolicy
 import komikun.vpn.policy.RouteDecision
 import komikun.vpn.policy.RoutePolicy
 import komikun.vpn.policy.SystemVpnStartDecision
@@ -83,6 +85,11 @@ class VpnTunnelManager(
     private var consecutiveFailures = 0
     private var backoffNotBeforeMillis = 0L
     private var idleJob: Job? = null
+    /**
+     * The live generation whose endpoint needs local-network access (either the prepared spec
+     * already revealed it or the runtime reported it after resolution). Cleared on retire.
+     */
+    private var localNetworkRequiredGeneration = 0L
     private val trackedHandles = mutableMapOf<Long, MutableList<TrackedHandle>>()
 
     private val leaseRegistry = LeaseRegistry(onCountChanged = ::onLeaseCountChanged)
@@ -332,11 +339,13 @@ class VpnTunnelManager(
     /**
      * The runtime reported that the tunnel of [generation] died on its own (engine death, not
      * an explicit stop). Stale generations — anything older than the live one, or while no
-     * tunnel is live — are ignored. A live generation retires to ERROR with TUNNEL_ERROR:
-     * tracked handles cancel, every lease releases, the idle timer cancels, the runtime stops
-     * best-effort (idempotent; it may already be dead) and the failure counts toward the
-     * backoff/circuit state. There is NO auto-restart: the next on-demand request (or an
-     * explicit connect, which also clears the counters) retries.
+     * tunnel is live — are ignored. A live generation retires to ERROR with TUNNEL_ERROR, or
+     * with LOCAL_NETWORK_PERMISSION_REQUIRED when the retired tunnel needed local-network access
+     * and LNP is now enforced without the permission (then no backoff/circuit is charged so a
+     * grant allows an immediate retry): tracked handles cancel, every lease releases, the idle
+     * timer cancels, the runtime stops best-effort (idempotent; it may already be dead). There
+     * is NO auto-restart: the next on-demand request (or an explicit connect, which also clears
+     * the counters) retries.
      */
     suspend fun onRuntimeLost(generation: Long) {
         withTransitionLockAndNotify {
@@ -346,14 +355,74 @@ class VpnTunnelManager(
                     RoutePolicy.isTunnelLive(_state.value.phase)
             }
             if (!live) return@withTransitionLockAndNotify
+            val permissionBlocked = LocalNetworkRuntimePolicy.runtimeLossPermissionFailure(
+                requiresLocalNetwork = requiresLocalNetworkFor(generation),
+                permission = environment.localNetworkPermissionState(),
+            )
             retireCurrentLocked(
                 targetPhase = TunnelPhase.ERROR,
                 releaseAllLeases = true,
                 clearFailure = false,
-                lastFailureCode = VpnFailure.TUNNEL_ERROR.name,
-                lastErrorMessage = "Local tunnel stopped unexpectedly",
+                lastFailureCode = if (permissionBlocked) {
+                    VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name
+                } else {
+                    VpnFailure.TUNNEL_ERROR.name
+                },
+                lastErrorMessage = if (permissionBlocked) {
+                    LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE
+                } else {
+                    "Local tunnel stopped unexpectedly"
+                },
             )
-            recordUnexpectedStop()
+            if (!permissionBlocked) recordUnexpectedStop()
+        }
+    }
+
+    /**
+     * Re-evaluates Android Local Network Protection for the live tunnel (e.g. on app resume or
+     * after returning from OS settings). When the live tunnel needs local-network access and the
+     * permission is now missing/revoked, the tunnel is retired fail-closed to ERROR with
+     * LOCAL_NETWORK_PERMISSION_REQUIRED (handles cancelled, leases released, runtime stopped, no
+     * direct fallback, no auto-restart). When the permission is granted (or no longer enforced)
+     * and the last failure was this permission failure, that failure state is cleared so the
+     * next connect/request can retry immediately. Loopback/public tunnels and non-enforced
+     * API/target combinations are unaffected.
+     */
+    suspend fun refreshLocalNetworkPermission() {
+        withTransitionLockAndNotify {
+            val snapshot = synchronized(stateLock) { _state.value }
+            val permission = environment.localNetworkPermissionState()
+            if (RoutePolicy.isTunnelLive(snapshot.phase)) {
+                val requiresLocal = requiresLocalNetworkFor(snapshot.generation)
+                if (LocalNetworkPolicy.isBlocked(requiresLocal, permission)) {
+                    retireCurrentLocked(
+                        targetPhase = TunnelPhase.ERROR,
+                        releaseAllLeases = true,
+                        clearFailure = false,
+                        lastFailureCode = VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+                        lastErrorMessage = LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+                    )
+                    return@withTransitionLockAndNotify
+                }
+            }
+            if (snapshot.phase == TunnelPhase.ERROR &&
+                snapshot.lastFailureCode == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name &&
+                !LocalNetworkPolicy.isBlocked(requiresLocalNetwork = true, permission = permission)
+            ) {
+                synchronized(stateLock) {
+                    val current = _state.value
+                    if (current.phase == TunnelPhase.ERROR &&
+                        current.lastFailureCode == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name
+                    ) {
+                        _state.value = current.copy(
+                            phase = TunnelPhase.IDLE,
+                            lastFailureCode = null,
+                            lastFailureMessage = null,
+                            connectedAtMillis = null,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -508,8 +577,31 @@ class VpnTunnelManager(
             throw e
         }
 
+        // Fail closed before STARTING/runtime.start when the prepared peer endpoint already
+        // needs local-network access (local literal or `.local` hostname; normal hostnames are
+        // deferred to runtime resolution). A permission failure charges no backoff/circuit
+        // counters, so granting the permission allows an immediate retry.
+        val preStartRequiresLocalNetwork = LocalNetworkPolicy.endpointRequiresLocalNetwork(spec)
+        if (LocalNetworkPolicy.isBlocked(
+                requiresLocalNetwork = preStartRequiresLocalNetwork,
+                permission = environment.localNetworkPermissionState(),
+            )
+        ) {
+            val message = LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE
+            synchronized(stateLock) {
+                _state.value = _state.value.copy(
+                    phase = TunnelPhase.ERROR,
+                    lastFailureCode = VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+                    lastFailureMessage = message,
+                    connectedAtMillis = null,
+                )
+            }
+            throw VpnRouteException(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, message)
+        }
+
         val newGeneration = synchronized(stateLock) {
             generation += 1
+            localNetworkRequiredGeneration = 0L
             _state.value = _state.value.copy(
                 phase = TunnelPhase.STARTING,
                 activeProfileId = activeId,
@@ -552,7 +644,11 @@ class VpnTunnelManager(
                 )
             }
         }
+        val runtimeRequiresLocal = runtime.requiresLocalNetwork(newGeneration)
         synchronized(stateLock) {
+            if (preStartRequiresLocalNetwork || runtimeRequiresLocal) {
+                localNetworkRequiredGeneration = newGeneration
+            }
             _state.value = _state.value.copy(
                 phase = TunnelPhase.UP,
                 connectedAtMillis = clock(),
@@ -634,6 +730,7 @@ class VpnTunnelManager(
         cancelIdleJobLocked()
         stopRuntimeIfNeededLocked(gen)
         synchronized(stateLock) {
+            if (localNetworkRequiredGeneration == gen) localNetworkRequiredGeneration = 0L
             _state.value = _state.value.copy(
                 phase = targetPhase,
                 connectedAtMillis = null,
@@ -660,6 +757,19 @@ class VpnTunnelManager(
     private fun recordStartFailure(e: Throwable) {
         val code = failureCodeOf(e)
         val message = e.message ?: code
+        if (code == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name) {
+            // Permission failure is not a tunnel failure: granting the permission fixes it, so
+            // do not charge backoff/circuit counters (and never open the circuit against a retry).
+            synchronized(stateLock) {
+                _state.value = _state.value.copy(
+                    phase = TunnelPhase.ERROR,
+                    lastFailureCode = code,
+                    lastFailureMessage = message,
+                    connectedAtMillis = null,
+                )
+            }
+            return
+        }
         synchronized(stateLock) {
             consecutiveFailures += 1
             val delaySeconds = min(
@@ -743,6 +853,9 @@ class VpnTunnelManager(
             cancelHandlesLocked(expectedGeneration)
             runCatching { runtime.stop(expectedGeneration) }
             synchronized(stateLock) {
+                if (localNetworkRequiredGeneration == expectedGeneration) {
+                    localNetworkRequiredGeneration = 0L
+                }
                 _state.value = _state.value.copy(phase = TunnelPhase.IDLE, connectedAtMillis = null)
             }
         }
@@ -764,6 +877,12 @@ class VpnTunnelManager(
     }
 
     private fun currentGeneration(): Long = synchronized(stateLock) { generation }
+
+    private fun requiresLocalNetworkFor(generation: Long): Boolean {
+        if (generation <= 0L) return false
+        val tracked = synchronized(stateLock) { localNetworkRequiredGeneration == generation }
+        return tracked || runtime.requiresLocalNetwork(generation)
+    }
 
     private fun currentPhase(): TunnelPhase = synchronized(stateLock) { _state.value.phase }
 

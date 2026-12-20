@@ -3,6 +3,7 @@ package komikun.vpn.tunnel
 
 import komikun.network.KunLease
 import komikun.vpn.config.PreparedTunnelSpec
+import komikun.vpn.policy.LocalNetworkPermissionState
 import kotlinx.coroutines.flow.StateFlow
 
 /** Lifecycle phase of the in-app proxy tunnel. */
@@ -60,6 +61,14 @@ interface TunnelRuntime {
 
     /** Best-effort notification refresh; failures are swallowed by the manager. */
     suspend fun updateNotification(state: VpnTunnelState)
+
+    /**
+     * Whether the tunnel of [generation] needs local-network access after endpoint resolution
+     * (a local literal, a `.local` hostname, or a hostname that resolved to a local literal).
+     * Used by the manager to map revocation / unexpected runtime loss fail-closed. Default false
+     * so fakes and non-local runtimes never gate.
+     */
+    fun requiresLocalNetwork(generation: Long): Boolean = false
 }
 
 /** Pure environment probes the manager consults before starting (Android-backed in production). */
@@ -69,6 +78,14 @@ interface VpnEnvironment {
 
     /** True when some usable network (physical or otherwise) is available. */
     fun isNetworkAvailable(): Boolean
+
+    /**
+     * Android Local Network Protection state. Production probes `Build.VERSION.SDK_INT >= 37`,
+     * `applicationInfo.targetSdkVersion >= 37` and `ACCESS_LOCAL_NETWORK`. The safe default is
+     * "not enforced, not granted": older API/target Sdk and test fakes are never gated.
+     */
+    fun localNetworkPermissionState(): LocalNetworkPermissionState =
+        LocalNetworkPermissionState(enforced = false, granted = false)
 }
 
 /**

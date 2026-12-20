@@ -122,6 +122,8 @@ class VpnUiWiringTest {
             "controller\\.setOnDemand\\(",
             "controller\\.setIdleTimeoutSeconds\\(",
             "controller\\.setMinHoldSeconds\\(",
+            "controller\\.localNetworkPermissionState\\(\\)",
+            "controller\\.refreshLocalNetworkPermission\\(\\)",
         )) {
             screen shouldContainSource call
         }
@@ -397,10 +399,172 @@ class VpnUiWiringTest {
     }
 
     @Test
+    fun `the local network access row uses a permission launcher settings link lifecycle refresh and retry`() {
+        val screen = app("komikun/vpn/ui/SettingsVpnScreen.kt")
+
+        // The local network access status/actions live in their own PreferenceGroup that is
+        // always visible, independent of the VPN master switch: targetSdk 37 gates all app LAN
+        // traffic (direct LAN source URLs too), so a default-off feature still needs an in-app
+        // grant path. The feature-gated network group no longer carries any local-network rows.
+        val localTitleAt = screen.indexOf("vpn_local_network_permission_title")
+        check(localTitleAt >= 0) { "missing the local network access group" }
+        val localGroupStart = screen.lastIndexOf("Preference.PreferenceGroup(", localTitleAt)
+        check(localGroupStart >= 0 && localGroupStart < localTitleAt) {
+            "the local network access rows must live in a PreferenceGroup"
+        }
+        val localGroupHeader = screen.substring(localGroupStart, localTitleAt)
+        localGroupHeader shouldNotContainSource """visible\s*=\s*(featureEnabled|false)"""
+        val networkTitleAt = screen.indexOf("vpn_network_title")
+        val networkGroupStart = screen.lastIndexOf("Preference.PreferenceGroup(", networkTitleAt)
+        check(networkTitleAt >= 0 && networkGroupStart >= 0) { "missing the network group" }
+        val nextGroupAfterNetwork = screen.indexOf("Preference.PreferenceGroup(", networkGroupStart + 1)
+        val networkGroupBlock = if (nextGroupAfterNetwork > 0) {
+            screen.substring(networkGroupStart, nextGroupAfterNetwork)
+        } else {
+            screen.substring(networkGroupStart)
+        }
+        networkGroupBlock shouldNotContainSource """vpn_local_network_permission_title"""
+        check(localGroupStart != networkGroupStart) {
+            "the local network access group must be separate from the feature-gated network group"
+        }
+
+        // State matrix: not enforced -> not required, enforced+granted -> granted, else denied.
+        screen shouldContainSource """controller\.localNetworkPermissionState\(\)"""
+        screen shouldContainSource """!localNetworkPermissionState\.enforced"""
+        screen shouldContainSource """localNetworkPermissionState\.granted"""
+        screen shouldContainSource """localNetworkPermissionState\.enforced\s*&&\s*!localNetworkPermissionState\.granted"""
+        for (key in listOf(
+            "vpn_local_network_permission_not_required",
+            "vpn_local_network_permission_granted",
+            "vpn_local_network_permission_not_granted",
+            "vpn_local_network_permission_grant",
+            "vpn_local_network_permission_open_settings",
+            "vpn_local_network_permission_summary",
+            "vpn_local_network_permission_background_hint",
+        )) {
+            screen shouldContainSource key
+        }
+
+        // Request uses the real Android permission contract for ACCESS_LOCAL_NETWORK.
+        screen shouldContainSource """ActivityResultContracts\.RequestPermission\(\)"""
+        screen shouldContainSource """Manifest\.permission\.ACCESS_LOCAL_NETWORK"""
+        // Denial offers the app-details Settings screen for this app's own package.
+        screen shouldContainSource """Intent\(Settings\.ACTION_APPLICATION_DETAILS_SETTINGS\)"""
+        screen shouldContainSource """Uri\.fromParts\("package",\s*context\.packageName,\s*null\)"""
+        screen shouldContainSource """startActivityOrToast\(appDetailsIntent\)"""
+
+        // Returning to the screen re-evaluates the manager and reloads the displayed state; the
+        // refresh is best effort so a refused transition (TUNNEL_SWITCHING) never crashes Compose.
+        screen shouldContainSource """DisposableEffect\(lifecycleOwner\.lifecycle,\s*controller\)"""
+        screen shouldContainSource """object\s*:\s*DefaultLifecycleObserver"""
+        screen shouldContainSource """override\s+fun\s+onResume\(owner:\s*LifecycleOwner\)"""
+        val onResume = functionBody(screen, "override fun onResume(owner: LifecycleOwner)")
+        onResume shouldContainSource """runCatching\s*\{\s*controller\.refreshLocalNetworkPermission\(\)\s*\}"""
+        onResume shouldContainSource """localNetworkPermissionState\s*=\s*controller\.localNetworkPermissionState\(\)"""
+        screen shouldContainSource """controller\.refreshLocalNetworkPermission\(\)"""
+
+        // Explicit Connect permission failure requests the permission, remembers the pending
+        // retry across rotation (rememberSaveable), and the grant callback replays
+        // connectNow(allowPermissionRequest = false) exactly once then clears it; denial clears
+        // it and shows the localized permission failure (no raw e.message).
+        screen shouldContainSource
+            """pendingConnectAfterPermission\s+by\s+rememberSaveable\s*\{\s*mutableStateOf\(false\)\s*\}"""
+        val connectBody = functionBody(screen, "fun connectNow(")
+        screen shouldContainSource """fun connectNow\(allowPermissionRequest:\s*Boolean\s*=\s*true\)"""
+        connectBody shouldContainSource """VpnFailure\.LOCAL_NETWORK_PERMISSION_REQUIRED"""
+        connectBody shouldContainSource
+            """if\s*\(allowPermissionRequest\)\s*\{[\s\S]{0,400}pendingConnectAfterPermission\s*=\s*true[\s\S]{0,200}requestLocalNetworkPermission\(\)"""
+        val launcherCallback = functionBody(
+            screen,
+            "val localNetworkPermissionLauncher = rememberLauncherForActivityResult(",
+        )
+        launcherCallback shouldContainSource """runCatching\s*\{\s*controller\.refreshLocalNetworkPermission\(\)\s*\}"""
+        launcherCallback shouldContainSource """localNetworkPermissionState\s*=\s*controller\.localNetworkPermissionState\(\)"""
+        launcherCallback shouldContainSource
+            """if\s*\(pendingConnectAfterPermission\)\s*\{[\s\S]{0,200}pendingConnectAfterPermission\s*=\s*false[\s\S]{0,400}connectNow\(allowPermissionRequest\s*=\s*false\)"""
+        launcherCallback shouldContainSource
+            """else\s*\{[\s\S]{0,400}pendingConnectAfterPermission\s*=\s*false[\s\S]{0,300}failureMessage\(VpnFailure\.LOCAL_NETWORK_PERMISSION_REQUIRED\)"""
+        screen shouldContainSource
+            """rememberLauncherForActivityResult\([\s\S]{0,120}ActivityResultContracts\.RequestPermission\(\)"""
+        screen shouldContainSource
+            """localNetworkPermissionLauncher\.launch\(Manifest\.permission\.ACCESS_LOCAL_NETWORK\)"""
+
+        // No composition/background auto-prompt: no LaunchedEffect or DisposableEffect reaches
+        // the permission launcher or contract; the only request call sites are the explicit
+        // Connect path plus the always-visible Request row.
+        val launchedBodies = effectBodies(screen, "LaunchedEffect")
+        check(launchedBodies.isNotEmpty()) { "expected at least one LaunchedEffect in the screen" }
+        for (body in launchedBodies + effectBodies(screen, "DisposableEffect")) {
+            body shouldNotContainSource
+                """localNetworkPermissionLauncher|requestLocalNetworkPermission|ACCESS_LOCAL_NETWORK|RequestPermission"""
+        }
+        val launcherAssignment = functionBody(screen, "requestLocalNetworkPermission = {")
+        launcherAssignment shouldContainSource
+            """localNetworkPermissionLauncher\.launch\(Manifest\.permission\.ACCESS_LOCAL_NETWORK\)"""
+        val connectCalls = Regex("""requestLocalNetworkPermission\(\)""").findAll(connectBody).count()
+        val totalCalls = Regex("""requestLocalNetworkPermission\(\)""").findAll(screen).count()
+        check(connectCalls >= 1) { "connectNow must request the permission on an explicit Connect" }
+        check(totalCalls == connectCalls + 1) {
+            "the only other requestLocalNetworkPermission() call must be the Request row onClick " +
+                "(total=$totalCalls, connectNow=$connectCalls)"
+        }
+        // No raw exception text or logging anywhere in the screen.
+        screen shouldNotContainSource """\be\.message\b"""
+        screen shouldNotContainSource """\b(Log\.|logcat\(|xLogE\(|xLog\(|println\()"""
+
+        // Copy explains the platform contract, app-wide scope, loopback/public exemption, direct
+        // LAN source URLs and fail-closed background/on-demand behavior; no endpoint/credentials.
+        val base = stringValues("base")
+        val failure = base.getValue("vpn_failure_local_network_permission_required")
+        for (term in listOf("Local network access", "Nearby devices", "Settings")) {
+            check(term in failure) { "permission failure copy must mention $term: $failure" }
+        }
+        check('%' !in failure) { "permission failure copy must not carry format args: $failure" }
+        val summary = base.getValue("vpn_local_network_permission_summary")
+        for (term in listOf(
+            "Android 17",
+            "API 37",
+            "Nearby devices",
+            "app-wide",
+            "LAN",
+            ".local",
+            "Loopback",
+            "public",
+            "fail closed",
+            "without prompting",
+            "direct LAN source URLs",
+        )) {
+            check(term in summary) { "local network summary must mention $term: $summary" }
+        }
+        val hint = base.getValue("vpn_local_network_permission_background_hint")
+        for (term in listOf(
+            "Connect",
+            "Request permission",
+            "fail closed",
+            "without prompting",
+            "Settings",
+            "Nearby devices",
+        )) {
+            check(term in hint) { "background hint must mention $term: $hint" }
+        }
+        check(base.getValue("vpn_local_network_permission_granted").isNotBlank())
+        check(base.getValue("vpn_local_network_permission_not_granted").isNotBlank())
+        check(base.getValue("vpn_local_network_permission_not_required").isNotBlank())
+    }
+
+    @Test
     fun `the settings screen presents the required network, target, webview and limitation sections`() {
         val screen = app("komikun/vpn/ui/SettingsVpnScreen.kt")
         for (key in listOf(
             "vpn_network_info",
+            "vpn_local_network_permission_title",
+            "vpn_local_network_permission_summary",
+            "vpn_local_network_permission_granted",
+            "vpn_local_network_permission_not_granted",
+            "vpn_local_network_permission_not_required",
+            "vpn_local_network_permission_grant",
+            "vpn_local_network_permission_open_settings",
+            "vpn_local_network_permission_background_hint",
             "vpn_system_vpn_active_warning",
             "vpn_system_vpn_pause",
             "vpn_webview_tunneling",
@@ -544,17 +708,42 @@ class VpnUiWiringTest {
         check(start >= 0) { "missing declaration: $signature" }
         val open = source.indexOf('{', start)
         check(open > start) { "no block for: $signature" }
+        return balancedBlock(source, open)
+    }
+
+    private fun effectBodies(source: String, marker: String): List<String> {
+        val bodies = mutableListOf<String>()
+        val regex = Regex("""(?<![A-Za-z0-9_])$marker\s*\(""")
+        var searchFrom = 0
+        while (true) {
+            val match = regex.find(source, searchFrom) ?: break
+            val parenOpen = source.indexOf('(', match.range.first)
+            val parenClose = matchingDelimiter(source, parenOpen, '(', ')')
+            val braceOpen = source.indexOf('{', parenClose + 1)
+            check(braceOpen >= 0) { "missing { after $marker(...)" }
+            bodies += balancedBlock(source, braceOpen)
+            searchFrom = match.range.last + 1
+        }
+        return bodies
+    }
+
+    private fun matchingDelimiter(source: String, open: Int, openChar: Char, closeChar: Char): Int {
         var depth = 0
         for (i in open until source.length) {
             when (source[i]) {
-                '{' -> depth++
-                '}' -> {
+                openChar -> depth++
+                closeChar -> {
                     depth--
-                    if (depth == 0) return source.substring(open, i + 1)
+                    if (depth == 0) return i
                 }
             }
         }
-        error("unterminated block starting at $open")
+        error("unterminated $openChar starting at $open")
+    }
+
+    private fun balancedBlock(source: String, open: Int): String {
+        val close = matchingDelimiter(source, open, '{', '}')
+        return source.substring(open, close + 1)
     }
 
     private infix fun String.shouldContainSource(pattern: String) {

@@ -419,6 +419,7 @@
     <string name="vpn_failure_profile_storage">存储配置文件失败</string>
     <string name="vpn_failure_invalid_profile_name">配置文件名为空或过长</string>
     <string name="vpn_failure_generic">VPN 无法完成此操作</string>
+    <string name="vpn_failure_local_network_permission_required">需要本地网络访问权限才能连接本地网络上的 VPN 对等端点。请在设置中授予附近设备权限后重新连接。</string>
     <string name="vpn_profiles_title">配置文件</string>
     <string name="vpn_profiles_none">尚未导入任何配置文件</string>
     <string name="vpn_profile_active">活动</string>
@@ -451,6 +452,14 @@
     <string name="vpn_dns_override_summary">以逗号或空格分隔的数字 IP 地址 - 留空则使用配置文件的 DNS</string>
     <string name="vpn_dns_invalid">请输入以逗号或空格分隔的数字 IP 地址</string>
     <string name="vpn_network_info">DNS 优先级：(1) 此数字覆盖；(2) 在设置中选择的应用 DoH 提供者（在隧道内通过隧道 DoH 使用；不应用配置文件的搜索域，且不支持 DoQ）；(3) 配置文件的数字 DNS 服务器及其搜索域；如果都不可用，隧道会拒绝启动（故障关闭，不回退到系统 DNS）。直连流量保持现有的应用 DoH/系统 DNS 行为。更改 DNS 或 MTU 会重启活动隧道并中止进行中的指定走隧道的调用。对等端点主机名在启动隧道前于底层网络解析 - 建议使用数字 IP 端点。</string>
+    <string name="vpn_local_network_permission_title">本地网络访问</string>
+    <string name="vpn_local_network_permission_summary">Android 17 及以上（API 37）需要附近设备权限才能访问本地网络。该权限为应用级权限：隧道对等端点位于局域网（路由器、NAS、局域网 IP 地址、.local 名称及解析为本地地址的主机名）时以及直连局域网来源 URL 时需要此权限。回环和公网端点不需要此权限。后台和按需启动会直接故障关闭，不会弹出提示。</string>
+    <string name="vpn_local_network_permission_granted">已授予</string>
+    <string name="vpn_local_network_permission_not_granted">未授予 - 本地网络端点和直连局域网来源 URL 需要此权限</string>
+    <string name="vpn_local_network_permission_not_required">此 Android 版本或目标版本不需要此权限</string>
+    <string name="vpn_local_network_permission_grant">请求权限</string>
+    <string name="vpn_local_network_permission_open_settings">打开应用设置</string>
+    <string name="vpn_local_network_permission_background_hint">仅当你点击连接或请求权限时才会请求该权限。后台和按需启动会直接故障关闭，不会弹出提示。若你拒绝了权限，请在 Android 设置中授予附近设备权限，然后重新连接。</string>
     <string name="vpn_mtu_override">MTU 覆盖</string>
     <string name="vpn_mtu_override_summary">0 表示使用默认 MTU - 范围 %1$d 到 %2$d</string>
     <string name="vpn_mtu_invalid">MTU 必须为 0（默认）或在 %1$d 到 %2$d 之间</string>

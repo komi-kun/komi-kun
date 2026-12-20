@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import com.wgtunnel.backend.system.NetworkMonitor
 import com.wgtunnel.backend.system.NetworkSnapshot
+import komikun.vpn.policy.LocalNetworkPermissionState
 import komikun.vpn.tunnel.VpnEnvironment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,8 @@ class AndroidVpnEnvironment(
 ) : VpnEnvironment {
 
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+
+    private val localNetworkPermission = AndroidLocalNetworkPermission(context)
 
     private val _systemVpnActive = MutableStateFlow(false)
 
@@ -72,6 +75,9 @@ class AndroidVpnEnvironment(
     override fun hasSystemVpnActive(): Boolean = probeSystemVpn()
 
     override fun isNetworkAvailable(): Boolean = probeNetworkAvailable()
+
+    override fun localNetworkPermissionState(): LocalNetworkPermissionState =
+        localNetworkPermission.state()
 
     /** Stops the connectivity monitor (called by the host on close). */
     fun stop() {

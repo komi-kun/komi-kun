@@ -461,6 +461,7 @@
     <string name="vpn_failure_profile_storage">Storing the profile failed</string>
     <string name="vpn_failure_invalid_profile_name">The profile name is blank or too long</string>
     <string name="vpn_failure_generic">The VPN could not complete the action</string>
+    <string name="vpn_failure_local_network_permission_required">Local network access permission is required to reach a VPN peer endpoint on your local network. Grant the Nearby devices permission in Settings and connect again.</string>
     <string name="vpn_profiles_title">Profiles</string>
     <string name="vpn_profiles_none">No profiles imported yet</string>
     <string name="vpn_profile_active">Active</string>
@@ -493,6 +494,14 @@
     <string name="vpn_dns_override_summary">Numeric IP addresses separated by commas or spaces - empty uses the DNS of the profile</string>
     <string name="vpn_dns_invalid">Enter numeric IP addresses separated by commas or spaces</string>
     <string name="vpn_network_info">DNS precedence: (1) this numeric override; (2) the app DoH provider selected in Settings (used inside the tunnel through tunnel DoH; profile search domains are not applied and DoQ is not supported); (3) the profile numeric DNS servers with its search domains; if none is available the tunnel refuses to start (fail closed, no system DNS fallback). Direct traffic keeps the existing app DoH/system DNS behaviour. Changing DNS or MTU restarts an active tunnel and aborts in-flight tunnel-designated calls. Peer endpoint hostnames are resolved on the underlying network before the tunnel starts - prefer numeric endpoints.</string>
+    <string name="vpn_local_network_permission_title">Local network access</string>
+    <string name="vpn_local_network_permission_summary">Android 17+ (API 37) requires the Nearby devices permission for local network access. The permission is app-wide: it is needed for tunnel peer endpoints on your LAN (router, NAS or LAN IP address, .local names and hostnames that resolve to a local address) and for direct LAN source URLs. Loopback and public endpoints never need it. Background and on-demand starts fail closed without prompting.</string>
+    <string name="vpn_local_network_permission_granted">Granted</string>
+    <string name="vpn_local_network_permission_not_granted">Not granted - required for local-network endpoints and direct LAN source URLs</string>
+    <string name="vpn_local_network_permission_not_required">Not required on this Android version or target</string>
+    <string name="vpn_local_network_permission_grant">Request permission</string>
+    <string name="vpn_local_network_permission_open_settings">Open app settings</string>
+    <string name="vpn_local_network_permission_background_hint">The permission is only requested when you tap Connect or Request permission. Background and on-demand starts fail closed without prompting; if you deny it, open Android Settings and grant Nearby devices, then connect again.</string>
     <string name="vpn_mtu_override">MTU override</string>
     <string name="vpn_mtu_override_summary">0 uses the default MTU - range %1$d to %2$d</string>
     <string name="vpn_mtu_invalid">MTU must be 0 (default) or between %1$d and %2$d</string>

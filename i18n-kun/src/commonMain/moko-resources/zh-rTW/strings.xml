@@ -392,6 +392,7 @@
     <string name="vpn_failure_profile_storage">儲存設定檔失敗</string>
     <string name="vpn_failure_invalid_profile_name">設定檔名稱為空或過長</string>
     <string name="vpn_failure_generic">VPN 無法完成此操作</string>
+    <string name="vpn_failure_local_network_permission_required">需要本機網路存取權限才能連線至本機網路上的 VPN 對等端點。請在設定中授予附近裝置權限後重新連線。</string>
     <string name="vpn_profiles_title">設定檔</string>
     <string name="vpn_profiles_none">尚未匯入任何設定檔</string>
     <string name="vpn_profile_active">作用中</string>
@@ -424,6 +425,14 @@
     <string name="vpn_dns_override_summary">以逗號或空格分隔的數字 IP 位址 - 留空則使用設定檔的 DNS</string>
     <string name="vpn_dns_invalid">請輸入以逗號或空格分隔的數字 IP 位址</string>
     <string name="vpn_network_info">DNS 優先順序：(1) 此數字覆寫；(2) 在設定中選擇的應用程式 DoH 提供者（在隧道內透過隧道 DoH 使用；不套用設定檔搜尋網域，且不支援 DoQ）；(3) 設定檔的數字 DNS 伺服器及其搜尋網域；若都無法使用，隧道會拒絕啟動（故障關閉，不回退到系統 DNS）。直接流量維持現有應用程式 DoH/系統 DNS 行為。變更 DNS 或 MTU 會重新啟動作用中的隧道並中止進行中的指定走隧道呼叫。對等端點主機名稱在啟動隧道前於底層網路解析 - 建議使用數字 IP 端點。</string>
+    <string name="vpn_local_network_permission_title">本機網路存取</string>
+    <string name="vpn_local_network_permission_summary">Android 17 以上（API 37）需要附近裝置權限才能存取本機網路。此權限為應用程式層級：隧道對等端點位於區域網路（路由器、NAS、區網 IP 位址、.local 名稱及解析為本機位址的主機名稱）時以及直連區網來源 URL 時需要此權限。迴路與公開端點不需要此權限。背景與隨選啟動會直接故障關閉，不會顯示提示。</string>
+    <string name="vpn_local_network_permission_granted">已授予</string>
+    <string name="vpn_local_network_permission_not_granted">未授予 - 本機網路端點與直連區網來源 URL 需要此權限</string>
+    <string name="vpn_local_network_permission_not_required">此 Android 版本或目標版本不需要此權限</string>
+    <string name="vpn_local_network_permission_grant">請求權限</string>
+    <string name="vpn_local_network_permission_open_settings">開啟應用程式設定</string>
+    <string name="vpn_local_network_permission_background_hint">僅在你點擊連線或請求權限時才會請求此權限。背景與隨選啟動會直接故障關閉，不會顯示提示。若你拒絕了權限，請在 Android 設定中授予附近裝置權限，然後重新連線。</string>
     <string name="vpn_mtu_override">MTU 覆寫</string>
     <string name="vpn_mtu_override_summary">0 表示使用預設 MTU - 範圍 %1$d 到 %2$d</string>
     <string name="vpn_mtu_invalid">MTU 必須為 0（預設）或在 %1$d 到 %2$d 之間</string>

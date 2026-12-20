@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package komikun.vpn.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -12,20 +15,26 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.more.settings.widget.SwitchPreferenceWidget
 import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
+import eu.kanade.tachiyomi.util.system.startActivityOrToast
 import komikun.network.KunRouteTarget
 import komikun.vpn.config.ConfigProcessor
 import komikun.vpn.model.VpnException
@@ -121,16 +130,59 @@ data object SettingsVpnScreen : SearchableSettings {
         var statusMessage by remember { mutableStateOf<VpnMessage?>(null) }
         var enablingBusy by remember { mutableStateOf(false) }
         var tunnelActionBusy by remember { mutableStateOf(false) }
+        // Set when an explicit Connect hit LOCAL_NETWORK_PERMISSION_REQUIRED: a grant from the
+        // resulting system prompt replays Connect exactly once, and a denial clears it. Saved
+        // across configuration changes so rotating while the permission dialog is open keeps
+        // the pending replay.
+        var pendingConnectAfterPermission by rememberSaveable { mutableStateOf(false) }
+        var localNetworkPermissionState by remember(controller) {
+            mutableStateOf(controller.localNetworkPermissionState())
+        }
+        // Assigned to the launcher below; connectNow() calls it only on the user-initiated
+        // Connect path after the manager rejects a local-network endpoint.
+        var requestLocalNetworkPermission: () -> Unit = {}
 
-        fun connectNow() {
+        // Returning from Android Settings (grant or revocation) re-evaluates the manager: a
+        // revoked grant retires a live local-network tunnel fail-closed, a grant clears the
+        // prior permission failure. Never prompts by itself.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner.lifecycle, controller) {
+            val observer = object : DefaultLifecycleObserver {
+                override fun onResume(owner: LifecycleOwner) {
+                    scope.launch {
+                        // Best effort: a long transition can refuse the refresh
+                        // (TUNNEL_SWITCHING); never crash the screen, still update the state.
+                        runCatching { controller.refreshLocalNetworkPermission() }
+                        localNetworkPermissionState = controller.localNetworkPermissionState()
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        fun connectNow(allowPermissionRequest: Boolean = true) {
             if (tunnelActionBusy) return
             tunnelActionBusy = true
             scope.launch {
                 try {
                     controller.connect()
                     statusMessage = null
+                    pendingConnectAfterPermission = false
                 } catch (e: VpnException) {
                     statusMessage = failureMessage(e.failure)
+                    if (e.failure == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED) {
+                        if (allowPermissionRequest) {
+                            // Only the explicit Connect tap reaches here; request the permission
+                            // from this user-initiated path and replay Connect once if granted.
+                            pendingConnectAfterPermission = true
+                            requestLocalNetworkPermission()
+                        } else {
+                            // The one post-grant replay still failed: do not prompt again, just
+                            // clear pending and keep the localized failure/settings link visible.
+                            pendingConnectAfterPermission = false
+                        }
+                    }
                 } catch (e: Exception) {
                     statusMessage = failureMessage(null)
                 } finally {
@@ -233,6 +285,34 @@ data object SettingsVpnScreen : SearchableSettings {
             if (uri != null) {
                 importFromFile(uri)
             }
+        }
+
+        val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted: Boolean ->
+            scope.launch {
+                // Best effort: never crash the launcher callback on a refused refresh.
+                runCatching { controller.refreshLocalNetworkPermission() }
+                localNetworkPermissionState = controller.localNetworkPermissionState()
+                if (granted) {
+                    statusMessage = null
+                    if (pendingConnectAfterPermission) {
+                        pendingConnectAfterPermission = false
+                        // Replay the pending connect exactly once; this call may not prompt
+                        // again, so a still-refused endpoint shows the localized failure and the
+                        // Settings link instead of looping back into the permission dialog.
+                        connectNow(allowPermissionRequest = false)
+                    }
+                } else {
+                    // Denial: no tunnel start, clear the pending retry and show the localized
+                    // permission failure (the Settings action stays available in the row).
+                    pendingConnectAfterPermission = false
+                    statusMessage = failureMessage(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED)
+                }
+            }
+        }
+        requestLocalNetworkPermission = {
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
 
         var showPasteDialog by remember { mutableStateOf(false) }
@@ -350,6 +430,22 @@ data object SettingsVpnScreen : SearchableSettings {
                     stringResource(KUNMR.strings.vpn_target_dictionary_audio_summary)
                 ),
         )
+
+        // Local-network access status/actions. Loopback/public endpoints are never gated; the
+        // permission is app-wide and required for LAN tunnel endpoints and direct LAN source URLs.
+        val localNetworkStatus = when {
+            !localNetworkPermissionState.enforced ->
+                stringResource(KUNMR.strings.vpn_local_network_permission_not_required)
+            localNetworkPermissionState.granted ->
+                stringResource(KUNMR.strings.vpn_local_network_permission_granted)
+            else -> stringResource(KUNMR.strings.vpn_local_network_permission_not_granted)
+        }
+        val localNetworkDenied = localNetworkPermissionState.enforced && !localNetworkPermissionState.granted
+        val appDetailsIntent = remember(context) {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }
 
         // --- Dialogs ------------------------------------------------------------------------
 
@@ -719,6 +815,44 @@ data object SettingsVpnScreen : SearchableSettings {
                 title = stringResource(KUNMR.strings.vpn_disconnect),
                 visible = featureEnabled,
                 onClick = { if (canDisconnect) disconnectNow() },
+            ),
+
+            // Android Local Network Protection (API 37+): app-wide and independent of the VPN
+            // master switch, because targetSdk 37 gates ALL app LAN traffic (direct LAN source
+            // URLs too). Always visible so a default-off feature still has an in-app grant path.
+            Preference.PreferenceGroup(
+                title = stringResource(KUNMR.strings.vpn_local_network_permission_title),
+                preferenceItems = buildList {
+                    add(
+                        Preference.PreferenceItem.TextPreference(
+                            title = localNetworkStatus,
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = stringResource(KUNMR.strings.vpn_local_network_permission_summary),
+                        ),
+                    )
+                    if (localNetworkDenied) {
+                        add(
+                            Preference.PreferenceItem.TextPreference(
+                                title = stringResource(KUNMR.strings.vpn_local_network_permission_grant),
+                                onClick = { requestLocalNetworkPermission() },
+                            ),
+                        )
+                        add(
+                            Preference.PreferenceItem.TextPreference(
+                                title = stringResource(KUNMR.strings.vpn_local_network_permission_open_settings),
+                                onClick = { context.startActivityOrToast(appDetailsIntent) },
+                            ),
+                        )
+                    }
+                    add(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = stringResource(KUNMR.strings.vpn_local_network_permission_background_hint),
+                        ),
+                    )
+                },
             ),
 
             // Profiles: encrypted configs are imported, never auto-activated or auto-connected.

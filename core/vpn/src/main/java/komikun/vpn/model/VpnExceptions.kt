@@ -93,6 +93,14 @@ enum class VpnFailure {
 
     /** A profile name is blank or too long. */
     INVALID_PROFILE_NAME,
+
+    /**
+     * Android Local Network Protection (API 37+ with targetSdk 37+) is enforced, the peer
+     * endpoint needs local-network access (local/private/link-local/multicast literal, `.local`
+     * hostname, or a hostname resolving to such an address) and `ACCESS_LOCAL_NETWORK` is not
+     * granted. Non-retryable until the user grants the permission; never falls back to direct.
+     */
+    LOCAL_NETWORK_PERMISSION_REQUIRED,
 }
 
 /** Base class for the feature's typed exceptions; carries the stable [VpnFailure] code. */

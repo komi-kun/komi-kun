@@ -5,7 +5,6 @@ import android.content.Context
 import com.wgtunnel.backend.Backend
 import com.wgtunnel.backend.Tunnel
 import com.wgtunnel.backend.TunnelBackend
-import com.wgtunnel.backend.exception.BackendException
 import com.wgtunnel.backend.model.BackendMode
 import com.wgtunnel.backend.model.ProxyConfig
 import com.wgtunnel.backend.system.NetworkSnapshot
@@ -15,6 +14,9 @@ import komikun.vpn.config.TunnelDnsResolution
 import komikun.vpn.model.VpnConfigException
 import komikun.vpn.model.VpnFailure
 import komikun.vpn.model.VpnRouteException
+import komikun.vpn.policy.LocalNetworkPermissionState
+import komikun.vpn.policy.LocalNetworkPolicy
+import komikun.vpn.policy.LocalNetworkRuntimePolicy
 import komikun.vpn.tunnel.HostResolver
 import komikun.vpn.tunnel.HttpProxyProbe
 import komikun.vpn.tunnel.HttpProxyProbeFailure
@@ -36,6 +38,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The [TunnelRuntime] over the WG Tunnel userspace backend, in PROXY mode: the wg-go engine
@@ -73,6 +76,14 @@ class WgTunnelRuntime(
     private val onRuntimeLost: (generation: Long) -> Unit,
     private val hostResolver: HostResolver = HostResolver.DEFAULT,
     private val httpProxyProbe: HttpProxyProbe = HttpProxyProbe(),
+    /**
+     * Android Local Network Protection probe shared with the manager (through
+     * `AndroidVpnEnvironment`). Default is "not enforced, not granted", i.e. never gated for
+     * older API/targetSdk or tests that do not wire it.
+     */
+    private val localNetworkPermissionState: () -> LocalNetworkPermissionState = {
+        LocalNetworkPermissionState(enforced = false, granted = false)
+    },
 ) : TunnelRuntime {
 
     companion object {
@@ -128,6 +139,14 @@ class WgTunnelRuntime(
     @Volatile
     private var lostNotifiedGeneration: Long = 0L
 
+    /** Generation whose active tunnel needs local-network access; 0 when none does. */
+    @Volatile
+    private var localNetworkRequiredGeneration: Long = 0L
+
+    /** Per-start resolved local-network requirement (single start at a time by manager contract). */
+    @Volatile
+    private var startRequiresLocalNetwork: Boolean = false
+
     private val closed = AtomicBoolean(false)
 
     private val statusObserver: Job = appScope.launch {
@@ -153,77 +172,123 @@ class WgTunnelRuntime(
         generation: Long,
     ) {
         require(generation > 0) { "A tunnel generation must be positive" }
+        localNetworkRequiredGeneration = 0L
+        startRequiresLocalNetwork = false
+        val preResolutionRequired = LocalNetworkPolicy.endpointRequiresLocalNetwork(spec)
+        permissionFailureIfBlocked(preResolutionRequired)?.let { throw it }
         val resolvedSpec = resolvePeerEndpoints(spec)
-        var lastKind: AttemptKind? = null
-        var lastCause: Throwable? = null
-        for (attempt in 1..MAX_START_ATTEMPTS) {
-            // Attempt 1 rotates the credentials (allocating ports on first use); every retry
-            // rotates the ports too, which also rotates credentials.
-            val endpoint = if (attempt == 1) store.rotateCredentials() else store.rotatePorts()
-            try {
-                startAttempt(resolvedSpec, endpoint)
-                // Re-check readiness after the probe: the engine may have died while the HTTP
-                // probe was retrying. Never publish readyGeneration for a non-healthy tunnel.
-                if (!TunnelReadinessPolicy.isReady(backend.status.value.activeTunnels[TUNNEL_ID]?.transportState)) {
-                    throw VpnRouteException(
-                        VpnFailure.TUNNEL_ERROR,
-                        "The local tunnel stopped before becoming ready",
-                    )
+        val localRequired = preResolutionRequired ||
+            LocalNetworkPolicy.endpointRequiresLocalNetwork(resolvedSpec)
+        permissionFailureIfBlocked(localRequired)?.let { throw it }
+        localNetworkRequiredGeneration = if (localRequired) generation else 0L
+        startRequiresLocalNetwork = localRequired
+        var succeeded = false
+        try {
+            var lastKind: AttemptKind? = null
+            var lastCause: Throwable? = null
+            for (attempt in 1..MAX_START_ATTEMPTS) {
+                // Attempt 1 rotates the credentials (allocating ports on first use); every retry
+                // rotates the ports too, which also rotates credentials.
+                val endpoint = if (attempt == 1) store.rotateCredentials() else store.rotatePorts()
+                try {
+                    startAttempt(resolvedSpec, endpoint)
+                    // Re-check readiness after the probe: the engine may have died while the HTTP
+                    // probe was retrying. Never publish readyGeneration for a non-healthy tunnel.
+                    if (!TunnelReadinessPolicy.isReady(backend.status.value.activeTunnels[TUNNEL_ID]?.transportState)) {
+                        throw VpnRouteException(
+                            VpnFailure.TUNNEL_ERROR,
+                            "The local tunnel stopped before becoming ready",
+                        )
+                    }
+                    readyGeneration = generation
+                    lostNotifiedGeneration = 0L
+                    // Close the race with a status emission processed while readyGeneration was 0:
+                    // if the tunnel is already gone, undo readiness and fail the start (the outer
+                    // catch stops the backend).
+                    if (!TunnelReadinessPolicy.isReady(backend.status.value.activeTunnels[TUNNEL_ID]?.transportState)) {
+                        readyGeneration = 0L
+                        throw VpnRouteException(
+                            VpnFailure.TUNNEL_ERROR,
+                            "The local tunnel stopped before becoming ready",
+                        )
+                    }
+                    succeeded = true
+                    return
+                } catch (e: CancellationException) {
+                    stopBackendBestEffort()
+                    throw e
+                } catch (e: RetryableAttemptFailure) {
+                    // Never leave a half-started tunnel behind.
+                    stopBackendBestEffort()
+                    // A local-network target that lost/has no permission must fail with the
+                    // permission failure, never as a retryable port failure. Probe failures
+                    // (loopback proxy/relay/probe) stay with their existing error path.
+                    if (LocalNetworkRuntimePolicy.attemptFailurePermissionRequired(
+                            requiresLocalNetwork = localRequired,
+                            permission = localNetworkPermissionState(),
+                            probeFailure = e.kind == AttemptKind.PROBE,
+                        )
+                    ) {
+                        throw permissionRequiredFailure()
+                    }
+                    lastKind = e.kind
+                    lastCause = e.failureCause
+                } catch (e: VpnRouteException) {
+                    stopBackendBestEffort()
+                    if (e.failure == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED) throw e
+                    if (LocalNetworkRuntimePolicy.attemptFailurePermissionRequired(
+                            requiresLocalNetwork = localRequired,
+                            permission = localNetworkPermissionState(),
+                            probeFailure = e.failure == VpnFailure.PROXY_PROBE_FAILED,
+                        )
+                    ) {
+                        throw permissionRequiredFailure()
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    stopBackendBestEffort()
+                    backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
+                    throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel start failed", e)
                 }
-                readyGeneration = generation
-                lostNotifiedGeneration = 0L
-                // Close the race with a status emission processed while readyGeneration was 0:
-                // if the tunnel is already gone, undo readiness and fail the start (the outer
-                // catch stops the backend).
-                if (!TunnelReadinessPolicy.isReady(backend.status.value.activeTunnels[TUNNEL_ID]?.transportState)) {
-                    readyGeneration = 0L
-                    throw VpnRouteException(
-                        VpnFailure.TUNNEL_ERROR,
-                        "The local tunnel stopped before becoming ready",
-                    )
-                }
-                return
-            } catch (e: CancellationException) {
-                stopBackendBestEffort()
-                throw e
-            } catch (e: RetryableAttemptFailure) {
-                // Never leave a half-started tunnel behind.
-                stopBackendBestEffort()
-                lastKind = e.kind
-                lastCause = e.failureCause
-            } catch (e: VpnRouteException) {
-                stopBackendBestEffort()
-                throw e
-            } catch (e: Exception) {
-                stopBackendBestEffort()
-                throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel start failed", e)
             }
-        }
-        val cause = lastCause
-        throw when (lastKind) {
-            AttemptKind.PORT -> VpnRouteException(
-                VpnFailure.PROXY_PORT_UNAVAILABLE,
-                "Local proxy ports could not be bound",
-                cause,
-            )
+            if (LocalNetworkRuntimePolicy.attemptFailurePermissionRequired(
+                    requiresLocalNetwork = localRequired,
+                    permission = localNetworkPermissionState(),
+                    probeFailure = lastKind == AttemptKind.PROBE,
+                )
+            ) {
+                throw permissionRequiredFailure()
+            }
+            val cause = lastCause
+            throw when (lastKind) {
+                AttemptKind.PORT -> VpnRouteException(
+                    VpnFailure.PROXY_PORT_UNAVAILABLE,
+                    "Local proxy ports could not be bound",
+                    cause,
+                )
 
-            AttemptKind.PROBE -> VpnRouteException(
-                VpnFailure.PROXY_PROBE_FAILED,
-                "Local proxy listener did not pass the HTTP probe",
-                cause,
-            )
+                AttemptKind.PROBE -> VpnRouteException(
+                    VpnFailure.PROXY_PROBE_FAILED,
+                    "Local proxy listener did not pass the HTTP probe",
+                    cause,
+                )
 
-            AttemptKind.STALE -> VpnRouteException(
-                VpnFailure.TUNNEL_ERROR,
-                "A previous local proxy tunnel is still active",
-                cause,
-            )
+                AttemptKind.STALE -> VpnRouteException(
+                    VpnFailure.TUNNEL_ERROR,
+                    "A previous local proxy tunnel is still active",
+                    cause,
+                )
 
-            null -> VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel start failed", cause)
+                null -> VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel start failed", cause)
+            }
+        } finally {
+            startRequiresLocalNetwork = false
+            if (!succeeded) clearLocalNetworkRequired(generation)
         }
     }
 
     override suspend fun stop(generation: Long) {
+        clearLocalNetworkRequired(generation)
         stopInProgress = true
         try {
             withContext(NonCancellable) {
@@ -235,6 +300,15 @@ class WgTunnelRuntime(
         } finally {
             readyGeneration = 0L
             stopInProgress = false
+        }
+    }
+
+    override fun requiresLocalNetwork(generation: Long): Boolean =
+        generation > 0L && localNetworkRequiredGeneration == generation
+
+    private fun clearLocalNetworkRequired(generation: Long) {
+        if (generation <= 0L || localNetworkRequiredGeneration == generation) {
+            localNetworkRequiredGeneration = 0L
         }
     }
 
@@ -253,6 +327,7 @@ class WgTunnelRuntime(
             }
         }
         readyGeneration = 0L
+        localNetworkRequiredGeneration = 0L
         runCatching { networkMonitor.close() }
     }
 
@@ -269,6 +344,7 @@ class WgTunnelRuntime(
         spec: PreparedTunnelSpec,
         endpoint: ProxyEndpoint,
     ) {
+        val localRequired = startRequiresLocalNetwork
         clearStaleTunnel()
         val proxyConfig = ProxyConfig(
             // No unauthenticated SOCKS5 listener: WebView traffic goes through the app-owned
@@ -299,29 +375,56 @@ class WgTunnelRuntime(
         } catch (e: Throwable) {
             // Engine/FGS/runtime-manager exceptions (ForegroundServiceStartNotAllowedException,
             // SecurityException, IllegalStateException, ...) are wrapped; no raw exception escapes
-            // and the caller gets a bounded, secret-free VpnRouteException.
+            // and the caller gets a bounded, secret-free VpnRouteException. A local-network target
+            // without LNP permission maps to the typed permission failure, never a retryable port
+            // failure or generic TUNNEL_ERROR.
+            backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
             throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel engine start failed", e)
         }
         val failure = result.exceptionOrNull()
         if (failure != null) {
-            if (failure.isRetryableStartFailure()) {
+            if (LocalNetworkRuntimePolicy.isRetryableStartFailure(failure)) {
+                // Checked before the port-retry mapping: a missing LNP permission is never a
+                // retryable port failure.
+                backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
                 throw RetryableAttemptFailure(AttemptKind.PORT, failure)
             }
+            backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
             throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel engine start failed", failure)
         }
         val active = backend.status.value.activeTunnels[TUNNEL_ID]
-            ?: throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel engine did not start")
+        if (active == null) {
+            backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
+            throw VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel engine did not start")
+        }
         val activeProxy = (active.mode as? BackendMode.Proxy.Standard)?.proxyConfig
         if (activeProxy != null && activeProxy != proxyConfig) {
             // backend.start is a no-op when a tunnel with this id is already active; never mark a
             // different (stale) tunnel ready. Retry with fresh ports after stopping it.
+            backendPermissionFailureIfBlocked(localRequired)?.let { throw it }
             throw RetryableAttemptFailure(
                 AttemptKind.PORT,
                 VpnRouteException(VpnFailure.PROXY_PORT_UNAVAILABLE, "Local proxy ports were already in use"),
             )
         }
-        awaitReady()
+        awaitReadyWithPermission(localRequired)
         awaitProbe(endpoint)
+    }
+
+    /**
+     * Handshake failure and readiness timeout map to the typed LNP failure when the target is
+     * local and permission is missing/revoked; otherwise the original error is rethrown
+     * unchanged (loopback probe errors stay with [awaitProbe] and are never mapped).
+     */
+    private suspend fun awaitReadyWithPermission(localRequired: Boolean) {
+        try {
+            awaitReady()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            awaitReadyPermissionFailureIfBlocked(localRequired)?.let { throw it }
+            throw e
+        }
     }
 
     private suspend fun clearStaleTunnel() {
@@ -350,11 +453,29 @@ class WgTunnelRuntime(
      */
     private suspend fun resolvePeerEndpoints(spec: PreparedTunnelSpec): PreparedTunnelSpec {
         if (!ConfigProcessor.hasHostnameEndpoints(spec.config)) return spec
+        // Pre-resolution: an mDNS `.local` hostname needs local-network permission before any
+        // resolver is touched. Normal hostnames are deferred to post-resolution classification.
+        val preResolutionPermissionRequired = ConfigProcessor.hostnameEndpointHosts(spec.config).any {
+            LocalNetworkPolicy.hostRequiresPreResolutionPermission(it)
+        }
+        if (preResolutionPermissionRequired && LocalNetworkPolicy.isBlocked(true, localNetworkPermissionState())) {
+            throw permissionRequiredFailure()
+        }
+        // The failing host + cause of the resolver call, for the pure resolver mapping. Loopback
+        // is exempt in LocalNetworkRuntimePolicy.resolverPermissionFailure.
+        val resolverFailure = AtomicReference<Pair<String, Throwable>?>(null)
         val rewritten = try {
             withTimeoutOrNull(HOST_RESOLVE_TIMEOUT_MS) {
                 runInterruptible(Dispatchers.IO) {
                     ConfigProcessor.rewritePeerEndpoints(spec.config) { host ->
-                        hostResolver.resolve(host)
+                        try {
+                            hostResolver.resolve(host)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            resolverFailure.set(host to e)
+                            throw e
+                        }
                     }
                 }
             } ?: throw VpnRouteException(
@@ -362,6 +483,10 @@ class WgTunnelRuntime(
                 "Timed out resolving the peer endpoint hostname",
             )
         } catch (e: VpnConfigException) {
+            val failure = resolverFailure.get()
+            if (failure != null && resolverPermissionFailure(failure.first, failure.second) != null) {
+                throw permissionRequiredFailure()
+            }
             throw VpnRouteException(
                 e.failure,
                 e.message ?: "Could not resolve the peer endpoint hostname",
@@ -371,6 +496,10 @@ class WgTunnelRuntime(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val failure = resolverFailure.get()
+            if (failure != null && resolverPermissionFailure(failure.first, failure.second) != null) {
+                throw permissionRequiredFailure()
+            }
             throw VpnRouteException(
                 VpnFailure.ENDPOINT_RESOLUTION_FAILED,
                 "Could not resolve the peer endpoint hostname",
@@ -378,6 +507,62 @@ class WgTunnelRuntime(
         }
         return spec.copy(config = rewritten)
     }
+
+    /**
+     * Runtime mapping wrapper around [LocalNetworkRuntimePolicy.resolverPermissionFailure]:
+     * loopback hosts are exempt; a local endpoint or a permission-like resolver failure for a
+     * non-loopback hostname maps to the typed LNP permission failure when enforced without the
+     * permission; granted/not-enforced/public-generic failures stay normal resolution failures.
+     */
+    private fun resolverPermissionFailure(host: String, failure: Throwable?): VpnRouteException? =
+        if (LocalNetworkRuntimePolicy.resolverPermissionFailure(
+                host = host,
+                permission = localNetworkPermissionState(),
+                failure = failure,
+            )
+        ) {
+            permissionRequiredFailure()
+        } else {
+            null
+        }
+
+    private fun permissionRequiredFailure(): VpnRouteException =
+        VpnRouteException(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED,
+            LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+        )
+
+    /** Generic local-network gate (pre/post-resolution classification) before starting. */
+    private fun permissionFailureIfBlocked(localRequired: Boolean): VpnRouteException? =
+        if (LocalNetworkPolicy.isBlocked(localRequired, localNetworkPermissionState())) {
+            permissionRequiredFailure()
+        } else {
+            null
+        }
+
+    /** Backend start/attempt failure mapping through the pure runtime policy. */
+    private fun backendPermissionFailureIfBlocked(localRequired: Boolean): VpnRouteException? =
+        if (LocalNetworkRuntimePolicy.backendStartPermissionFailure(
+                requiresLocalNetwork = localRequired,
+                permission = localNetworkPermissionState(),
+            )
+        ) {
+            permissionRequiredFailure()
+        } else {
+            null
+        }
+
+    /** awaitReady/handshake/timeout mapping through the pure runtime policy. */
+    private fun awaitReadyPermissionFailureIfBlocked(localRequired: Boolean): VpnRouteException? =
+        if (LocalNetworkRuntimePolicy.awaitReadyPermissionFailure(
+                requiresLocalNetwork = localRequired,
+                permission = localNetworkPermissionState(),
+            )
+        ) {
+            permissionRequiredFailure()
+        } else {
+            null
+        }
 
     private fun buildTunnel(spec: PreparedTunnelSpec): Tunnel = object : Tunnel {
         override val id: Int = TUNNEL_ID
@@ -463,13 +648,6 @@ class WgTunnelRuntime(
         }
     }
 
-    private fun Throwable.isRetryableStartFailure(): Boolean = when (this) {
-        is BackendException.Socks5PortUnavailable,
-        is BackendException.HttpPortUnavailable,
-        is BackendException.ListenPortUnavailable,
-        is BackendException.InternalError,
-        -> true
-
-        else -> false
-    }
+    private fun Throwable.isRetryableStartFailure(): Boolean =
+        LocalNetworkRuntimePolicy.isRetryableStartFailure(this)
 }

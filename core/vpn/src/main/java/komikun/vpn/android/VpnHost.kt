@@ -15,6 +15,7 @@ import komikun.network.KunSessionLeaseType
 import komikun.network.KunWebViewSession
 import komikun.vpn.model.VpnException
 import komikun.vpn.model.VpnFailure
+import komikun.vpn.policy.LocalNetworkPermissionState
 import komikun.vpn.policy.RouteDecision
 import komikun.vpn.policy.RoutePolicy
 import komikun.vpn.prefs.VpnPreferences
@@ -147,6 +148,9 @@ class VpnHost(
                 managerRef?.let { manager ->
                     appScope.launch { runCatching { manager.onRuntimeLost(generation) } }
                 }
+            },
+            localNetworkPermissionState = {
+                environment.localNetworkPermissionState()
             },
         )
         val managerInstance = VpnTunnelManager(
@@ -468,6 +472,21 @@ class VpnHost(
         }
         return routeDecisionToInfo(decision)
     }
+
+    /**
+     * Re-evaluates Android Local Network Protection for the live tunnel (app resume / returning
+     * from OS settings): a revoked permission retires a local-network tunnel fail-closed to
+     * ERROR; a granted permission clears a prior permission failure so the next request/connect
+     * may retry immediately. Loopback/public tunnels are unaffected.
+     */
+    suspend fun refreshLocalNetworkPermission() {
+        if (closed.get()) return
+        manager.refreshLocalNetworkPermission()
+    }
+
+    /** Current LNP permission state (enforced only on API 37+ and targetSdk 37+). */
+    fun localNetworkPermissionState(): LocalNetworkPermissionState =
+        environment.localNetworkPermissionState()
 
     /** Idempotent teardown: unrouting, observers, WebView driver, manager and runtime. */
     override fun close() {

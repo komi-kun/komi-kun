@@ -83,7 +83,7 @@ class VpnAppWiringTest {
             "setWebRtcMitigation", "sourceWebRtcMitigation", "setSourceWebRtcMitigation",
             "isWebRtcMitigationEnabled", "setDnsOverride",
             "setMtuOverride", "setSystemVpnPolicy", "setOnDemand", "setIdleTimeoutSeconds",
-            "setMinHoldSeconds",
+            "setMinHoldSeconds", "localNetworkPermissionState", "refreshLocalNetworkPermission",
         )
         for (name in functions) {
             controller shouldContainSource """fun\s+$name\s*\("""
@@ -97,6 +97,7 @@ class VpnAppWiringTest {
             "setDnsOverride",
             "setMtuOverride",
             "setSystemVpnPolicy",
+            "refreshLocalNetworkPermission",
         )) {
             controller shouldContainSource """suspend\s+fun\s+$name\s*\("""
             // UI calls from rememberCoroutineScope() (Main): every suspend manager/repository
@@ -108,6 +109,20 @@ class VpnAppWiringTest {
         }
         controller shouldContainSource """import\s+kotlinx\.coroutines\.NonCancellable"""
         controller shouldNotContainSource """withContext\(Dispatchers\.IO\)"""
+
+        // Local Network Protection state is read non-suspendingly from the host and refreshed
+        // off the main thread under NonCancellable; the refresh is best effort (a long transition
+        // can refuse it) and the controller never prompts or logs by itself.
+        controller shouldContainSource
+            """fun\s+localNetworkPermissionState\(\):\s*LocalNetworkPermissionState\s*=\s*host\.localNetworkPermissionState\(\)"""
+        val refreshLocalNetwork = functionBody(controller, "suspend fun refreshLocalNetworkPermission()")
+        refreshLocalNetwork shouldContainSource """withContext\(Dispatchers\.IO \+ NonCancellable\)"""
+        refreshLocalNetwork shouldContainSource """host\.refreshLocalNetworkPermission\(\)"""
+        refreshLocalNetwork shouldContainSource """catch\s*\(_:\s*VpnException\)|catch\s*\(_:\s*Exception\)|runCatching"""
+        refreshLocalNetwork shouldNotContainSource
+            """\be\.message\b|\b(Log\.|logcat\(|xLogE\(|xLog\(|println\()"""
+        controller shouldNotContainSource
+            """RequestPermission|rememberLauncherForActivityResult|ACCESS_LOCAL_NETWORK"""
 
         // No system-consent / foreign-VPN / VPN-service flow survives from the TUN era.
         controller shouldNotContainSource
@@ -286,6 +301,15 @@ class VpnAppWiringTest {
         check("android.permission.BIND_VPN_SERVICE" !in permissions) {
             "the app must not declare BIND_VPN_SERVICE"
         }
+        // Android 17+ Local Network Protection: the app explicitly owns ACCESS_LOCAL_NETWORK
+        // (LAN peer endpoints / direct LAN source URLs). Loopback is exempt, so the loopback
+        // interface permission must never be declared.
+        check("android.permission.ACCESS_LOCAL_NETWORK" in permissions) {
+            "the manifest must explicitly declare ACCESS_LOCAL_NETWORK for API 37 LNP"
+        }
+        check("android.permission.USE_LOOPBACK_INTERFACE" !in permissions) {
+            "loopback is exempt from LNP; USE_LOOPBACK_INTERFACE must not be declared"
+        }
 
         val application = document.getElementsByTagName("application").item(0) as Element
         val serviceNodes = application.getElementsByTagName("service")
@@ -317,6 +341,12 @@ class VpnAppWiringTest {
 
     @Test
     fun `the build declares the vpn module and the removed TUN-era keep rules are gone`() {
+        // Target SDK 37 is the other half of the LNP enforcement decision (LocalNetworkPolicy
+        // requires both platform API >= 37 and targetSdk >= 37).
+        val androidConfig = File("../buildSrc/src/main/kotlin/mihon/buildlogic/AndroidConfig.kt").readText()
+        androidConfig shouldContainSource """const\s+val\s+TARGET_SDK\s*=\s*37\b"""
+        androidConfig shouldNotContainSource """const\s+val\s+TARGET_SDK\s*=\s*36\b"""
+
         val proguard = File("proguard-rules.pro").readText()
         // libwg-go / GoBackend are gone; WG Tunnel's AAR ships its own consumer ProGuard rules.
         proguard shouldNotContainSource

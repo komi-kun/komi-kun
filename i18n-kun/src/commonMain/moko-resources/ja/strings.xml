@@ -451,6 +451,7 @@
     <string name="vpn_failure_profile_storage">プロファイルの保存に失敗しました</string>
     <string name="vpn_failure_invalid_profile_name">プロファイル名が空白か長すぎます</string>
     <string name="vpn_failure_generic">VPNは操作を完了できませんでした</string>
+    <string name="vpn_failure_local_network_permission_required">ローカルネットワーク上のVPNピアエンドポイントに接続するにはローカルネットワークへのアクセス許可が必要です。設定で「近くのデバイス」の許可を付与してから、もう一度接続してください。</string>
     <string name="vpn_profiles_title">プロファイル</string>
     <string name="vpn_profiles_none">まだプロファイルがインポートされていません</string>
     <string name="vpn_profile_active">アクティブ</string>
@@ -483,6 +484,14 @@
     <string name="vpn_dns_override_summary">カンマまたはスペース区切りの数値IPアドレス - 空の場合、プロファイルのDNSを使用します</string>
     <string name="vpn_dns_invalid">数値IPアドレスをカンマまたはスペースで入力してください</string>
     <string name="vpn_network_info">DNSの優先順位: (1) この数値オーバーライド、(2) 設定で選択したアプリのDoHプロバイダー（トンネル内ではトンネルDoH経由で使用。プロファイルの検索ドメインは適用されず、DoQは非対応）、(3) プロファイルの数値DNSサーバーとその検索ドメイン。いずれもなければトンネルは起動を拒否します（フェイルクローズ、システムDNSへのフォールバックなし）。直接通信は既存のアプリDoH/システムDNSの動作を維持します。DNSまたはMTUを変更すると有効なトンネルを再起動し、進行中のトンネル指定呼び出しを中断します。ピアエンドポイントのホスト名はトンネル起動前に下層ネットワークで解決されます - 数値実IPのエンドポイントを推奨します。</string>
+    <string name="vpn_local_network_permission_title">ローカルネットワークアクセス</string>
+    <string name="vpn_local_network_permission_summary">Android 17以降（API 37）ではローカルネットワークへのアクセスに「近くのデバイス」の許可が必要です。この許可はアプリ全体に適用され、LAN上のトンネルピアエンドポイント（ルーター、NAS、LANのIPアドレス、.local名、ローカルアドレスに解決されるホスト名）と直接LANソースURLに必要です。ループバックとパブリックのエンドポイントには不要です。バックグラウンドやオンデマンドの開始はプロンプトを出さずにフェイルクローズします。</string>
+    <string name="vpn_local_network_permission_granted">許可済み</string>
+    <string name="vpn_local_network_permission_not_granted">未許可 - ローカルネットワークのエンドポイントと直接LANソースURLに必要です</string>
+    <string name="vpn_local_network_permission_not_required">このAndroidバージョンまたはターゲットでは不要です</string>
+    <string name="vpn_local_network_permission_grant">許可をリクエスト</string>
+    <string name="vpn_local_network_permission_open_settings">アプリの設定を開く</string>
+    <string name="vpn_local_network_permission_background_hint">許可は「接続」または「許可をリクエスト」をタップしたときのみ要求されます。バックグラウンドやオンデマンドの開始はプロンプトを出さずにフェイルクローズします。拒否した場合はAndroidの設定で「近くのデバイス」を許可してから、もう一度接続してください。</string>
     <string name="vpn_mtu_override">MTUオーバーライド</string>
     <string name="vpn_mtu_override_summary">0はデフォルトのMTUを使用 - 範囲は %1$d から %2$d</string>
     <string name="vpn_mtu_invalid">MTUは0（デフォルト）または %1$d から %2$d の間である必要があります</string>

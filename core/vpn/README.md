@@ -7,7 +7,8 @@ userspace backend. The WireGuard protocol stack runs inside the app process and 
 single authenticated **loopback HTTP proxy** that the app's own OkHttp clients use directly and
 WebViews reach through the loopback HTTP relay. There is **no OS-level VPN slot of any kind**: no
 Android `VpnService`, no TUN interface, no `bindProcessToNetwork`, no system VPN consent and no
-root.
+root. The app targets SDK 37 and implements Android 17 (API 37) **Local Network Protection
+(LNP)** for its underlay peer endpoints (see [Local Network Protection](#local-network-protection-api-37-lnp)).
 
 This module is **Apache-2.0** (see `NOTICE` in this directory for the third-party split and
 `docs/design/vpn.md` for the feature-level design). It must never depend on `:core:ocr` or
@@ -24,7 +25,7 @@ checksum manifest, no NDK/Go build:
 | `com.wgtunnel:parser:1.14.9` | Authoritative wg-quick / Amnezia config model (`Config`, sections, `Config.parseQuickString`). JVM jar. | `b3d9eaf5…7c5a8` |
 | `com.wgtunnel:backend:1.14.9` | Core KMP userspace backend (tunnel state machine; transitively pulls `backend-android` and `hevtunnel`). | `245602ab…6e35e` |
 | `com.wgtunnel:backend-android-jni:1.14.9` | Android JNI backend (AAR): the Go-based userspace engine (`libam-go.so`, `libam-quick.so`, `libam.so`). | `3e950d9e…ca57` |
-| `com.wgtunnel:backend-android:1.14.9` (transitive) | Core Android library wrapper (its AAR carries the WG Tunnel `TunnelService`, `VpnService` and `VpnCompanionService`; the app manifest removes the two `VpnService` components). | `bf9419d7…99b7` |
+| `com.wgtunnel:backend-android:1.14.9` (transitive) | Core Android library wrapper (its AAR carries the WG Tunnel `TunnelService`, `VpnService` and `VpnCompanionService`; the app manifest removes the two `VpnService` components and declares `ACCESS_LOCAL_NETWORK` explicitly for API 37 LNP; no `USE_LOOPBACK_INTERFACE`). | `bf9419d7…99b7` |
 | `com.wgtunnel:hevtunnel:1.14.9` (transitive) | hev-socks5-tunnel JNI bindings (AAR ships `libhev-socks5-tunnel.so`). | `97e19bb5…097a` |
 
 The exact values are in `gradle/libs.versions.toml` (`wgtunnel = "1.14.9"`; that version pin is
@@ -37,12 +38,12 @@ three.
 
 | Path | Contents |
 |------|----------|
-| `src/main/java/komikun/vpn/{model,prefs,config,profile,policy}/` | Pure Kotlin foundation (no Android classes): typed `VpnFailure` codes/exceptions, `VpnPreferences` + `SourceVpnMode` (`USE_VPN`/`DIRECT`) + `SourceWebRtcMitigation` (`INHERIT`/`ENABLED`/`DISABLED`), `ConfigProcessor`/`PreparedTunnelSpec`/`TunnelDnsResolution`, `DohProviderCatalog`, `VpnProfileRepository` + `ProfilePayloadFraming`, `RoutePolicy`/`RouteDecision`/`SystemVpnPolicy`. |
-| `src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager` (single-tunnel state machine, leases, backoff/circuit/idle), `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpoint`/`ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
+| `src/main/java/komikun/vpn/{model,prefs,config,profile,policy}/` | Pure Kotlin foundation (no Android classes): typed `VpnFailure` codes/exceptions, `VpnPreferences` + `SourceVpnMode` (`USE_VPN`/`DIRECT`) + `SourceWebRtcMitigation` (`INHERIT`/`ENABLED`/`DISABLED`), `ConfigProcessor`/`PreparedTunnelSpec`/`TunnelDnsResolution`, `DohProviderCatalog`, `VpnProfileRepository` + `ProfilePayloadFraming`, `RoutePolicy`/`RouteDecision`/`SystemVpnPolicy`, `LocalNetworkPolicy` (pure API 37 LNP classification/loopback exemption/enforcement decision: `LocalNetworkPermissionState`, `LocalNetworkAccess`, `LocalNetworkHostKind`), `LocalNetworkRuntimePolicy` (pure resolver/backend/attempt/awaitReady/runtime-loss permission-failure mapping). |
+| `src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager` (single-tunnel state machine, leases, backoff/circuit/idle, LNP pre-start/refresh/revocation), `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpoint`/`ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
 | `src/main/java/komikun/vpn/routing/` | Pure routing layer: `KunRoutingGateway`, `KunRoutedClientFactory`, `ClientRouteSnapshotPolicy`, `KunTunnelLeaseInterceptor`, `KunDirectRouteGuardInterceptor`, `LoopbackProxyAuthenticator`, `RoutingTokenPolicy`, `RequestRouteTag`, `ResponseBodyRelease`, `EndpointNetworkRestartPolicy`, `WebViewProxySessionManager` (owns the relay lifecycle). |
 | `src/main/java/komikun/vpn/relay/` | `LoopbackHttpRelay`: app-owned loopback-only HTTP relay for tunneled WebViews (`WebViewProxyRelay`): ephemeral `127.0.0.1` bind, strips caller proxy auth/injects tunnel Basic credentials, forwards CONNECT and absolute-form HTTP with streaming/Upgrade splice, fails closed 502. |
-| `src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + process-wide `KunNetworkRoutingProvider`, owns `LoopbackHttpRelay`), `WgTunnelRuntime` (`TunnelRuntime` over `com.wgtunnel.backend.Backend`/`TunnelBackend`, HTTP-only `ProxyConfig`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidKeyStoreProfileCipher`, `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver` (the only `ProxyController` caller), `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
-| `src/test/kotlin/komikun/vpn/**` | JVM unit tests for the pure layers. |
+| `src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + process-wide `KunNetworkRoutingProvider`, owns `LoopbackHttpRelay`), `WgTunnelRuntime` (`TunnelRuntime` over `com.wgtunnel.backend.Backend`/`TunnelBackend`, HTTP-only `ProxyConfig`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidLocalNetworkPermission` (`ACCESS_LOCAL_NETWORK` probe; API/target < 37 never gated; probe exception fail-closed), `AndroidKeyStoreProfileCipher`, `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver` (the only `ProxyController` caller), `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
+| `src/test/kotlin/komikun/vpn/**` | JVM unit tests for the pure layers plus LNP policy/probe/wiring guards. |
 
 The only bridge to the rest of the app is `komikun.network.KunNetworkRouting` in `:core:common`
 (a GPL-free seam file, Apache-2.0): scopes `Source(sourceId)`, `AppDefault` and
@@ -89,6 +90,81 @@ the `KunWebViewSession` API. It is a no-op until the app installs the `VpnHost` 
   `noBackupFilesDir/vpn/profiles/<uuid>.bin` through `AndroidProfileBlobStorage` (atomic temp+
   rename, id regex, no backup). Metadata JSON lives in `pref_vpn_profiles`. An undecryptable blob
   fails `PROFILE_UNDECRYPTABLE` / `isReadable=false` but stays listed and deletable.
+
+## Local Network Protection (API 37 LNP)
+
+Android 17 (API 37) gates underlay accesses to local-network destinations behind the runtime
+`ACCESS_LOCAL_NETWORK` (`dangerous`) permission when the app targets API 37+. This app targets
+**SDK 37** (`AndroidConfig.TARGET_SDK = 37`) and explicitly declares `ACCESS_LOCAL_NETWORK` in
+`app/src/main/AndroidManifest.xml` (the WG Tunnel AAR also merges it; declared explicitly so the
+app manifest owns the requirement). It does **not** declare `USE_LOOPBACK_INTERFACE`: loopback is
+exempt and never gated, so the loopback proxy, relay and probe never need it.
+
+- **Enforcement:** `LocalNetworkPolicy.isEnforced(platformSdk, targetSdk)` is true only when
+  **both** platformSdk >= 37 **and** targetSdk >= 37. On older API/target the state is
+  `LocalNetworkPermissionState(enforced=false, granted=false)`, access is always allowed, and the
+  permission is never queried or prompted. `AndroidLocalNetworkPermission` reads
+  `Build.VERSION.SDK_INT`/`applicationInfo.targetSdkVersion` and checks
+  `ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK)`; a probe
+  exception fails closed (`granted=false`). `AndroidVpnEnvironment.localNetworkPermissionState()`
+  exposes it (the `VpnEnvironment` default is `enforced=false, granted=false`).
+- **Pure classification (`LocalNetworkPolicy.classifyHost`, no DNS):** loopback is exempt and
+  checked first — IPv4 `127.0.0.0/8`, IPv6 `::1`, IPv4-mapped loopback (`::ffff:127.0.0.0/104`),
+  `localhost` / `*.localhost` (case-insensitive, optional trailing dot) → `NOT_REQUIRED`. Public
+  literals (global unicast IPv4/IPv6, e.g. `192.0.2.1`) → `NOT_REQUIRED`. Local literals require
+  permission: RFC1918 `10/8`, `172.16/12`, `192.168/16`; `169.254/16`; CGNAT `100.64/10`;
+  multicast `224/4`; `255.255.255.255`; unspecified `0.0.0.0`/`::` (conservatively local); IPv6
+  `fe80::/10`, ULA `fc00::/7`, multicast `ff00::/8`; IPv4-mapped IPv6 classified by the mapped
+  IPv4 rules. `.local` mDNS hostnames require permission **before any resolver call**
+  (`hostRequiresPreResolutionPermission`); any other hostname is deferred to post-resolution
+  classification (a resolved local literal requires permission, a public result does not).
+  Malformed IP-like literals never throw and never classify public/loopback (deferred hostname
+  path); an ambiguous leading-zero dotted-quad (`012.0.0.1`) is conservatively `LOCAL_LITERAL`
+  requiring permission when enforced. `decide` returns
+  `NOT_REQUIRED`/`ALLOWED`/`PERMISSION_REQUIRED`; `isBlocked` is true only for
+  `PERMISSION_REQUIRED`. The separate pure `LocalNetworkRuntimePolicy` maps resolver failures
+  (loopback checked first; local/`.local`/permission-like), backend-start/attempt failures (before
+  retry; probe failures never mapped), awaitReady handshake/readiness/timeout and runtime-loss
+  failures to the typed permission failure only when a local-network target is enforced and
+  ungranted (`LocalNetworkRuntimePolicyTest`).
+- **Gates:** `VpnTunnelManager` checks the prepared endpoint after `loadPreparedConfig` and
+  **before** `STARTING`/`runtime.start`: a local literal or `.local` endpoint while enforced and
+  ungranted records `ERROR`/`lastFailureCode=LOCAL_NETWORK_PERMISSION_REQUIRED` and throws typed
+  `VpnRouteException(LOCAL_NETWORK_PERMISSION_REQUIRED)` (static secret-free message
+  `LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE`, no endpoint/key/credential material).
+  `WgTunnelRuntime.start` checks `.local` pre-resolution before `hostResolver` (no DNS query),
+  then classifies resolved endpoints post-resolution before attempts; backend-start, handshake,
+  readiness-timeout and runtime-loss failures for a local-required target while permission is
+  missing/revoked map through `LocalNetworkRuntimePolicy` to the typed non-retryable
+  `LOCAL_NETWORK_PERMISSION_REQUIRED` (resolver
+  permission-like failures on non-loopback hosts map similarly; loopback targets and loopback
+  proxy-probe errors stay unchanged). `VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED` records
+  `ERROR` **without** charging backoff/circuit counters, so a grant allows an immediate retry.
+- **No background prompt:** background/on-demand starts fail closed typed with no OS dialog; only
+  `SettingsVpnScreen`'s user-initiated Connect hitting the typed failure or its Request action
+  launches `ActivityResultContracts.RequestPermission(ACCESS_LOCAL_NETWORK)`. The pending Connect
+  is `rememberSaveable` and replayed exactly once on grant (`connectNow(allowPermissionRequest =
+  false)`); a still-failing replay does not re-prompt and keeps the localized failure + Settings
+  link visible; a denial clears it and shows the localized failure. The local-network access
+  group is **always visible even while the VPN master switch is off** (the permission is app-wide
+  for direct LAN source URLs too) and is separate from the feature-gated network group: it shows
+  not-required/granted/not-granted status, a summary/background hint, a Request action and an
+  `ACTION_APPLICATION_DETAILS_SETTINGS` package-URI link. `onResume`/launcher refresh is
+  best-effort: `VpnController.refreshLocalNetworkPermission()` swallows `VpnException`/other
+  failures and the UI wraps both call sites in `runCatching` and still re-reads state, so a
+  refused transition (`TUNNEL_SWITCHING`) never crashes Compose.
+- **Revocation/regrant:** `refreshLocalNetworkPermission()` (manager/host/controller on IO +
+  NonCancellable, never prompts) retires a live local-network tunnel fail-closed to
+  `ERROR`/`LOCAL_NETWORK_PERMISSION_REQUIRED` on revocation (handles cancelled, leases released,
+  runtime stopped, relay/session invalid, no direct fallback, no auto-restart) and clears a prior
+  permission-failure `ERROR` to `IDLE`/`lastFailureCode=null` on grant. Loopback/public tunnels
+  and API/target < 37 are unaffected.
+- **Strings:** `KUNMR` in `i18n-kun` base + ja/ko/zh-rCN/zh-rTW
+  (`vpn_failure_local_network_permission_required`, `vpn_local_network_permission_*`); `VpnUiStrings`
+  maps the failure code exhaustively.
+- **Play Console:** apps targeting API 37+ that use `ACCESS_LOCAL_NETWORK` must complete the Play
+  Console **Local Network declaration** (deadline **August 2027**); this is an out-of-repo console
+  action for the release owner.
 
 ## Routing model (OkHttp)
 
@@ -326,18 +402,32 @@ the `KunWebViewSession` API. It is a no-op until the app installs the `VpnHost` 
 
 The JVM suites cover `ConfigProcessorTest`, `DohProviderCatalogTest`, `VpnProfileRepositoryTest`,
 `ProfilePayloadFramingTest`, `VpnPreferencesTest` (incl. global/per-source WebRTC mitigation
-defaults and override resolution), `RoutePolicyTest`, `VpnTunnelManagerTest`,
+defaults and override resolution), `RoutePolicyTest`, `LocalNetworkPolicyTest` (LNP ranges,
+loopback exemption, malformed literals rejected safely, ambiguous leading-zero dotted-quads
+conservatively local, `.local` pre-resolution, deferred hostname post-resolution,
+platform+target enforcement), `LocalNetworkRuntimePolicyTest` (pure resolver/backend/attempt/
+awaitReady/runtime-loss mapping, loopback exemption, probe failures unmapped, enforced+ungranted
+only), `VpnTunnelManagerTest` (incl. LNP pre-start gate,
+`refreshLocalNetworkPermission()` revocation/grant and runtime-loss mapping),
 `LeaseRegistryTest`, `TunnelReadinessPolicyTest`, `ProxyEndpointStoreTest` (single HTTP port),
 `HttpProxyProbeTest`, `LoopbackHttpRelayTest`, `KunRoutedClientFactoryTest`,
 `ClientRouteSnapshotPolicyTest`, `LoopbackProxyAuthenticatorTest`, `RoutingTokenPolicyTest`,
-`KunTunnelLeaseInterceptorTest`, `EndpointNetworkRestartPolicyTest` and
-`WebViewProxySessionManagerTest` (refcount + relay lifecycle). Seam/app wiring and backup
-exclusion live in `:core:common` (`KunNetworkRoutingTest`, `KunScopedClientCacheTest`) and
+`KunTunnelLeaseInterceptorTest`, `EndpointNetworkRestartPolicyTest`,
+`WebViewProxySessionManagerTest` (refcount + relay lifecycle), `AndroidLocalNetworkPermissionTest`
+(platform/target/grant matrix, fail-closed probe) and `LocalNetworkProtectionWiringTest`
+(canonical core call-site/order guard: manager pre-start gate before STARTING/`runtime.start`,
+`.local` pre-resolution before resolver, resolved-literal gate before attempts, backend/awaitReady/
+attempt mapping order, single `awaitReadyWithPermission` path, loopback-first and loopback relay/
+driver/endpoint/probe LNP-free, host/environment forwarding). Seam/app wiring and
+backup exclusion live in `:core:common` (`KunNetworkRoutingTest`, `KunScopedClientCacheTest`) and
 `app/src/test/java/komikun/vpn/` (`NetworkEgressWiringTest`, `VpnAppWiringTest`,
 `VpnTargetsAndClientsWiringTest`, `VpnBackupExclusionTest`, `VpnUiWiringTest`,
-`VpnWebRtcMitigationTest`).
+`VpnWebRtcMitigationTest`, app-specific `VpnLocalNetworkWiringTest` — manifest/`targetSdk`, no
+app-side re-classification, no background/interceptor prompt, controller state/best-effort
+refresh, always-visible screen group, status/Request/Settings-link/launcher, `rememberSaveable`
+pending-Connect single replay; overlapping core invariants are deduped to the core test).
 
-**Device validation (2026-12-20, three runs + post-fix re-run):** the first run on a disposable API
+**Device validation (2026-12-20, four runs + post-fix re-run + post-review LNP rerun):** the first run on a disposable API
 35 x86_64 emulator plus a WireGuard container lab (temporary uncommitted instrumentation harness,
 deleted) passed 9/9 + 1/1 tests plus a live `am force-stop` check, fixed the AndroidKeyStore cipher
 (`KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)`), and found the
@@ -357,7 +447,8 @@ saw no direct request with tunnel down/dead relay; `acquireWebViewSession` after
 `rerun-sentinel-excerpt.jsonl`; prior second-run logs remain as `final-result.txt`,
 `final-http-excerpt.jsonl`, `final-sentinel-excerpt.jsonl` and the pre-rerun lab server logs are
 archived under `archive-before-rerun/` (`http.log.before-rerun`, `sentinel.log.before-rerun`).
-Third run (API 37 / Android 17 16 KB-page `google_apis_playstore_ps16k` x86_64 AVD
+Third run (API 37 / Android 17 16 KB-page `google_apis_playstore_ps16k` x86_64 AVD,
+app targetSdk 36 historical:
 `vpnlab-api37`, build `CE2A.260420.050`, non-root Play Store image; `getconf PAGE_SIZE=16384`,
 props 16384/16384, cmdline `page_shift=14`; WebView `145.0.7632.218`; `vpn-lab-api37` lab tunnel
 client `10.77.0.2`, server `10.77.0.1`, tunnel-only endpoints `10.77.0.81`, sentinel
@@ -365,9 +456,12 @@ client `10.77.0.2`, server `10.77.0.1`, tunnel-only endpoints `10.77.0.81`, sent
 checks PASS** (run 1 had 42 pass / 18 harness-script failures fixed in the harness) and cold
 install/launch passed with no FATAL/UnsatisfiedLink/dlopen/CANNOT LINK/linker errors;
 `zipalign -c -P 16 -v 4` Verification successful, all x86_64/arm64-v8a native libs
-Stored/uncompressed, every `PT_LOAD` `p_align=0x4000`, `extractNativeLibs=false`, and
-`libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset (`libam.so`/`libam-quick.so`/
-`libhev-socks5-tunnel.so` are packaged/aligned but not loaded in proxy mode). Merged manifest has
+Stored/uncompressed, every `PT_LOAD` `p_align=0x4000`, `extractNativeLibs=false` (final-APK
+static evidence `/tmp/opencode/vpn-lab-lnp/logs/lnp-static-16kb.txt`: x86_64 and arm64-v8a APKs,
+20 `.so` per ABI, 16 KB-aligned data offsets, `PT_LOAD` `p_align=0x4000`), and
+`libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset (runtime cold-launch logcat maps
+only `libam-go.so` on the x86_64 emulator; `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so`
+are statically packaged/aligned but not loaded in proxy mode). Merged manifest has
 `FOREGROUND_SERVICE_SPECIAL_USE`, `ACCESS_LOCAL_NETWORK` (from AAR) and no
 `VpnService`/`BIND_VPN_SERVICE`. Tunnel UP; raw proxy 200 remote `10.77.0.2`/unauth 407;
 HTTP/HTTPS hostname and IP-literal markers (strict TLS on HTTPS); ServiceWorker `https://sw.test/`
@@ -387,26 +481,98 @@ profile switch LabA→LabB held raw WebView session fails closed until re-acquir
 Disconnect broadcast → DOWN; FGS notification proxy id `0x5611` (`22033`, API 35 observed
 `0x5610`), channel `komikun_vpn`, title `Local tunnel`; `POST_NOTIFICATIONS` denied on fresh
 install/granted for the check; `ACCESS_LOCAL_NETWORK` declared but `granted=false`/appop
-`ignore`, no prompt/denial observed while app targetSdk 36 (targeting API 37 local-network
-runtime flow not tested); API 37 differences: CertInstaller redirects CA install to Settings,
-proxy-mode notification id `0x5611` (`22033`, API 35 observed `0x5610`).
+`ignore`, no prompt/denial observed while app targetSdk 36 (historical; the API 37 LNP flow was
+tested in the fourth run below); API 37 differences: CertInstaller redirects CA install to
+Settings, proxy-mode notification id `0x5611` (`22033`, API 35 observed `0x5610`).
 Evidence logs: `/tmp/opencode/vpn-lab-api37/logs/api37-*` (`api37-summary.txt`,
 `api37-result-run2.txt`, `api37-harness-run2.txt`, `api37-logcat-run2.txt`,
 `api37-cold-launch-logcat.txt`, `api37-device-info.txt`, `api37-merged-manifest-snippet.txt`,
 `api37-ca-trust-notes.txt`, `api37-http-summary.txt`, `api37-sentinel-summary.txt`).
-Still unvalidated: arm64/physical device (x86_64 emulators only; arm64/physical 16 KB
-unvalidated), runtime loading of `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` (static
-16 KB alignment verified; only `libam-go.so` mapped in proxy mode), API 37 local-network runtime
-protection when targeting API 37 (app targetSdk 36; permission declared, `granted=false`/appop
-`ignore`, no prompt/denial observed), CA install on non-root API 37 requiring Settings UI, real
-Cloudflare + real extension, SW-global `WebTransport` constructor shadowing (document-start does
-not run in SW globals; blob worker matched ON undefined/OFF function on API 37; network
-WebTransport still blocked by HTTP-only proxy), SharedWorker (absent in WebView 124/145),
-system-VPN coexistence, full sync/background, Android 14/16 FGS/DND, secondary process, app UI
-screens and actual WebTransport traffic beyond constructor probing, STUN/QUIC/UDP captures beyond
-the first run, port rotation on API 37 (see `docs/design/vpn.md` §16). The unit tests are JVM-only
-and never load the Android-ABI `.so`s or run a real WebView/engine on their own; the v1 matrix
-remains the merge checklist, not a full device pass.
+Fourth run (targetSdk 37 LNP build on the API 37 / Android 17 16 KB x86_64 emulator + disposable
+WireGuard lab; host-side gates passed in `/tmp/opencode/vpn-lab-lnp/logs/lnp-host-gates.txt` —
+`BUILD SUCCESSFUL`, spotless, `:core:vpn` 336 tests, `:core:common` 62, `:app` 1675/1 skipped,
+compileDebugKotlin, assembleDebug, `verifyGplFree`, clean `git diff --check`; host gates are
+separate from device logs): fresh install `versionCode=83 minSdk=26 targetSdk=37`,
+`ACCESS_LOCAL_NETWORK` runtime permission `prot=dangerous`/`granted=false`, no
+`USE_LOOPBACK_INTERFACE`, no `VpnService`/`BIND_VPN_SERVICE`, APK manifest `targetSdkVersion=37` +
+`ACCESS_LOCAL_NETWORK`, only `TunnelService` specialUse `0x40000000`, cold launch MainActivity
+~2.5 s with no FATAL/linker/16 KB errors, `libam-go.so` mapped from `base.apk` at a 16 KB offset
+(runtime logcat maps only `libam-go.so` on x86_64; `libam.so`/`libam-quick.so`/
+`libhev-socks5-tunnel.so` statically packaged/aligned but not mapped in proxy mode; final-APK
+static evidence `lnp-static-16kb.txt`: x86_64 and arm64-v8a APKs, 20 `.so` per ABI, 16 KB-aligned
+data offsets, `PT_LOAD` `p_align=0x4000`), no launch prompt, FGS specialUse notification active
+(id `22033`/`0x5611`, channel `komikun_vpn`, types `0x40000000`). Ungranted
+`LocalNetworkPermissionState(enforced=true, granted=false)`: manual connect to LAN endpoint
+`10.55.6.158` → `VpnRouteException LOCAL_NETWORK_PERMISSION_REQUIRED`, `ERROR`/`lastFailureCode`
+same, exact static message (no endpoint/key/credential leak), no WG handshake, no sentinel/direct
+hit; on-demand `acquireSessionLease` → `KunRouteException LOCAL_NETWORK_PERMISSION_REQUIRED`;
+routed OkHttp failed the same before connect with no sentinel hit; `.local` (`peer.local`) failed
+the same typed failure before any DNS query; loopback `127.0.0.1` IPv4/IPv6 `ServerSocket`/`Socket`
+worked ungranted; public endpoint `192.0.2.1:51820` (TEST-NET) ungranted → `TUNNEL_ERROR`
+handshake timeout (~5.3 s), not a permission error; no dialog during connect/on-demand. Permission
+flow via a temporary standalone test Activity using `ActivityResultContracts.RequestPermission`
+(removed): API 37 `com.google.android.permissioncontroller` dialog "Allow app.komikun.dev.test to
+find, connect to, and determine the relative position of nearby devices?" — Deny left the test
+package `app.komikun.dev.test` permission `granted=false`, Allow set it `granted=true` (the dialog
+run did not attempt or observe a tunnel start; app ungranted fail-closed is verified separately in
+the ungranted harness); Settings link `ACTION_APPLICATION_DETAILS_SETTINGS` with
+`package:app.komikun.dev` resolved to
+`com.android.settings/.applications.InstalledAppDetails`; real `SettingsVpnScreen` Compose UI
+navigation was **not** device-driven (source wiring tests + test Activity + intent resolution).
+Granted: LabA connect → `TunnelPhase.UP` generation 1, WG latest-handshake nonzero; tunneled OkHttp
+`http://10.88.0.81/echo` and `http://webview.test/echo` → 200 remote `10.88.0.2` (WG proxy DNS
+resolved `webview.test` via `10.88.0.53`); WebView session `usesProxy`/`isValid`, loopback relay
+`127.0.0.1:43209` raw proxy request → 200 remote `10.88.0.2`, relay closed; no sentinel leak.
+**`.local` granted partial/lab blocker:** failed before the tunnel with
+`ENDPOINT_RESOLUTION_FAILED: Timed out resolving the peer endpoint hostname` (not LNP); direct
+harness resolution `peer.ddns.test` 19 ms / `public.test` 15 ms, `peer.local` 21425 ms (Android
+mDNS attempts + repeated AAAA forwarding with no NODATA) vs app 10 s `HOST_RESOLVE_TIMEOUT_MS`;
+pre-resolution LNP gate verified ungranted (no DNS query) — granted `.local` end-to-end remains
+unvalidated for lab DNS/Android-resolver timing, not a permission failure. Revocation: real
+`adb shell pm revoke ... ACCESS_LOCAL_NETWORK` while UP caused Android to kill the app process
+(`ActivityManager: Killing ... permissions revoked`; no app FATAL/SecurityException, no sentinel
+hit, tunnel/relay died with process — fail-closed); in-process probe-swap revocation after
+`refreshLocalNetworkPermission()` → `ERROR`/`LOCAL_NETWORK_PERMISSION_REQUIRED` with exact
+message, relay null, session invalid, old relay port refuses, routed request and new WebView
+acquire failing typed, no sentinel hit; restore granted → `IDLE`/`lastFailureCode=null`,
+reconnect `UP`, traffic `10.88.0.2`; after a real revoke a fresh process was `IDLE`, connect
+failed permission `ERROR`, `pm grant` + refresh → `IDLE`/null, retry connect `UP`
+(`echo?lnp=after-regrant` 200 remote `10.88.0.2`, no sentinel leak). Host unit tests all passed
+(`lnp-host-gates.txt`, separate from device logs). **Post-review-fix device rerun on the final
+APK** repeated the key LNP checks identically (fresh install `targetSdk=37`/`granted=false`;
+ungranted manual/on-demand/OkHttp/WebView typed fail-closed, `.local` before DNS with no
+`peer.local` query, loopback OK; public `192.0.2.1` `TUNNEL_ERROR` 5.46 s; dialog Deny/Allow
+test-package state; granted `UP` gen 1 traffic `10.88.0.2`, relay `127.0.0.1:41901` closed;
+probe-swap revocation fail-closed then restore `IDLE`→retry `UP` gen 2 traffic `10.88.0.2`;
+sentinel unchanged; `lnp-rerun-*`); granted `.local` was not rechecked.
+Evidence logs: `/tmp/opencode/vpn-lab-lnp/logs/lnp-*` (`lnp-dumpsys-package-fresh.txt`,
+`lnp-manifest-xmltree.txt`, `lnp-access-local-net-permission-properties.txt`,
+`lnp-coldlaunch-*.log/txt`, `lnp-harness-ungranted.txt`, `lnp-harness-public.txt`,
+`lnp-harness-permission-flow.txt`, `lnp-harness-granted.txt`, `lnp-harness-real-revoke.txt`,
+`lnp-harness-revocation-sim.txt`, `lnp-harness-after-revoke.txt`,
+`lnp-harness-resolve-local.txt`, `lnp-harness-fgs.txt`, `lnp-http-excerpts.txt`,
+`lnp-sentinel-excerpts.txt`, `lnp-dns-excerpts.txt`,
+`lnp-static-16kb.txt`, `lnp-host-gates.txt`, `lnp-rerun-*`).
+Still unvalidated: Play Console Local Network declaration (out-of-repo console action required for
+API 37+ apps using `ACCESS_LOCAL_NETWORK`; deadline August 2027), arm64/physical device (x86_64
+emulators only; arm64/physical 16 KB unvalidated), runtime loading of
+`libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` (static 16 KB alignment verified for
+x86_64+arm64-v8a APKs in `lnp-static-16kb.txt`; only
+`libam-go.so` mapped in proxy mode), granted `.local` endpoint end-to-end (lab DNS/Android
+resolver timing: `peer.local` 21425 ms vs 10 s app timeout; pre-resolution gate verified, granted
+`.local` unvalidated and not rechecked in rerun), public endpoint device test is a TEST-NET
+handshake timeout (not gated), real `SettingsVpnScreen` Compose UI navigation on device (source
+wiring tests + test-Activity dialog + Settings intent resolution only), real `pm revoke` graceful
+in-process retire (Android kills the process; graceful retire observed only via probe-swap), CA
+install on non-root API 37 requiring Settings UI, real Cloudflare + real extension, SW-global
+`WebTransport` constructor shadowing (document-start does not run in SW globals; blob worker
+matched ON undefined/OFF function on API 37; network WebTransport still blocked by HTTP-only
+proxy), SharedWorker (absent in WebView 124/145), system-VPN coexistence, full sync/background,
+Android 14/16 FGS/DND, secondary process, app UI screens and actual WebTransport traffic beyond
+constructor probing, STUN/QUIC/UDP captures beyond the first run, port rotation on API 37 (see
+`docs/design/vpn.md` §16). The unit tests are JVM-only and never load the Android-ABI `.so`s or
+run a real WebView/engine on their own; the v1 matrix remains the merge checklist, not a full
+device pass.
 
 ## Licensing & provenance
 

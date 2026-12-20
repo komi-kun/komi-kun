@@ -53,6 +53,7 @@ internal fun vpnFailureResource(failure: VpnFailure?): StringResource = when (fa
     VpnFailure.FEATURE_DISABLED -> KUNMR.strings.vpn_failure_feature_disabled
     VpnFailure.PROFILE_STORAGE_ERROR -> KUNMR.strings.vpn_failure_profile_storage
     VpnFailure.INVALID_PROFILE_NAME -> KUNMR.strings.vpn_failure_invalid_profile_name
+    VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED -> KUNMR.strings.vpn_failure_local_network_permission_required
     null -> KUNMR.strings.vpn_failure_generic
 }
 

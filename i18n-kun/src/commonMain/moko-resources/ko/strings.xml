@@ -367,6 +367,7 @@
     <string name="vpn_failure_profile_storage">프로필 저장에 실패했습니다</string>
     <string name="vpn_failure_invalid_profile_name">프로필 이름이 비어 있거나 너무 깁니다</string>
     <string name="vpn_failure_generic">VPN이 작업을 완료할 수 없습니다</string>
+    <string name="vpn_failure_local_network_permission_required">로컬 네트워크의 VPN 피어 엔드포인트에 연결하려면 로컬 네트워크 접근 권한이 필요합니다. 설정에서 근처 기기 권한을 부여한 뒤 다시 연결하세요.</string>
     <string name="vpn_profiles_title">프로파일</string>
     <string name="vpn_profiles_none">가져온 프로파일이 아직 없습니다</string>
     <string name="vpn_profile_active">활성</string>
@@ -399,6 +400,14 @@
     <string name="vpn_dns_override_summary">쉼표 또는 공백으로 구분한 숫자 IP 주소 - 비워 두면 프로파일의 DNS를 사용합니다</string>
     <string name="vpn_dns_invalid">쉼표 또는 공백으로 구분한 숫자 IP 주소를 입력하세요</string>
     <string name="vpn_network_info">DNS 우선순위: (1) 이 숫자 재정의, (2) 설정에서 선택한 앱 DoH 제공자(터널 내에서는 터널 DoH로 사용; 프로파일 검색 도메인은 적용되지 않고 DoQ는 지원되지 않음), (3) 프로파일의 숫자 DNS 서버와 검색 도메인. 어느 것도 없으면 터널이 시작을 거부합니다(페일 클로즈, 시스템 DNS로 폴백 없음). 직접 트래픽은 기존 앱 DoH/시스템 DNS 동작을 유지합니다. DNS 또는 MTU를 변경하면 활성 터널이 재시작되고 진행 중인 터널 지정 호출이 중단됩니다. 피어 엔드포인트 호스트명은 터널 시작 전 하위 네트워크에서 확인됩니다 - 숫자 IP 엔드포인트를 권장합니다.</string>
+    <string name="vpn_local_network_permission_title">로컬 네트워크 접근</string>
+    <string name="vpn_local_network_permission_summary">Android 17 이상(API 37)에서는 로컬 네트워크 접근에 근처 기기 권한이 필요합니다. 이 권한은 앱 전체에 적용되며, LAN의 터널 피어 엔드포인트(라우터, NAS, LAN IP 주소, .local 이름, 로컬 주소로 확인되는 호스트명)와 직접 LAN 소스 URL에 필요합니다. 루프백과 공개 엔드포인트에는 필요하지 않습니다. 백그라운드 및 주문형 시작은 프롬프트 없이 페일 클로즈됩니다.</string>
+    <string name="vpn_local_network_permission_granted">허용됨</string>
+    <string name="vpn_local_network_permission_not_granted">허용되지 않음 - 로컬 네트워크 엔드포인트와 직접 LAN 소스 URL에 필요합니다</string>
+    <string name="vpn_local_network_permission_not_required">이 Android 버전 또는 타깃에서는 필요하지 않습니다</string>
+    <string name="vpn_local_network_permission_grant">권한 요청</string>
+    <string name="vpn_local_network_permission_open_settings">앱 설정 열기</string>
+    <string name="vpn_local_network_permission_background_hint">권한은 연결 또는 권한 요청을 탭할 때만 요청됩니다. 백그라운드 및 주문형 시작은 프롬프트 없이 페일 클로즈됩니다. 거부한 경우 Android 설정에서 근처 기기를 허용한 뒤 다시 연결하세요.</string>
     <string name="vpn_mtu_override">MTU 재정의</string>
     <string name="vpn_mtu_override_summary">0은 기본 MTU 사용 - 범위 %1$d에서 %2$d</string>
     <string name="vpn_mtu_invalid">MTU는 0(기본)이거나 %1$d에서 %2$d 사이여야 합니다</string>
