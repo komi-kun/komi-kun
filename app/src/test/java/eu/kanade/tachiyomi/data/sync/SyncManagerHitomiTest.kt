@@ -14,6 +14,7 @@ import komikun.sync.LiveChapterTombstoneRow
 import komikun.sync.LiveMangaTombstoneRow
 import komikun.sync.TombstoneIdentity
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -527,9 +528,9 @@ class SyncManagerHitomiTest {
 
         manager.syncData()
 
-        // The manga and chapter sweeps each looked up only the identities derived from the
-        // pending keys; the chapter sweep resolved the manga identity from its pending key too.
-        assertEquals(2, observedMangaLookups.size)
+        // One combined manga lookup serves both queues and only asks for identities derived from
+        // the pending keys; the chapter sweep resolved the manga identity from its pending key too.
+        assertEquals(1, observedMangaLookups.size)
         val allowedIdentities = setOf(delegated to canonical, 1L to "/other")
         assertTrue(
             observedMangaLookups.all { requested ->
@@ -551,6 +552,191 @@ class SyncManagerHitomiTest {
         // unrelated queued entries stay untouched.
         assertEquals(setOf(unrelatedManga), prefs.pendingDeletedMangaKeys.get())
         assertEquals(setOf(unrelatedChapter), prefs.pendingDeletedChapterKeys.get())
+    }
+
+    @Test
+    fun `syncData runs the live sweep after the upload snapshot and forget processing`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+            pendingDeletedMangaKeys.set(
+                setOf("@500|${HitomiIdentity.OLD_SOURCE_ID}|$legacy"),
+            )
+        }
+        val events = mutableListOf<String>()
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        coEvery {
+            syncRepository.getMangaTombstoneCandidates(any())
+        } answers {
+            events += "sweep"
+            listOf(LiveMangaTombstoneRow(1L, delegated, canonical, 800L))
+        }
+        val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+        val backupCreator = mockk<BackupCreator>(relaxed = true)
+        every { backupCreator.backupMangas(any(), any()) } returns flow { events += "backupMangas" }
+        coEvery { backupCreator.backupCategories(any()) } answers {
+            events += "backupCategories"
+            emptyList()
+        }
+        coEvery { backupCreator.backupFeeds(any()) } answers {
+            events += "backupFeeds"
+            emptyList()
+        }
+        coEvery { backupCreator.backupSourceCategories(any()) } answers {
+            events += "backupSourceCategories"
+            emptyList()
+        }
+        val factory = mockk<BackupCreator.Factory>()
+        every { factory.create(any()) } returns backupCreator
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } answers {
+            events += "getCategories"
+            emptyList()
+        }
+        val manager = SyncManager(
+            context = mockk(relaxed = true),
+            syncRepository = syncRepository,
+            chapterRepository = chapterRepository,
+            historyRepository = mockk(relaxed = true),
+            categoryRepository = mockk(relaxed = true),
+            mangaRepository = mockk(relaxed = true),
+            syncPreferences = prefs,
+            getCategories = getCategories,
+            pruneCategoryReferences = mockk(relaxed = true),
+            downloadManager = mockk(relaxed = true),
+            sourceManager = mockk(relaxed = true),
+            savedSearchRepository = mockk(relaxed = true),
+            sourceCategoryRepository = mockk(relaxed = true),
+            backupCreatorFactory = factory,
+            notifier = mockk(relaxed = true),
+            restorer = mockk<MangaRestorer>(relaxed = true),
+            pendingTombstones = mockk(relaxed = true),
+            chapterActions = mockk(relaxed = true),
+        )
+
+        manager.syncData()
+
+        // The sweep runs at the old pre-send point: after the upload snapshot pieces were built
+        // and after live category forget-processing, before the service send.
+        val sweepIndex = events.indexOf("sweep")
+        assertTrue(sweepIndex > 0)
+        listOf("backupMangas", "backupCategories", "backupFeeds", "backupSourceCategories", "getCategories")
+            .forEach { event ->
+                assertTrue(events.indexOf(event) in 0 until sweepIndex, "$event should precede the sweep")
+            }
+        // A stale tombstone for the live row was cancelled before sending.
+        assertTrue(prefs.pendingDeletedMangaKeys.get().isEmpty())
+        coVerify(exactly = 0) { syncRepository.getAllManga() }
+    }
+
+    @Test
+    fun `live tombstone sweep retries when a tombstone is queued during the lookup`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val otherCanonical = "https://hitomi.la/galleries/999.html"
+        val keyA = "@500|$delegated|$canonical"
+        val keyB = "@500|$delegated|$otherCanonical"
+        val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+            pendingDeletedMangaKeys.set(setOf(keyA))
+        }
+        val rowA = LiveMangaTombstoneRow(1L, delegated, canonical, 800L)
+        val rowB = LiveMangaTombstoneRow(2L, delegated, otherCanonical, 800L)
+        var lookups = 0
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        coEvery { syncRepository.getMangaTombstoneCandidates(any()) } answers {
+            lookups++
+            if (lookups == 1) {
+                // A concurrent deletion queues another stale tombstone after the sweep snapshot.
+                prefs.pendingDeletedMangaKeys.set(setOf(keyA, keyB))
+            }
+            val requested = firstArg<Collection<TombstoneIdentity>>()
+                .mapTo(HashSet()) { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) }
+            listOf(rowA, rowB).filter {
+                HitomiIdentity.normalizeIdentity(it.sourceId, it.url) in requested
+            }
+        }
+        val manager = sweepManager(prefs, syncRepository, mockk(relaxed = true))
+
+        manager.syncData()
+
+        // The first apply was rejected because the queue changed; the retry saw both identities
+        // and cancelled both stale tombstones.
+        assertEquals(2, lookups)
+        assertTrue(prefs.pendingDeletedMangaKeys.get().isEmpty())
+    }
+
+    @Test
+    fun `live tombstone sweep keeps a deletion queued concurrently at the live row time`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val otherCanonical = "https://hitomi.la/galleries/999.html"
+        val staleKey = "@500|$delegated|$canonical"
+        val freshDeleteKey = "@500|$delegated|$otherCanonical"
+        val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+            pendingDeletedMangaKeys.set(setOf(staleKey))
+        }
+        val rowA = LiveMangaTombstoneRow(1L, delegated, canonical, 800L)
+        // The other row was snapshotted at the same time the fresh deletion records, so the
+        // fresh tombstone must stay queued.
+        val rowB = LiveMangaTombstoneRow(2L, delegated, otherCanonical, 500L)
+        var lookups = 0
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        coEvery { syncRepository.getMangaTombstoneCandidates(any()) } answers {
+            lookups++
+            if (lookups == 1) prefs.pendingDeletedMangaKeys.set(setOf(staleKey, freshDeleteKey))
+            val requested = firstArg<Collection<TombstoneIdentity>>()
+                .mapTo(HashSet()) { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) }
+            listOf(rowA, rowB).filter {
+                HitomiIdentity.normalizeIdentity(it.sourceId, it.url) in requested
+            }
+        }
+        val manager = sweepManager(prefs, syncRepository, mockk(relaxed = true))
+
+        manager.syncData()
+
+        assertEquals(2, lookups)
+        assertEquals(setOf(freshDeleteKey), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    private fun sweepManager(
+        prefs: SyncPreferences,
+        syncRepository: SyncRepository,
+        chapterRepository: ChapterRepository,
+    ): SyncManager {
+        val backupCreator = mockk<BackupCreator>(relaxed = true)
+        every { backupCreator.backupMangas(any(), any()) } returns emptyFlow()
+        coEvery { backupCreator.backupCategories(any()) } returns emptyList()
+        coEvery { backupCreator.backupFeeds(any()) } returns emptyList()
+        coEvery { backupCreator.backupSourceCategories(any()) } returns emptyList()
+        val factory = mockk<BackupCreator.Factory>()
+        every { factory.create(any()) } returns backupCreator
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        return SyncManager(
+            context = mockk(relaxed = true),
+            syncRepository = syncRepository,
+            chapterRepository = chapterRepository,
+            historyRepository = mockk(relaxed = true),
+            categoryRepository = mockk(relaxed = true),
+            mangaRepository = mockk(relaxed = true),
+            syncPreferences = prefs,
+            getCategories = getCategories,
+            pruneCategoryReferences = mockk(relaxed = true),
+            downloadManager = mockk(relaxed = true),
+            sourceManager = mockk(relaxed = true),
+            savedSearchRepository = mockk(relaxed = true),
+            sourceCategoryRepository = mockk(relaxed = true),
+            backupCreatorFactory = factory,
+            notifier = mockk(relaxed = true),
+            restorer = mockk<MangaRestorer>(relaxed = true),
+            pendingTombstones = mockk(relaxed = true),
+            chapterActions = mockk(relaxed = true),
+        )
     }
 
     private fun syncManager(

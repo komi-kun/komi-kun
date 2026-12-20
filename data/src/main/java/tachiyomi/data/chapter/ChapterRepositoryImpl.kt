@@ -305,18 +305,29 @@ class ChapterRepositoryImpl(
         chapterUrls: Collection<String>,
     ): List<LiveChapterTombstoneRow> {
         if (mangaIds.isEmpty() || chapterUrls.isEmpty()) return emptyList()
-        val ids = mangaIds.toList()
-        val urls = chapterUrls.toList()
+        val urlSet = chapterUrls.toHashSet()
         val rows = ArrayList<LiveChapterTombstoneRow>()
+        val ids = mangaIds.distinct().sorted()
         for (idChunk in ids.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
-            for (urlChunk in urls.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
-                rows += database.chapterQueries.getChapterTombstoneCandidates(
+            var afterMangaId = 0L
+            var afterUrl = ""
+            while (true) {
+                val page = database.chapterQueries.getChapterTombstoneCandidatePage(
                     mangaIds = idChunk,
-                    chapterUrls = urlChunk,
+                    afterMangaId = afterMangaId,
+                    afterUrl = afterUrl,
+                    limit = MAX_TOMBSTONE_BOUND_IDS.toLong(),
                     mapper = { mangaId, remoteUrl, lastModifiedAt ->
                         LiveChapterTombstoneRow(mangaId, remoteUrl, lastModifiedAt)
                     },
                 ).awaitAsList()
+                page.forEach { row ->
+                    if (row.url in urlSet) rows += row
+                }
+                if (page.size < MAX_TOMBSTONE_BOUND_IDS) break
+                val last = page.last()
+                afterMangaId = last.mangaId
+                afterUrl = last.url
             }
         }
         return rows

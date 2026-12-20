@@ -608,6 +608,98 @@ class HitomiBackupCoalescingTest {
     }
 
     @Test
+    fun `singleton hitomi entry with internal duplicates is folded into a new instance`() {
+        fun entry(source: Long, url: String) = BackupManga(
+            source = source,
+            url = url,
+            title = "Singles with duplicates",
+            version = 5,
+            lastModifiedAt = 100,
+            favorite = true,
+            dateAdded = 50,
+            chapters = listOf(
+                chapter("/c1", read = false, version = 1, lastModifiedAt = 10, name = "stale"),
+                chapter(
+                    "/c1",
+                    read = true,
+                    bookmark = true,
+                    lastPageRead = 7,
+                    version = 3,
+                    lastModifiedAt = 30,
+                    name = "winner",
+                ),
+            ),
+            history = listOf(
+                history("/h1", lastRead = 10, duration = 5),
+                history("/h1", lastRead = 20, duration = 7),
+            ),
+            categories = listOf(1, 2, 1),
+            mergedEntries = listOf(
+                BackupMergedEntry(mangaSourceId = HitomiIdentity.OLD_SOURCE_ID, mangaUrl = legacyUrl),
+                BackupMergedEntry(mangaSourceId = delegated, mangaUrl = canonical),
+            ),
+            tracking = listOf(
+                BackupTracking(syncId = 1, score = 2F),
+                BackupTracking(syncId = 1, score = 5F),
+            ),
+            excludedScanlators = listOf("a", "a", "b"),
+        )
+
+        val inputs = listOf(
+            entry(delegated, canonical),
+            entry(HitomiIdentity.OLD_SOURCE_ID, legacyUrl),
+        )
+        for (input in inputs) {
+            val folded = coalesceHitomiBackupMangas(listOf(input)).single()
+
+            assertNotSame(input, folded)
+            assertEquals(delegated, folded.source)
+            assertEquals(canonical, folded.url)
+            assertEquals(listOf("/c1"), folded.chapters.map { it.url })
+            val c1 = folded.chapters.single()
+            assertTrue(c1.read)
+            assertTrue(c1.bookmark)
+            assertEquals(7L, c1.lastPageRead)
+            assertEquals(3L, c1.version)
+            assertEquals(30L, c1.lastModifiedAt)
+            assertEquals("winner", c1.name)
+            assertEquals(listOf("/h1"), folded.history.map { it.url })
+            assertEquals(20L, folded.history.single().lastRead)
+            assertEquals(7L, folded.history.single().readDuration)
+            assertEquals(listOf(1L, 2L), folded.categories)
+            assertEquals(1, folded.mergedEntries.size)
+            assertEquals(1, folded.tracking.size)
+            assertEquals(listOf("a", "b"), folded.excludedScanlators)
+            // The singleton input and its child lists are untouched.
+            assertEquals(2, input.chapters.size)
+            assertEquals(2, input.history.size)
+            assertEquals(listOf(1L, 2L, 1L), input.categories)
+            assertEquals(2, input.mergedEntries.size)
+            assertEquals(2, input.tracking.size)
+            assertEquals(listOf("a", "a", "b"), input.excludedScanlators)
+        }
+    }
+
+    @Test
+    fun `hitomi identity fingerprints normalize aliases and distinguish distinct identities`() {
+        val canonicalFingerprint = hitomiIdentityFingerprint(delegated, canonical)
+        assertEquals(canonicalFingerprint, hitomiIdentityFingerprint(HitomiIdentity.OLD_SOURCE_ID, legacyUrl))
+        assertEquals(
+            canonicalFingerprint,
+            hitomiIdentityFingerprint(delegated, "/doujinshi/another-123.html"),
+        )
+        assertTrue(
+            canonicalFingerprint != hitomiIdentityFingerprint(
+                delegated,
+                "https://hitomi.la/galleries/456.html",
+            ),
+        )
+        assertTrue(
+            canonicalFingerprint != hitomiIdentityFingerprint(english, canonical),
+        )
+    }
+
+    @Test
     fun `hitomi duplicate identity count matches the entries coalescing drops`() {
         val identities = listOf(
             delegated to canonical,

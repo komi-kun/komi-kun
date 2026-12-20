@@ -6,6 +6,7 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import komikun.hitomi.HitomiIdentity
+import komikun.hitomi.HitomiIdentityFingerprint
 import komikun.hitomi.hitomiIdentityFingerprint
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -48,7 +49,7 @@ class BackupDecoder(
      * coalesce away (`countHitomiDuplicateIdentities`) and keeps compact fingerprints of the
      * duplicate identities, so a restore can size its progress and buffer only entries that
      * actually have duplicates without materializing the whole library. Each entry is read for
-     * only its source and url; every other field is skipped. The scanner retains one 64-bit
+     * only its source and url; every other field is skipped. The scanner retains one 128-bit
      * fingerprint per Hitomi identity, never the entry or its URL.
      */
     fun decodeRestoreMetadata(uri: Uri): Metadata {
@@ -56,8 +57,8 @@ class BackupDecoder(
             orInvalid {
                 var entryCount = 0
                 var hitomiDuplicates = 0
-                val seen = HashSet<Long>()
-                val duplicateFingerprints = HashSet<Long>()
+                val seen = HashSet<HitomiIdentityFingerprint>()
+                val duplicateFingerprints = HashSet<HitomiIdentityFingerprint>()
                 while (reader.nextEntry()) {
                     val identity = reader.readEntry(EntryIdentity.serializer())
                     if (HitomiIdentity.isHitomiSourceId(identity.source)) {
@@ -163,11 +164,11 @@ class BackupDecoder(
          */
         val hitomiDuplicates: Int = 0,
         /**
-         * Compact fingerprints (see [komikun.hitomi.hitomiIdentityFingerprint]) of the Hitomi
-         * identities that have more than one entry; only those identities need to be buffered
-         * for cross-chunk coalescing.
+         * Compact 128-bit fingerprints (see [komikun.hitomi.hitomiIdentityFingerprint]) of the
+         * Hitomi identities that have more than one entry; only those identities need to be
+         * buffered for cross-chunk coalescing.
          */
-        val hitomiDuplicateFingerprints: Set<Long> = emptySet(),
+        val hitomiDuplicateFingerprints: Set<HitomiIdentityFingerprint> = emptySet(),
         // KUN <--
     )
 

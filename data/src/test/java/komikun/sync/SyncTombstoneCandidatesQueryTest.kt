@@ -96,6 +96,138 @@ class SyncTombstoneCandidatesQueryTest {
         }
     }
 
+    @Test
+    fun `manga candidate lookup matches legacy canonical old-source and type-path aliases both ways`() = runBlocking {
+        val driver = newDriver()
+        try {
+            val database = DatabaseBindings.providesDatabase(driver)
+            driver.insertManga(1L, delegated, canonical, lastModifiedAt = 800L)
+            driver.insertManga(2L, delegated, "/manga/gallery-123.html", lastModifiedAt = 810L)
+            driver.insertManga(3L, HitomiIdentity.OLD_SOURCE_ID, legacy, lastModifiedAt = 820L)
+            driver.insertManga(4L, delegated, "/imageset/anything-123.html", lastModifiedAt = 830L)
+            driver.insertManga(5L, delegated, "/doujinshi/slug-999.html", lastModifiedAt = 900L)
+            driver.insertManga(6L, 42L, legacy, lastModifiedAt = 910L)
+            driver.insertManga(7L, HitomiIdentity.OLD_SOURCE_ID, canonical, lastModifiedAt = 840L)
+            driver.insertManga(11L, 42L, canonical, lastModifiedAt = 920L)
+            val repository = SyncRepositoryImpl(database)
+
+            // A pending legacy key matches live canonical, legacy, type-path and old-source rows.
+            val fromLegacy = repository.getMangaTombstoneCandidates(
+                listOf(TombstoneIdentity(HitomiIdentity.OLD_SOURCE_ID, legacy)),
+            )
+            assertEquals(setOf(1L, 2L, 3L, 4L, 7L), fromLegacy.map { it.id }.toSet())
+            assertEquals(810L, fromLegacy.single { it.id == 2L }.lastModifiedAt)
+            assertEquals(820L, fromLegacy.single { it.id == 3L }.lastModifiedAt)
+
+            // A pending canonical key matches the same alias directions in reverse.
+            val fromCanonical = repository.getMangaTombstoneCandidates(
+                listOf(TombstoneIdentity(delegated, canonical)),
+            )
+            assertEquals(setOf(1L, 2L, 3L, 4L, 7L), fromCanonical.map { it.id }.toSet())
+            assertEquals(
+                setOf(delegated to canonical),
+                fromCanonical.map { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) }.toSet(),
+            )
+
+            // A non-Hitomi source with a Hitomi-looking URL stays exact and never matches the
+            // Hitomi rows.
+            val nonHitomi = repository.getMangaTombstoneCandidates(
+                listOf(TombstoneIdentity(42L, legacy)),
+            )
+            assertEquals(listOf(6L), nonHitomi.map { it.id })
+            assertEquals(
+                listOf(11L),
+                repository.getMangaTombstoneCandidates(
+                    listOf(TombstoneIdentity(42L, canonical)),
+                ).map { it.id },
+            )
+
+            // Malformed/unparseable Hitomi URLs stay exact after source normalization.
+            driver.insertManga(8L, delegated, "/favicon.ico", lastModifiedAt = 950L)
+            driver.insertManga(9L, HitomiIdentity.OLD_SOURCE_ID, "/favicon.ico", lastModifiedAt = 960L)
+            val malformed = repository.getMangaTombstoneCandidates(
+                listOf(TombstoneIdentity(HitomiIdentity.OLD_SOURCE_ID, "/favicon.ico")),
+            )
+            assertEquals(setOf(8L, 9L), malformed.map { it.id }.toSet())
+            assertTrue(
+                repository.getMangaTombstoneCandidates(
+                    listOf(TombstoneIdentity(42L, "/favicon.ico")),
+                ).isEmpty(),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun `manga candidate lookup pages past 400 hitomi rows and chunks 400-plus exact identities`() =
+        runBlocking {
+            val driver = newDriver()
+            try {
+                val database = DatabaseBindings.providesDatabase(driver)
+                for (index in 1..405) {
+                    val url = if (index == 405) {
+                        "/doujinshi/slug-405.html"
+                    } else {
+                        "https://hitomi.la/galleries/$index.html"
+                    }
+                    val source = if (index == 405) HitomiIdentity.OLD_SOURCE_ID else delegated
+                    driver.insertManga(index.toLong(), source, url, lastModifiedAt = 1_000L + index)
+                }
+                driver.insertManga(1_000L, 42L, "/last-url", lastModifiedAt = 2_000L)
+                val repository = SyncRepositoryImpl(database)
+
+                val paginated = repository.getMangaTombstoneCandidates(
+                    listOf(
+                        TombstoneIdentity(delegated, "https://hitomi.la/galleries/1.html"),
+                        TombstoneIdentity(delegated, "https://hitomi.la/galleries/405.html"),
+                    ),
+                )
+                // Row 405 is past the first 400-row page and is an old-source legacy alias.
+                assertEquals(setOf(1L, 405L), paginated.map { it.id }.toSet())
+                assertEquals(1_001L, paginated.single { it.id == 1L }.lastModifiedAt)
+                assertEquals(1_405L, paginated.single { it.id == 405L }.lastModifiedAt)
+
+                val pending = (0 until 404).map { TombstoneIdentity(42L, "/bulk/$it") } +
+                    TombstoneIdentity(42L, "/last-url")
+                assertEquals(405, pending.size)
+                val chunked = repository.getMangaTombstoneCandidates(pending)
+                assertEquals(listOf(1_000L), chunked.map { it.id })
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun `chapter candidate lookup pages 400-plus chapters and chunks 400-plus manga ids`() =
+        runBlocking {
+            val driver = newDriver()
+            try {
+                val database = DatabaseBindings.providesDatabase(driver)
+                driver.insertManga(1L, delegated, canonical, lastModifiedAt = 800L)
+                driver.insertManga(405L, delegated, "https://hitomi.la/galleries/405.html", lastModifiedAt = 900L)
+                val chapterRepository = ChapterRepositoryImpl(database)
+                val chapters = (1..401).map { index ->
+                    chapter(1L, "/c/$index", lastModifiedAt = 1_000L + index)
+                } + chapter(405L, "/late", lastModifiedAt = 2_000L)
+                chapterRepository.addAll(chapters)
+
+                val candidates = chapterRepository.getChapterTombstoneCandidates(
+                    mangaIds = (1L..405L).toList(),
+                    chapterUrls = listOf("/c/401", "/late", "/missing"),
+                )
+
+                assertEquals(
+                    setOf(1L to "/c/401", 405L to "/late"),
+                    candidates.map { it.mangaId to it.url }.toSet(),
+                )
+                assertEquals(1_401L, candidates.single { it.url == "/c/401" }.lastModifiedAt)
+                assertEquals(2_000L, candidates.single { it.url == "/late" }.lastModifiedAt)
+            } finally {
+                driver.close()
+            }
+        }
+
     private fun chapter(mangaId: Long, url: String, lastModifiedAt: Long) = Chapter.create().copy(
         mangaId = mangaId,
         url = url,

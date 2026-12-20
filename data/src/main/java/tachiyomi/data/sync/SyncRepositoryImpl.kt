@@ -6,7 +6,6 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import komikun.hitomi.HitomiIdentity
-import komikun.hitomi.HitomiUrl
 import komikun.sync.LiveMangaTombstoneRow
 import komikun.sync.TombstoneIdentity
 import tachiyomi.data.Database
@@ -72,81 +71,73 @@ class SyncRepositoryImpl(
         val normalized = identities.mapTo(HashSet()) {
             HitomiIdentity.normalizeIdentity(it.sourceId, it.url)
         }
-        val exactSources = LinkedHashSet<Long>()
-        val exactUrls = LinkedHashSet<String>()
-        val hitomiSources = LinkedHashSet<Long>()
-        val galleryIds = LinkedHashSet<String>()
-        fun addExact(sourceId: Long, url: String) {
-            exactSources += sourceId
-            exactUrls += url
-        }
-        identities.forEach { addExact(it.sourceId, it.url) }
-        normalized.forEach { (sourceId, url) ->
-            addExact(sourceId, url)
-            if (HitomiIdentity.isHitomiSourceId(sourceId)) {
-                val aliases = if (sourceId == HitomiIdentity.SOURCE_IDS.first()) {
-                    listOf(sourceId, HitomiIdentity.OLD_SOURCE_ID)
-                } else {
-                    listOf(sourceId)
-                }
-                aliases.forEach { alias ->
-                    addExact(alias, url)
-                    hitomiSources += alias
-                }
-                HitomiUrl.hlIdFromUrl(url)?.let { galleryIds += it }
-            }
-        }
-
         val rows = LinkedHashMap<Long, LiveMangaTombstoneRow>()
-        suspend fun collect(projected: List<LiveMangaTombstoneRow>) {
-            projected.forEach { row ->
-                // Verify the exact normalized identity in Kotlin: cross-product source/url chunks
-                // and broad gallery LIKE patterns can include a target-source row with another
-                // target's url, and only a real identity match may cancel a tombstone.
-                if (HitomiIdentity.normalizeIdentity(row.sourceId, row.url) in normalized) {
-                    rows.putIfAbsent(row.id, row)
-                }
+        fun collect(row: LiveMangaTombstoneRow) {
+            // Verify the exact normalized identity in Kotlin: a paged source scan and batched URL
+            // lookups can include rows for another source/URL, and only a real identity match may
+            // cancel a tombstone.
+            if (HitomiIdentity.normalizeIdentity(row.sourceId, row.url) in normalized) {
+                rows.putIfAbsent(row.id, row)
             }
         }
 
-        val sourceList = exactSources.toList()
-        val urlList = exactUrls.toList()
-        for (sourceChunk in sourceList.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
-            for (urlChunk in urlList.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
-                collect(
-                    database.mangaQueries.getMangaTombstoneCandidatesBySourceAndUrl(
-                        sourceIds = sourceChunk,
-                        urls = urlChunk,
-                        mapper = { id, sourceId, remoteUrl, lastModifiedAt ->
-                            LiveMangaTombstoneRow(id, sourceId, remoteUrl, lastModifiedAt)
-                        },
-                    ).awaitAsList(),
-                )
+        val hitomiSources = LinkedHashSet<Long>()
+        normalized.forEach { (sourceId, _) ->
+            if (HitomiIdentity.isHitomiSourceId(sourceId)) {
+                hitomiSources += sourceId
+                if (sourceId == HitomiIdentity.SOURCE_IDS.first()) {
+                    hitomiSources += HitomiIdentity.OLD_SOURCE_ID
+                }
             }
         }
-        val hitomiSourceList = hitomiSources.toList()
-        for (galleryId in galleryIds) {
-            for (sourceChunk in hitomiSourceList.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
-                collect(
-                    database.mangaQueries.getMangaTombstoneGalleryCandidates(
-                        sourceIds = sourceChunk,
-                        slashPattern = "%/$galleryId.html%",
-                        dashPattern = "%-$galleryId.html%",
-                        slashBarePattern = "%/$galleryId%",
-                        dashBarePattern = "%-$galleryId%",
-                        mapper = { id, sourceId, remoteUrl, lastModifiedAt ->
-                            LiveMangaTombstoneRow(id, sourceId, remoteUrl, lastModifiedAt)
-                        },
-                    ).awaitAsList(),
-                )
+        if (hitomiSources.isNotEmpty()) {
+            // One keyset-paged lightweight scan under the candidate Hitomi sources: query count is
+            // bounded by library pages, memory by one page, and every alias direction is resolved
+            // by normalizing each live row in Kotlin instead of a LIKE scan per queued gallery.
+            val sourceList = hitomiSources.toList()
+            var afterId = 0L
+            while (true) {
+                val page = database.mangaQueries.getMangaTombstoneCandidatePage(
+                    sourceIds = sourceList,
+                    afterId = afterId,
+                    limit = MAX_TOMBSTONE_BOUND_IDS.toLong(),
+                    mapper = { id, sourceId, remoteUrl, lastModifiedAt ->
+                        LiveMangaTombstoneRow(id, sourceId, remoteUrl, lastModifiedAt)
+                    },
+                ).awaitAsList()
+                page.forEach(::collect)
+                if (page.size < MAX_TOMBSTONE_BOUND_IDS) break
+                afterId = page.last().id
+            }
+        }
+
+        val nonHitomiUrlsBySource = HashMap<Long, MutableSet<String>>()
+        normalized.forEach { (sourceId, url) ->
+            if (!HitomiIdentity.isHitomiSourceId(sourceId)) {
+                nonHitomiUrlsBySource.getOrPut(sourceId) { mutableSetOf() } += url
+            }
+        }
+        for ((sourceId, urls) in nonHitomiUrlsBySource) {
+            // Exact non-Hitomi identities use the UNIQUE(source_id, remote_url) index, batched
+            // into bounded URL chunks instead of a source x URL cross-product.
+            for (urlChunk in urls.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
+                database.mangaQueries.getMangaTombstoneCandidatesBySourceAndUrl(
+                    sourceId = sourceId,
+                    urls = urlChunk,
+                    mapper = { id, rowSourceId, remoteUrl, lastModifiedAt ->
+                        LiveMangaTombstoneRow(id, rowSourceId, remoteUrl, lastModifiedAt)
+                    },
+                ).awaitAsList().forEach(::collect)
             }
         }
         return rows.values.toList()
     }
     // KUN <--
 
+    // KUN -->
     private companion object {
-        /** Bind ids per statement: SQLite allows 999 variables before Android 11. */
+        /** Bind ids per statement and page size: SQLite allows 999 variables before Android 11. */
         const val MAX_TOMBSTONE_BOUND_IDS = 400
     }
+    // KUN <--
 }

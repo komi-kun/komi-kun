@@ -239,12 +239,10 @@ class HitomiMangaRestorerCoalescingTest {
     }
 
     @Test
-    fun `restore skips building cancellation keys when pending queues are empty`() = runTest {
+    fun `restore asks SyncPreferences to decide pending cancellation under its lock`() = runTest {
         val delegated = HitomiIdentity.SOURCE_IDS.first()
         val canonical = "https://hitomi.la/galleries/123.html"
         val prefs = mockk<SyncPreferences>(relaxed = true)
-        every { prefs.hasPendingMangaDeletions() } returns false
-        every { prefs.hasPendingChapterDeletions() } returns false
         val restoreRepository = mockk<RestoreRepository>(relaxed = true)
         val getCategories = mockk<GetCategories>()
         coEvery { getCategories.await() } returns emptyList()
@@ -280,10 +278,14 @@ class HitomiMangaRestorerCoalescingTest {
             backupCategories = emptyList(),
         )
 
-        verify(exactly = 0) { prefs.cancelDeletedManga(any()) }
-        verify(exactly = 0) { prefs.cancelDeletedChapters(any()) }
+        // The queue read and emptiness check happen inside the new atomic SyncPreferences APIs;
+        // the restorer never pre-reads the pending queues outside the tombstone lock.
+        verify(exactly = 1) { prefs.cancelRestoredMangaTombstones(any()) }
+        verify(exactly = 1) { prefs.cancelRestoredChapterTombstones(any()) }
         verify(exactly = 0) { prefs.pendingMangaDeletions() }
         verify(exactly = 0) { prefs.pendingChapterDeletions() }
+        verify(exactly = 0) { prefs.cancelDeletedManga(any()) }
+        verify(exactly = 0) { prefs.cancelDeletedChapters(any()) }
     }
 
     @Test
@@ -299,14 +301,16 @@ class HitomiMangaRestorerCoalescingTest {
         )
         val unrelatedChapter = PendingChapterDeletion("1|/other\u001f/ch1", 500)
         val prefs = mockk<SyncPreferences>(relaxed = true)
-        every { prefs.hasPendingMangaDeletions() } returns true
-        every { prefs.hasPendingChapterDeletions() } returns true
-        every { prefs.pendingMangaDeletions() } returns listOf(matchingManga, unrelatedManga)
-        every { prefs.pendingChapterDeletions() } returns listOf(matchingChapter, unrelatedChapter)
-        val mangaKeysSlot = slot<Collection<String>>()
-        every { prefs.cancelDeletedManga(capture(mangaKeysSlot)) } returns Unit
-        val chapterKeysSlot = slot<Collection<String>>()
-        every { prefs.cancelDeletedChapters(capture(chapterKeysSlot)) } returns Unit
+        val mangaKeysFor = slot<(List<PendingMangaDeletion>) -> Collection<String>>()
+        var builtMangaKeys: Collection<String> = emptyList()
+        every { prefs.cancelRestoredMangaTombstones(capture(mangaKeysFor)) } answers {
+            builtMangaKeys = mangaKeysFor.captured(listOf(matchingManga, unrelatedManga))
+        }
+        val chapterKeysFor = slot<(List<PendingChapterDeletion>) -> Collection<String>>()
+        var builtChapterKeys: Collection<String> = emptyList()
+        every { prefs.cancelRestoredChapterTombstones(capture(chapterKeysFor)) } answers {
+            builtChapterKeys = chapterKeysFor.captured(listOf(matchingChapter, unrelatedChapter))
+        }
         val restoreRepository = mockk<RestoreRepository>(relaxed = true)
         val getCategories = mockk<GetCategories>()
         coEvery { getCategories.await() } returns emptyList()
@@ -345,10 +349,10 @@ class HitomiMangaRestorerCoalescingTest {
             backupCategories = emptyList(),
         )
 
-        assertEquals(setOf(mangaTombstoneKey(delegated, canonical)), mangaKeysSlot.captured.toSet())
+        assertEquals(setOf(mangaTombstoneKey(delegated, canonical)), builtMangaKeys.toSet())
         assertEquals(
             setOf(chapterTombstoneKey(delegated, canonical, "/ch1")),
-            chapterKeysSlot.captured.toSet(),
+            builtChapterKeys.toSet(),
         )
     }
 

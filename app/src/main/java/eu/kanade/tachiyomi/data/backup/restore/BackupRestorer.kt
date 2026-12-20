@@ -27,6 +27,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.createFileInCacheDir
 import komikun.hitomi.HitomiIdentity
+import komikun.hitomi.HitomiIdentityFingerprint
 import komikun.hitomi.canonicalizeHitomiBackupManga
 import komikun.hitomi.coalesceHitomiBackupMangas
 import komikun.hitomi.hitomiIdentityFingerprint
@@ -356,7 +357,7 @@ class BackupRestorer(
         restoreTracking: Boolean,
         restoreHistory: Boolean,
         restoreCustomInfo: Boolean,
-        duplicateHitomiFingerprints: Set<Long>,
+        duplicateHitomiFingerprints: Set<HitomiIdentityFingerprint>,
         bufferAllHitomi: Boolean,
         // KUN <--
         // SY -->
