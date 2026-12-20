@@ -260,6 +260,110 @@ class RestoreRepositoryHitomiUrlTest {
         }
     }
 
+    @Test
+    fun `a canonical local row under the old hitomi id converges without a duplicate`() {
+        runBlocking {
+            val driver = newDriver()
+            try {
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = restoreRepository(database)
+                driver.insertManga(
+                    id = 15L,
+                    sourceId = HitomiIdentity.OLD_SOURCE_ID,
+                    url = CANONICAL_123,
+                    favorite = true,
+                )
+                driver.insertManga(
+                    id = 16L,
+                    sourceId = HitomiIdentity.OLD_SOURCE_ID,
+                    url = CANONICAL_456,
+                    favorite = true,
+                )
+
+                restoreEntry(
+                    repository = repository,
+                    manga = hitomiManga(
+                        source = DELEGATED,
+                        url = "/doujinshi/legacy-slug-123.html",
+                        title = "Restored 123",
+                        version = 5L,
+                        lastModifiedAt = 50L,
+                    ),
+                )
+                restoreEntry(
+                    repository = repository,
+                    manga = hitomiManga(
+                        source = HitomiIdentity.OLD_SOURCE_ID,
+                        url = CANONICAL_456,
+                        title = "Restored 456",
+                        version = 5L,
+                        lastModifiedAt = 50L,
+                    ),
+                )
+
+                driver.mangaRows() shouldBe listOf(
+                    Row(id = 15L, sourceId = DELEGATED, url = CANONICAL_123),
+                    Row(id = 16L, sourceId = DELEGATED, url = CANONICAL_456),
+                )
+                driver.titleOf(15L) shouldBe "Restored 123"
+                driver.titleOf(16L) shouldBe "Restored 456"
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `digit leading and html less legacy local rows converge to canonical without duplicates`() {
+        runBlocking {
+            val driver = newDriver()
+            try {
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = restoreRepository(database)
+                driver.insertManga(
+                    id = 17L,
+                    sourceId = DELEGATED,
+                    url = "https://hitomi.la/galleries/2d-slug-123.html",
+                    favorite = true,
+                )
+                driver.insertManga(
+                    id = 18L,
+                    sourceId = DELEGATED,
+                    url = "/manga/slug-456",
+                    favorite = true,
+                )
+
+                restoreEntry(
+                    repository = repository,
+                    manga = hitomiManga(
+                        source = DELEGATED,
+                        url = CANONICAL_123,
+                        title = "Restored 123",
+                        version = 5L,
+                        lastModifiedAt = 50L,
+                    ),
+                )
+                restoreEntry(
+                    repository = repository,
+                    manga = hitomiManga(
+                        source = DELEGATED,
+                        url = "/doujinshi/listing-slug-456.html",
+                        title = "Restored 456",
+                        version = 5L,
+                        lastModifiedAt = 50L,
+                    ),
+                )
+
+                driver.mangaRows() shouldBe listOf(
+                    Row(id = 17L, sourceId = DELEGATED, url = CANONICAL_123),
+                    Row(id = 18L, sourceId = DELEGATED, url = CANONICAL_456),
+                )
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
     private suspend fun restoreEntry(
         repository: RestoreRepositoryImpl,
         manga: Manga,

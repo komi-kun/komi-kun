@@ -81,31 +81,35 @@ class RestoreRepositoryImpl(
         mangaRepository.getMangaByUrlAndSourceId(canonicalUrl, canonicalSource)?.let { return it }
         if (!HitomiIdentity.isHitomiSourceId(sourceId)) return null
 
-        // Residual rows still carrying the old in-app source id are the only ones left to find;
-        // narrow them in SQL by gallery id instead of scanning the old source's whole library.
+        // Residual rows still carrying the old in-app source id are the only ones left to find.
+        // Check the exact canonical row through the unique index (the partial legacy index
+        // excludes canonical URLs, so an already-canonical old-id row would otherwise be missed)
+        // and only then the non-canonical old-id aliases through the partial index.
+        val exactOld = database.mangaQueries
+            .getMangaByUrlAndSource(HitomiIdentity.OLD_SOURCE_ID, canonicalUrl, MangaMapper::mapManga)
+            .awaitAsOneOrNull()
         val galleryId = HitomiUrl.hlIdFromUrl(canonicalUrl)
-        val rows = if (galleryId == null) {
-            // A URL with no gallery id can only match a row carrying it verbatim; the unique key
-            // makes that an exact lookup, not a scan.
-            listOfNotNull(
-                database.mangaQueries
-                    .getMangaByUrlAndSource(HitomiIdentity.OLD_SOURCE_ID, canonicalUrl, MangaMapper::mapManga)
-                    .awaitAsOneOrNull(),
-            )
+        val legacyOld = if (galleryId == null) {
+            emptyList()
         } else {
             database.mangaQueries
-                .getHitomiLegacyCandidates(
-                    sourceId = HitomiIdentity.OLD_SOURCE_ID,
-                    slashPattern = "%/$galleryId.html%",
-                    dashPattern = "%-$galleryId.html%",
-                    mapper = MangaMapper::mapManga,
+                .getHitomiLegacyCandidatesBySourceIds(
+                    listOf(HitomiIdentity.OLD_SOURCE_ID),
+                    MangaMapper::mapManga,
                 )
                 .awaitAsList()
         }
-        return rows.firstOrNull { row ->
-            val (rowSource, rowUrl) = HitomiIdentity.normalizeIdentity(row.source, row.url)
-            rowSource == canonicalSource && rowUrl == canonicalUrl
-        }
+        return (listOfNotNull(exactOld) + legacyOld)
+            .filter { row ->
+                val (rowSource, rowUrl) = HitomiIdentity.normalizeIdentity(row.source, row.url)
+                rowSource == canonicalSource && rowUrl == canonicalUrl
+            }
+            .sortedWith(
+                compareBy<Manga> { if (it.favorite) 0 else 1 }
+                    .thenBy { if (it.url == canonicalUrl) 0 else 1 }
+                    .thenBy { it.id },
+            )
+            .firstOrNull()
     }
 
     private fun RestoredManga.withNormalizedHitomiIdentity(): RestoredManga {

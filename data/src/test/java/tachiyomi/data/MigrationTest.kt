@@ -2,7 +2,9 @@ package tachiyomi.data
 
 import app.cash.sqldelight.async.coroutines.await
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import exh.metadata.metadata.base.RaisedTag
 import exh.metadata.metadata.base.RaisedTitle
@@ -1106,7 +1108,8 @@ class MigrationTest {
                 driver.indexColumns("manga_hitomi_legacy_index") shouldBe listOf("source_id", "remote_url")
                 val migratedSql = driver.indexSql("manga_hitomi_legacy_index")
                 migratedSql?.contains("WHERE source_id IN") shouldBe true
-                migratedSql?.contains("remote_url NOT GLOB") shouldBe true
+                migratedSql?.contains("remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'") shouldBe true
+                migratedSql?.contains("remote_url GLOB 'https://hitomi.la/galleries/*[^0-9]*.html'") shouldBe true
 
                 val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
                 try {
@@ -1119,42 +1122,35 @@ class MigrationTest {
                     fresh.close()
                 }
 
-                // The legacy query repeats the partial index predicate (literal source list + URL
-                // predicate); both the single-source and family-scoped query shapes select it.
-                val sourceIds = HitomiIdentity.CANONICAL_SOURCE_IDS.joinToString(", ")
-                val canonicalPredicate =
-                    "remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'"
-                val singlePlan = driver.queryPlan(
-                    """
-                    SELECT * FROM manga
-                    WHERE source_id = ${HitomiIdentity.SOURCE_IDS.first()}
-                    AND source_id IN ($sourceIds)
-                    AND $canonicalPredicate
-                    AND (lower(remote_url) LIKE '%/123.html%' OR lower(remote_url) LIKE '%-123.html%')
-                    """.trimIndent(),
+                // Execute the real repository lookup against the migrated schema and run EXPLAIN
+                // on the actual generated statements (with bind placeholders), rather than
+                // hand-building a query that can drift from manga.sq.
+                val generatedSql = mutableListOf<String>()
+                val recorder = object : SqlDriver by driver {
+                    override fun <R> executeQuery(
+                        identifier: Int?,
+                        sql: String,
+                        mapper: (SqlCursor) -> QueryResult<R>,
+                        parameters: Int,
+                        binders: (SqlPreparedStatement.() -> Unit)?,
+                    ): QueryResult<R> {
+                        if (sql.trimStart().startsWith("SELECT", ignoreCase = true)) generatedSql += sql
+                        return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                    }
+                }
+                MangaRepositoryImpl(DatabaseBindings.providesDatabase(recorder)).getMangaByUrlAndSourceId(
+                    "https://hitomi.la/galleries/999.html",
+                    HitomiIdentity.SOURCE_IDS.first(),
                 )
-                singlePlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
-
-                val familyPlan = driver.queryPlan(
-                    """
-                    SELECT * FROM manga
-                    WHERE source_id IN (${HitomiIdentity.SOURCE_IDS.take(3).joinToString(", ")})
-                    AND source_id IN ($sourceIds)
-                    AND $canonicalPredicate
-                    AND (lower(remote_url) LIKE '%/123.html%' OR lower(remote_url) LIKE '%-123.html%')
-                    """.trimIndent(),
-                )
-                familyPlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
-
-                val batchPlan = driver.queryPlan(
-                    """
-                    SELECT * FROM manga
-                    WHERE source_id IN (${HitomiIdentity.SOURCE_IDS.take(3).joinToString(", ")})
-                    AND source_id IN ($sourceIds)
-                    AND $canonicalPredicate
-                    """.trimIndent(),
-                )
-                batchPlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
+                generatedSql.size shouldBe 2
+                val exactSql = generatedSql.single { it.contains("remote_url = ?") }
+                val legacySql = generatedSql.single { it.contains("remote_url NOT GLOB") }
+                val exactPlan = driver.queryPlan(exactSql.replace("?", "NULL"))
+                exactPlan.any { it.contains("sqlite_autoindex_manga_1") } shouldBe true
+                exactPlan.none { it.contains("SCAN manga") } shouldBe true
+                val legacyPlan = driver.queryPlan(legacySql.replace("?", "NULL"))
+                legacyPlan.any { it.contains("manga_hitomi_legacy_index") } shouldBe true
+                legacyPlan.none { it.contains("SCAN manga") } shouldBe true
             } finally {
                 driver.close()
             }

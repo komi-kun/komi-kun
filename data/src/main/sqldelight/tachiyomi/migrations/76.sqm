@@ -1,6 +1,7 @@
 -- KUN -->
--- Partial index for legacy Hitomi aliases (see manga.sq). Canonical gallery URLs are excluded so
--- the family/legacy lookups read only old or uncanonicalised rows.
+-- Partial index for legacy Hitomi aliases (see manga.sq). Only the exact canonical
+-- `https://hitomi.la/galleries/<digits>.html` form is excluded so the family/legacy lookups read
+-- old or uncanonicalised rows (slug/type paths, missing `.html`, malformed ids, query/fragment).
 CREATE INDEX manga_hitomi_legacy_index ON manga(source_id, remote_url)
 WHERE source_id IN (
     690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
@@ -12,5 +13,8 @@ WHERE source_id IN (
     1859528116737393976, 7152495211541141858,
     6910
 )
-AND remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html';
+AND (
+    remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'
+    OR remote_url GLOB 'https://hitomi.la/galleries/*[^0-9]*.html'
+);
 -- KUN <--
