@@ -807,6 +807,27 @@ AND (
     lower(remote_url) LIKE :slashPattern
     OR lower(remote_url) LIKE :dashPattern
 );
+
+-- Tombstone sweep lookup: only the identity and time columns of rows that can match a pending
+-- tombstone, never full manga mappings and never the whole library.
+getMangaTombstoneCandidatesBySourceAndUrl:
+SELECT id, source_id, remote_url, last_modified_at
+FROM manga
+WHERE source_id IN :sourceIds
+AND remote_url IN :urls;
+
+-- The legacy / canonical gallery-URL alias of a pending Hitomi tombstone under the candidate
+-- sources. The caller still verifies the normalized identity before acting on a row.
+getMangaTombstoneGalleryCandidates:
+SELECT id, source_id, remote_url, last_modified_at
+FROM manga
+WHERE source_id IN :sourceIds
+AND (
+    lower(remote_url) LIKE :slashPattern
+    OR lower(remote_url) LIKE :dashPattern
+    OR lower(remote_url) LIKE :slashBarePattern
+    OR lower(remote_url) LIKE :dashBarePattern
+);
 -- KUN <--
 
 getAll:

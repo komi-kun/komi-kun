@@ -24,6 +24,7 @@ import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
 import eu.kanade.tachiyomi.data.sync.service.WebDavSyncService
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.coalesceHitomiBackupMangas
+import komikun.sync.TombstoneIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -273,6 +274,22 @@ class SyncManager(
         // KUN <--
         // SY <--
 
+        // KUN -->
+        // A manga or chapter that is live locally again must not be tombstoned on the server. A
+        // queued raw and canonical Hitomi tombstone for a live row is cancelled here; deleted rows
+        // are not live and stay queued. This covers every non-source re-add path (restore, import,
+        // direct insert) as well as source updates, and runs before the sync builds the large
+        // upload snapshot and sends its pending tombstones.
+        //
+        // Runs only when a queue is non-empty and resolves only candidate rows whose normalized
+        // identity matches a pending tombstone, selecting identity/time columns: never 'all manga
+        // plus all chapters'. A queued tombstone is only cancelled when the live row is strictly
+        // newer than it (see SyncPreferences): a sync run that snapshotted these rows just before a
+        // concurrent deletion queued its tombstone still sees the same time, so the fresh tombstone
+        // survives. An explicit restore cancels its own tombstones unconditionally in MangaRestorer.
+        cancelLiveTombstonesForNewerRows()
+        // KUN <--
+
         val databaseManga = if (full) {
             getAllMangaThatNeedsSync()
         } else {
@@ -436,25 +453,6 @@ class SyncManager(
         // run before the sync sends its pending tombstones.
         syncPreferences.forgetDeletedCategory(getCategories.await().map { it.uid })
         // KUN <--
-        // KUN -->
-        // A manga or chapter that is live locally again must not be tombstoned on the server
-        // either. Queued raw and canonical Hitomi tombstones for live rows are cancelled here;
-        // deleted rows are not live and stay queued. This covers every non-source re-add path
-        // (restore, import, direct insert) as well as source updates, and runs before the sync
-        // sends its pending tombstones.
-        //
-        // A queued tombstone is only cancelled when the live row is strictly newer than it: a sync
-        // run that snapshotted these rows just before a concurrent deletion queued its tombstone
-        // still sees the same time, so the fresh tombstone survives. An explicit restore cancels
-        // its own tombstones unconditionally in MangaRestorer.
-        val liveManga = syncRepository.getAllManga()
-        syncPreferences.cancelDeletedMangaForNewerRows(liveMangaTombstoneRows(liveManga))
-        val liveChapters = liveManga.map { it.id }
-            .distinct()
-            .chunked(MAX_BOUND_IDS)
-            .flatMap { ids -> chapterRepository.getChaptersByMangaIds(ids) }
-        syncPreferences.cancelDeletedChaptersForNewerRows(liveChapterTombstoneRows(liveManga, liveChapters))
-        // KUN <--
 
         // KUN -->
         // Persist the intent before the upload: if the process dies after the server accepted it,
@@ -558,6 +556,7 @@ class SyncManager(
             uploadedManga = backup.backupManga,
             syncRepository = syncRepository,
             historyRepository = historyRepository,
+            entriesAlreadyCoalesced = true,
         )
         // KUN <--
 
@@ -1229,6 +1228,75 @@ class SyncManager(
         return syncRepository.getMangasToSync(syncPreferences.lastPushedAt.get())
     }
 
+    // KUN -->
+    /**
+     * Cancels queued manga/chapter tombstones a live local row strictly outranks, driven by the
+     * pending queues rather than by scanning the library. An empty queue performs no query, and a
+     * non-empty queue only looks up live rows whose normalized identity can match a pending key.
+     */
+    private suspend fun cancelLiveTombstonesForNewerRows() {
+        cancelLiveMangaTombstones()
+        cancelLiveChapterTombstones()
+    }
+
+    private suspend fun cancelLiveMangaTombstones() {
+        if (!syncPreferences.hasPendingMangaDeletions()) return
+        val candidateIdentities = LinkedHashMap<Pair<Long, String>, TombstoneIdentity>()
+        val normalizedCandidates = HashSet<Pair<Long, String>>()
+        syncPreferences.pendingMangaDeletions().forEach { pending ->
+            val raw = mangaKeyOf(pending.key) ?: return@forEach
+            val normalized = HitomiIdentity.normalizeIdentity(raw.first, raw.second)
+            normalizedCandidates += normalized
+            candidateIdentities.putIfAbsent(normalized, TombstoneIdentity(raw.first, raw.second))
+        }
+        if (normalizedCandidates.isEmpty()) return
+        val candidates = syncRepository
+            .getMangaTombstoneCandidates(candidateIdentities.values.toList())
+            .filter { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) in normalizedCandidates }
+            .distinctBy { it.id }
+        if (candidates.isEmpty()) return
+        syncPreferences.cancelDeletedMangaForNewerRows(
+            candidates.map {
+                LiveTombstoneKey(mangaTombstoneKey(it.sourceId, it.url), it.lastModifiedAt)
+            },
+        )
+    }
+
+    private suspend fun cancelLiveChapterTombstones() {
+        if (!syncPreferences.hasPendingChapterDeletions()) return
+        val chapterUrlsByMangaIdentity = LinkedHashMap<Pair<Long, String>, MutableSet<String>>()
+        val candidateIdentities = LinkedHashMap<Pair<Long, String>, TombstoneIdentity>()
+        val allChapterUrls = LinkedHashSet<String>()
+        syncPreferences.pendingChapterDeletions().forEach { pending ->
+            val raw = chapterKeyOf(pending.key) ?: return@forEach
+            val identity = HitomiIdentity.normalizeIdentity(raw.sourceId, raw.mangaUrl)
+            chapterUrlsByMangaIdentity.getOrPut(identity) { mutableSetOf() } += raw.chapterUrl
+            candidateIdentities.putIfAbsent(identity, TombstoneIdentity(raw.sourceId, raw.mangaUrl))
+            allChapterUrls += raw.chapterUrl
+        }
+        if (chapterUrlsByMangaIdentity.isEmpty()) return
+
+        val mangaRows = syncRepository
+            .getMangaTombstoneCandidates(candidateIdentities.values.toList())
+            .filter { HitomiIdentity.normalizeIdentity(it.sourceId, it.url) in chapterUrlsByMangaIdentity }
+            .distinctBy { it.id }
+        if (mangaRows.isEmpty()) return
+        val mangaById = mangaRows.associateBy { it.id }
+        val chapterRows = chapterRepository.getChapterTombstoneCandidates(
+            mangaIds = mangaRows.map { it.id },
+            chapterUrls = allChapterUrls,
+        )
+        val liveRows = chapterRows.mapNotNull { chapter ->
+            val manga = mangaById[chapter.mangaId] ?: return@mapNotNull null
+            val identity = HitomiIdentity.normalizeIdentity(manga.sourceId, manga.url)
+            if (chapter.url !in chapterUrlsByMangaIdentity[identity].orEmpty()) return@mapNotNull null
+            LiveTombstoneKey(chapterTombstoneKey(manga.sourceId, manga.url, chapter.url), chapter.lastModifiedAt)
+        }
+        if (liveRows.isEmpty()) return
+        syncPreferences.cancelDeletedChaptersForNewerRows(liveRows)
+    }
+    // KUN <--
+
     // SY -->
     private suspend fun getMangasModifiedSince(since: Long): List<Manga> {
         return syncRepository.getMangasModifiedSince(since)
@@ -1467,9 +1535,6 @@ class SyncManager(
     }
 
     companion object {
-        // KUN -->
-        private const val MAX_BOUND_IDS = 500
-        // KUN <--
         private val NON_SYNCABLE_PREFERENCE_KEYS = setOf(
             "categorized_display",
             // Local unmapped category IDs

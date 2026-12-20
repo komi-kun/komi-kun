@@ -4,7 +4,9 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.sync.chapterKeyOf
 import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
+import eu.kanade.tachiyomi.data.sync.mangaKeyOf
 import eu.kanade.tachiyomi.data.sync.mangaTombstoneKey
 import exh.EXHMigrations
 import exh.source.MERGED_SOURCE_ID
@@ -202,16 +204,45 @@ class MangaRestorer(
         // A restored manga or chapter is live locally again: cancel any queued raw/canonical Hitomi
         // tombstone so the next sync cannot delete what we just restored. A restore is explicit, so
         // it cancels even a tombstone newer than the restored copy (backup timestamps can be older).
-        val restoredMangaKeys = entries.map { entry ->
-            val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
-            mangaTombstoneKey(source, url)
+        // Skip building any keys when the queues are empty, and only build keys for restored rows
+        // that can match a queued identity: never expand every chapter key of every chunk.
+        if (syncPreferences.hasPendingMangaDeletions()) {
+            val pendingIdentities = syncPreferences.pendingMangaDeletions().mapNotNullTo(HashSet()) { pending ->
+                val raw = mangaKeyOf(pending.key) ?: return@mapNotNullTo null
+                HitomiIdentity.normalizeIdentity(raw.first, raw.second)
+            }
+            if (pendingIdentities.isNotEmpty()) {
+                val restoredMangaKeys = entries.mapNotNull { entry ->
+                    val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
+                    if ((source to url) in pendingIdentities) mangaTombstoneKey(source, url) else null
+                }
+                if (restoredMangaKeys.isNotEmpty()) syncPreferences.cancelDeletedManga(restoredMangaKeys)
+            }
         }
-        syncPreferences.cancelDeletedManga(restoredMangaKeys)
-        val restoredChapterKeys = entries.flatMap { entry ->
-            val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
-            entry.chapters.map { chapterTombstoneKey(source, url, it.url) }
+        if (syncPreferences.hasPendingChapterDeletions()) {
+            val pendingUrlsByIdentity = HashMap<Pair<Long, String>, MutableSet<String>>()
+            syncPreferences.pendingChapterDeletions().forEach { pending ->
+                val raw = chapterKeyOf(pending.key) ?: return@forEach
+                val identity = HitomiIdentity.normalizeIdentity(raw.sourceId, raw.mangaUrl)
+                pendingUrlsByIdentity.getOrPut(identity) { mutableSetOf() } += raw.chapterUrl
+            }
+            if (pendingUrlsByIdentity.isNotEmpty()) {
+                val restoredChapterKeys = ArrayList<String>()
+                entries.forEach { entry ->
+                    val identity = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
+                    val pendingUrls = pendingUrlsByIdentity[identity] ?: return@forEach
+                    val (source, url) = identity
+                    entry.chapters.forEach { chapter ->
+                        if (chapter.url in pendingUrls) {
+                            restoredChapterKeys += chapterTombstoneKey(source, url, chapter.url)
+                        }
+                    }
+                }
+                if (restoredChapterKeys.isNotEmpty()) {
+                    syncPreferences.cancelDeletedChapters(restoredChapterKeys)
+                }
+            }
         }
-        syncPreferences.cancelDeletedChapters(restoredChapterKeys)
         // KUN <--
     }
     // KMK/SY -->

@@ -144,7 +144,22 @@ class HitomiBackupCoalescingTest {
     }
 
     @Test
-    fun `single hitomi entry is returned as a canonical new copy`() {
+    fun `single canonical hitomi entry is returned as the same instance`() {
+        val canonicalManga = BackupManga(
+            source = delegated,
+            url = canonical,
+            title = "Canonical",
+            chapters = listOf(chapter("/c1")),
+            history = listOf(history("/h1", 10)),
+        )
+
+        val result = coalesceHitomiBackupMangas(listOf(canonicalManga))
+
+        assertSame(canonicalManga, result.single())
+    }
+
+    @Test
+    fun `single legacy hitomi entry is a shallow identity-normalized copy sharing lists`() {
         val legacy = BackupManga(
             source = HitomiIdentity.OLD_SOURCE_ID,
             url = legacyUrl,
@@ -159,11 +174,28 @@ class HitomiBackupCoalescingTest {
         assertNotSame(legacy, merged)
         assertEquals(delegated, merged.source)
         assertEquals(canonical, merged.url)
-        assertNotSame(legacy.chapters.single(), merged.chapters.single())
-        assertNotSame(legacy.history.single(), merged.history.single())
+        assertEquals("Legacy", merged.title)
+        // The shallow copy shares the chapter and history lists and their objects; it never
+        // rebuilds them for a singleton.
+        assertSame(legacy.chapters, merged.chapters)
+        assertSame(legacy.chapters.single(), merged.chapters.single())
+        assertSame(legacy.history, merged.history)
+        assertSame(legacy.history.single(), merged.history.single())
         // Inputs are untouched.
         assertEquals(HitomiIdentity.OLD_SOURCE_ID, legacy.source)
         assertEquals(legacyUrl, legacy.url)
+    }
+
+    @Test
+    fun `non-hitomi entries are returned as the same instances without copying`() {
+        val first = BackupManga(source = 42L, url = "/same", title = "One")
+        val second = BackupManga(source = 42L, url = "/same", title = "Two")
+
+        val result = coalesceHitomiBackupMangas(listOf(first, second))
+
+        assertEquals(2, result.size)
+        assertSame(first, result[0])
+        assertSame(second, result[1])
     }
 
     @Test
@@ -174,8 +206,12 @@ class HitomiBackupCoalescingTest {
         val result = coalesceHitomiBackupMangas(listOf(all, en))
 
         assertEquals(2, result.size)
+        assertSame(all, result[0])
         assertEquals(delegated to canonical, result[0].source to result[0].url)
+        assertNotSame(en, result[1])
         assertEquals(english to canonical, result[1].source to result[1].url)
+        assertSame(en.chapters, result[1].chapters)
+        assertSame(en.history, result[1].history)
     }
 
     @Test

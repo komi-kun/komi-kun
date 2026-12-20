@@ -22,9 +22,18 @@ internal fun coalesceHitomiBackupMangas(
     mangas: List<BackupManga>,
     completeChapterList: Boolean = false,
 ): List<BackupManga> {
+    if (mangas.isEmpty()) return mangas
+    // Fast path: no Hitomi entry needs identity normalization or merging at all.
+    if (mangas.none { HitomiIdentity.isHitomiSourceId(it.source) }) return mangas
+    if (mangas.size == 1) {
+        val only = mangas.single()
+        val canonical = canonicalizeHitomiBackupManga(only)
+        return if (canonical === only) mangas else listOf(canonical)
+    }
+
     val result = ArrayList<BackupManga>(mangas.size)
     val slots = HashMap<Pair<Long, String>, Int>()
-    val groups = HashMap<Pair<Long, String>, MutableList<BackupManga>>()
+    var groups: HashMap<Pair<Long, String>, MutableList<BackupManga>>? = null
 
     for (manga in mangas) {
         if (!HitomiIdentity.isHitomiSourceId(manga.source)) {
@@ -35,19 +44,69 @@ internal fun coalesceHitomiBackupMangas(
         val slot = slots[identity]
         if (slot == null) {
             slots[identity] = result.size
-            // Always replaced by the merged canonical copy below.
             result.add(manga)
-            groups[identity] = mutableListOf(manga)
         } else {
-            groups.getValue(identity).add(manga)
+            val duplicateGroups = groups ?: HashMap<Pair<Long, String>, MutableList<BackupManga>>().also {
+                groups = it
+            }
+            duplicateGroups.getOrPut(identity) { mutableListOf(result[slot]) }.add(manga)
         }
     }
 
-    for ((identity, entries) in groups) {
-        val slot = slots.getValue(identity)
-        result[slot] = mergeHitomiGroup(identity, entries, completeChapterList)
+    if (groups != null) {
+        for ((identity, entries) in groups.orEmpty()) {
+            val slot = slots.getValue(identity)
+            result[slot] = mergeHitomiGroup(identity, entries, completeChapterList)
+        }
+    }
+
+    // A singleton canonical entry stays the same instance; a singleton legacy entry becomes a
+    // shallow identity-normalized copy sharing its chapter/history list references, with no merge.
+    val mergedIdentities = groups?.keys
+    for (index in result.indices) {
+        val manga = result[index]
+        if (!HitomiIdentity.isHitomiSourceId(manga.source)) continue
+        val identity = HitomiIdentity.normalizeIdentity(manga.source, manga.url)
+        if (manga.source == identity.first && manga.url == identity.second) continue
+        if (mergedIdentities != null && identity in mergedIdentities) continue
+        result[index] = manga.shallowNormalizedCopy(identity.first, identity.second)
     }
     return result
+}
+
+/**
+ * Canonicalizes a single Hitomi entry without coalescing: a canonical entry is returned as the
+ * same instance and a legacy one as a shallow identity-normalized copy (chapter/history list
+ * references are shared, never rebuilt).
+ */
+internal fun canonicalizeHitomiBackupManga(manga: BackupManga): BackupManga {
+    if (!HitomiIdentity.isHitomiSourceId(manga.source)) return manga
+    val (source, url) = HitomiIdentity.normalizeIdentity(manga.source, manga.url)
+    return if (source == manga.source && url == manga.url) {
+        manga
+    } else {
+        manga.shallowNormalizedCopy(source, url)
+    }
+}
+
+/**
+ * A compact fingerprint of a Hitomi entry's normalized identity, used by the restore metadata
+ * pass to remember which identities have duplicates without retaining every entry's URL. A
+ * collision can only send a unique entry down the buffered duplicate path; coalescing then
+ * canonicalizes that singleton alone and changes nothing.
+ */
+internal fun hitomiIdentityFingerprint(sourceId: Long, url: String): Long {
+    val (source, normalizedUrl) = HitomiIdentity.normalizeIdentity(sourceId, url)
+    var hash = -3750763034362895579L // FNV-1a 64-bit offset basis
+    var sourceBits = source
+    repeat(8) {
+        hash = (hash xor (sourceBits and 0xFFL)) * 1099511628211L
+        sourceBits = sourceBits ushr 8
+    }
+    normalizedUrl.forEach { char ->
+        hash = (hash xor char.code.toLong()) * 1099511628211L
+    }
+    return hash
 }
 
 /**
@@ -291,6 +350,65 @@ private fun BackupChapter.copyForMerge(
     views = views,
     likes = likes,
     hasMusic = hasMusic,
+)
+
+private fun BackupManga.shallowNormalizedCopy(
+    source: Long,
+    url: String,
+): BackupManga = BackupManga(
+    source = source,
+    url = url,
+    title = title,
+    artist = artist,
+    author = author,
+    description = description,
+    genre = genre,
+    status = status,
+    thumbnailUrl = thumbnailUrl,
+    dateAdded = dateAdded,
+    viewer = viewer,
+    chapters = chapters,
+    categories = categories,
+    tracking = tracking,
+    favorite = favorite,
+    chapterFlags = chapterFlags,
+    viewer_flags = viewer_flags,
+    history = history,
+    updateStrategy = updateStrategy,
+    lastModifiedAt = lastModifiedAt,
+    favoriteModifiedAt = favoriteModifiedAt,
+    excludedScanlators = excludedScanlators,
+    version = version,
+    notes = notes,
+    initialized = initialized,
+    memo = memo,
+    nextUpdate = nextUpdate,
+    altTitles = altTitles,
+    banner = banner,
+    language = language,
+    contentRating = contentRating,
+    score = score,
+    readingMode = readingMode,
+    votes = votes,
+    originalLanguage = originalLanguage,
+    externalLinks = externalLinks,
+    trackers = trackers,
+    views = views,
+    likes = likes,
+    followers = followers,
+    extraInfo = extraInfo,
+    mergedEntries = mergedEntries,
+    flatMetadata = flatMetadata,
+    customStatus = customStatus,
+    customThumbnailUrl = customThumbnailUrl,
+    mergeSettings = mergeSettings,
+    customTitle = customTitle,
+    customArtist = customArtist,
+    customAuthor = customAuthor,
+    customDescription = customDescription,
+    customGenre = customGenre,
+    customInfoIncluded = customInfoIncluded,
+    mergedMangaReferencesIncluded = mergedMangaReferencesIncluded,
 )
 
 private fun BackupManga.mergedCopy(

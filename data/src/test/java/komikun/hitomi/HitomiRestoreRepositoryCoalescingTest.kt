@@ -9,6 +9,8 @@ import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertNotSame
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 import tachiyomi.data.Database
 import tachiyomi.data.DatabaseBindings
@@ -247,6 +249,66 @@ class HitomiRestoreRepositoryCoalescingTest {
         } finally {
             driver.close()
         }
+    }
+
+    @Test
+    fun `restored coalescer returns a canonical singleton itself and a shallow legacy copy`() {
+        val chapters = listOf(chapter("/c1", read = true))
+        val history = listOf(RestoredHistory("/h1", Instant.fromEpochMilliseconds(1_000), 60L))
+        val canonicalEntry = RestoredManga(
+            manga = hitomiManga(
+                source = delegated,
+                url = canonical,
+                title = "Canonical",
+                version = 5L,
+                lastModifiedAt = 100L,
+            ),
+            chapters = chapters,
+            categoryIds = null,
+            history = history,
+            tracks = emptyList(),
+            excludedScanlators = emptyList(),
+        )
+        val legacyEntry = RestoredManga(
+            manga = hitomiManga(
+                source = HitomiIdentity.OLD_SOURCE_ID,
+                url = legacy,
+                title = "Legacy",
+                version = 2L,
+                lastModifiedAt = 20L,
+            ),
+            chapters = chapters,
+            categoryIds = null,
+            history = history,
+            tracks = emptyList(),
+            excludedScanlators = emptyList(),
+        )
+        val nonHitomi = RestoredManga(
+            manga = Manga.create().copy(source = 42L, url = "/other", ogTitle = "Other"),
+            chapters = emptyList(),
+            categoryIds = null,
+            history = emptyList(),
+            tracks = emptyList(),
+            excludedScanlators = emptyList(),
+        )
+
+        assertSame(canonicalEntry, coalesceRestoredMangas(listOf(canonicalEntry)).single())
+
+        val normalized = coalesceRestoredMangas(listOf(legacyEntry)).single()
+        assertNotSame(legacyEntry, normalized)
+        normalized.manga.source shouldBe delegated
+        normalized.manga.url shouldBe canonical
+        normalized.manga.ogTitle shouldBe "Legacy"
+        // Singleton canonicalization is shallow: chapter/history list references are shared.
+        assertSame(chapters, normalized.chapters)
+        assertSame(chapters.single(), normalized.chapters.single())
+        assertSame(history, normalized.history)
+        assertSame(history.single(), normalized.history.single())
+        // The input is untouched.
+        legacyEntry.manga.source shouldBe HitomiIdentity.OLD_SOURCE_ID
+        legacyEntry.manga.url shouldBe legacy
+
+        assertSame(nonHitomi, coalesceRestoredMangas(listOf(nonHitomi)).single())
     }
 
     @Test

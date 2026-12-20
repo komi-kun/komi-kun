@@ -5,9 +5,15 @@ import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
+import eu.kanade.tachiyomi.data.sync.PendingChapterDeletion
+import eu.kanade.tachiyomi.data.sync.PendingMangaDeletion
+import eu.kanade.tachiyomi.data.sync.chapterTombstoneKey
+import eu.kanade.tachiyomi.data.sync.mangaTombstoneKey
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -230,6 +236,120 @@ class HitomiMangaRestorerCoalescingTest {
         // entries stay queued.
         assertEquals(setOf("@500|$unrelated"), prefs.pendingDeletedChapterKeys.get())
         assertEquals(setOf("@500|$unrelatedManga"), prefs.pendingDeletedMangaKeys.get())
+    }
+
+    @Test
+    fun `restore skips building cancellation keys when pending queues are empty`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val prefs = mockk<SyncPreferences>(relaxed = true)
+        every { prefs.hasPendingMangaDeletions() } returns false
+        every { prefs.hasPendingChapterDeletions() } returns false
+        val restoreRepository = mockk<RestoreRepository>(relaxed = true)
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val fetchInterval = mockk<FetchInterval>(relaxed = true)
+        val sourceManager = mockk<SourceManager>()
+        coEvery { sourceManager.getOrStub(any()) } returns StubSource(1L, "en", "Source")
+        val restorer = MangaRestorer(
+            restoreRepository = restoreRepository,
+            getCategories = getCategories,
+            fetchInterval = fetchInterval,
+            sourceManager = sourceManager,
+            syncPreferences = prefs,
+        )
+        restorer.isSync = true
+        coEvery {
+            restoreRepository.restoreManga(
+                any(),
+                isSync = true,
+                restoreCategories = true,
+                update = any(),
+            )
+        } returns Unit
+
+        restorer.restore(
+            backupMangas = listOf(
+                BackupManga(
+                    source = delegated,
+                    url = canonical,
+                    title = "Restored",
+                    chapters = listOf(BackupChapter(url = "/ch1", name = "/ch1")),
+                ),
+            ),
+            backupCategories = emptyList(),
+        )
+
+        verify(exactly = 0) { prefs.cancelDeletedManga(any()) }
+        verify(exactly = 0) { prefs.cancelDeletedChapters(any()) }
+        verify(exactly = 0) { prefs.pendingMangaDeletions() }
+        verify(exactly = 0) { prefs.pendingChapterDeletions() }
+    }
+
+    @Test
+    fun `restore only builds cancellation keys matching pending identities`() = runTest {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val legacy = "/doujinshi/slug-123.html"
+        val matchingManga = PendingMangaDeletion(mangaTombstoneKey(HitomiIdentity.OLD_SOURCE_ID, legacy), 500)
+        val unrelatedManga = PendingMangaDeletion("1|/other", 500)
+        val matchingChapter = PendingChapterDeletion(
+            chapterTombstoneKey(HitomiIdentity.OLD_SOURCE_ID, legacy, "/ch1"),
+            500,
+        )
+        val unrelatedChapter = PendingChapterDeletion("1|/other\u001f/ch1", 500)
+        val prefs = mockk<SyncPreferences>(relaxed = true)
+        every { prefs.hasPendingMangaDeletions() } returns true
+        every { prefs.hasPendingChapterDeletions() } returns true
+        every { prefs.pendingMangaDeletions() } returns listOf(matchingManga, unrelatedManga)
+        every { prefs.pendingChapterDeletions() } returns listOf(matchingChapter, unrelatedChapter)
+        val mangaKeysSlot = slot<Collection<String>>()
+        every { prefs.cancelDeletedManga(capture(mangaKeysSlot)) } returns Unit
+        val chapterKeysSlot = slot<Collection<String>>()
+        every { prefs.cancelDeletedChapters(capture(chapterKeysSlot)) } returns Unit
+        val restoreRepository = mockk<RestoreRepository>(relaxed = true)
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val fetchInterval = mockk<FetchInterval>(relaxed = true)
+        val sourceManager = mockk<SourceManager>()
+        coEvery { sourceManager.getOrStub(any()) } returns StubSource(1L, "en", "Source")
+        val restorer = MangaRestorer(
+            restoreRepository = restoreRepository,
+            getCategories = getCategories,
+            fetchInterval = fetchInterval,
+            sourceManager = sourceManager,
+            syncPreferences = prefs,
+        )
+        restorer.isSync = true
+        coEvery {
+            restoreRepository.restoreManga(
+                any(),
+                isSync = true,
+                restoreCategories = true,
+                update = any(),
+            )
+        } returns Unit
+
+        restorer.restore(
+            backupMangas = listOf(
+                BackupManga(
+                    source = delegated,
+                    url = canonical,
+                    title = "Restored",
+                    chapters = listOf(
+                        BackupChapter(url = "/ch1", name = "/ch1"),
+                        BackupChapter(url = "/ch2", name = "/ch2"),
+                    ),
+                ),
+            ),
+            backupCategories = emptyList(),
+        )
+
+        assertEquals(setOf(mangaTombstoneKey(delegated, canonical)), mangaKeysSlot.captured.toSet())
+        assertEquals(
+            setOf(chapterTombstoneKey(delegated, canonical, "/ch1")),
+            chapterKeysSlot.captured.toSet(),
+        )
     }
 
     @Test

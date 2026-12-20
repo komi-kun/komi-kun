@@ -10,6 +10,9 @@ import io.mockk.every
 import io.mockk.mockk
 import komikun.hitomi.HitomiIdentity
 import komikun.hitomi.coalesceHitomiBackupMangas
+import komikun.sync.LiveChapterTombstoneRow
+import komikun.sync.LiveMangaTombstoneRow
+import komikun.sync.TombstoneIdentity
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -308,25 +311,20 @@ class SyncManagerHitomiTest {
         runBlocking {
             val delegated = HitomiIdentity.SOURCE_IDS.first()
             val canonical = "https://hitomi.la/galleries/123.html"
-            val liveManga = Manga.create().copy(
-                id = 1L,
-                source = delegated,
-                url = canonical,
-                lastModifiedAt = 800L,
-            )
+            val zeroCanonical = "https://hitomi.la/galleries/999.html"
             val staleChapterKey = chapterTombstoneKey(delegated, canonical, "/stale")
             val freshChapterKey = chapterTombstoneKey(delegated, canonical, "/fresh")
-            val liveChapters = listOf(
-                Chapter.create().copy(id = 10L, mangaId = 1L, url = "/stale", lastModifiedAt = 800L),
-                Chapter.create().copy(id = 11L, mangaId = 1L, url = "/fresh", lastModifiedAt = 800L),
-            )
+            val untimedChapterKey = chapterTombstoneKey(delegated, zeroCanonical, "/zero")
+            val untimedMangaKey = mangaTombstoneKey(delegated, zeroCanonical)
             val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
                 pendingDeletedMangaKeys.set(
                     setOf(
                         // Live row is at 800: 700 is stale and cancelled, 800 is a deletion queued
-                        // after a pre-deletion snapshot and must survive.
+                        // after a pre-deletion snapshot and must survive. The untimed tombstone only
+                        // sees a live row at time 0, which can never prove it newer.
                         "@700|$delegated|$canonical",
                         "@800|$delegated|$canonical",
+                        untimedMangaKey,
                         "garbage",
                     ),
                 )
@@ -334,15 +332,33 @@ class SyncManagerHitomiTest {
                     setOf(
                         "@500|$staleChapterKey",
                         "@800|$freshChapterKey",
+                        untimedChapterKey,
                         "future-format-entry",
                     ),
                 )
             }
             val syncRepository = mockk<SyncRepository>(relaxed = true)
-            coEvery { syncRepository.getAllManga() } returns listOf(liveManga)
+            coEvery { syncRepository.getMangaTombstoneCandidates(any()) } returns listOf(
+                LiveMangaTombstoneRow(
+                    id = 1L,
+                    sourceId = delegated,
+                    url = canonical,
+                    lastModifiedAt = 800L,
+                ),
+                LiveMangaTombstoneRow(
+                    id = 2L,
+                    sourceId = delegated,
+                    url = zeroCanonical,
+                    lastModifiedAt = 0L,
+                ),
+            )
             coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
             val chapterRepository = mockk<ChapterRepository>(relaxed = true)
-            coEvery { chapterRepository.getChaptersByMangaIds(any()) } returns liveChapters
+            coEvery { chapterRepository.getChapterTombstoneCandidates(any(), any()) } returns listOf(
+                LiveChapterTombstoneRow(mangaId = 1L, url = "/stale", lastModifiedAt = 800L),
+                LiveChapterTombstoneRow(mangaId = 1L, url = "/fresh", lastModifiedAt = 800L),
+                LiveChapterTombstoneRow(mangaId = 2L, url = "/zero", lastModifiedAt = 0L),
+            )
             val backupCreator = mockk<BackupCreator>(relaxed = true)
             every { backupCreator.backupMangas(any(), any()) } returns emptyFlow()
             coEvery { backupCreator.backupCategories(any()) } returns emptyList()
@@ -379,14 +395,163 @@ class SyncManagerHitomiTest {
             manager.syncData()
 
             assertEquals(
-                setOf("@800|$delegated|$canonical", "garbage"),
+                setOf("@800|$delegated|$canonical", untimedMangaKey, "garbage"),
                 prefs.pendingDeletedMangaKeys.get(),
             )
             assertEquals(
-                setOf("@800|$freshChapterKey", "future-format-entry"),
+                setOf("@800|$freshChapterKey", untimedChapterKey, "future-format-entry"),
                 prefs.pendingDeletedChapterKeys.get(),
             )
+            // Only the pending-driven candidate lookup ran; the full library scans never did.
+            coVerify(exactly = 0) { syncRepository.getAllManga() }
+            coVerify(exactly = 0) { chapterRepository.getChaptersByMangaIds(any()) }
         }
+
+    @Test
+    fun `syncData skips every live tombstone query when pending queues are empty`() = runBlocking {
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+        val backupCreator = mockk<BackupCreator>(relaxed = true)
+        every { backupCreator.backupMangas(any(), any()) } returns emptyFlow()
+        coEvery { backupCreator.backupCategories(any()) } returns emptyList()
+        coEvery { backupCreator.backupFeeds(any()) } returns emptyList()
+        coEvery { backupCreator.backupSourceCategories(any()) } returns emptyList()
+        val factory = mockk<BackupCreator.Factory>()
+        every { factory.create(any()) } returns backupCreator
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val prefs = SyncPreferences(InMemoryPreferenceStore())
+        val manager = SyncManager(
+            context = mockk(relaxed = true),
+            syncRepository = syncRepository,
+            chapterRepository = chapterRepository,
+            historyRepository = mockk(relaxed = true),
+            categoryRepository = mockk(relaxed = true),
+            mangaRepository = mockk(relaxed = true),
+            syncPreferences = prefs,
+            getCategories = getCategories,
+            pruneCategoryReferences = mockk(relaxed = true),
+            downloadManager = mockk(relaxed = true),
+            sourceManager = mockk(relaxed = true),
+            savedSearchRepository = mockk(relaxed = true),
+            sourceCategoryRepository = mockk(relaxed = true),
+            backupCreatorFactory = factory,
+            notifier = mockk(relaxed = true),
+            restorer = mockk<MangaRestorer>(relaxed = true),
+            pendingTombstones = mockk(relaxed = true),
+            chapterActions = mockk(relaxed = true),
+        )
+
+        manager.syncData()
+
+        coVerify(exactly = 0) { syncRepository.getAllManga() }
+        coVerify(exactly = 0) { syncRepository.getMangaTombstoneCandidates(any()) }
+        coVerify(exactly = 0) { chapterRepository.getChaptersByMangaIds(any()) }
+        coVerify(exactly = 0) { chapterRepository.getChapterTombstoneCandidates(any(), any()) }
+    }
+
+    @Test
+    fun `the tombstone sweep queries only identities derived from the pending keys`() = runBlocking {
+        val delegated = HitomiIdentity.SOURCE_IDS.first()
+        val canonical = "https://hitomi.la/galleries/123.html"
+        val other = "https://hitomi.la/galleries/999.html"
+        val pendingManga = "@500|${HitomiIdentity.OLD_SOURCE_ID}|/doujinshi/slug-123.html"
+        val pendingChapter = "@500|${HitomiIdentity.OLD_SOURCE_ID}|/doujinshi/slug-123.html\u001f/ch1"
+        val unrelatedManga = "@500|1|/other"
+        val unrelatedChapter = "@500|1|/other\u001f/ch9"
+        val prefs = SyncPreferences(InMemoryPreferenceStore()).apply {
+            pendingDeletedMangaKeys.set(setOf(pendingManga, unrelatedManga))
+            pendingDeletedChapterKeys.set(setOf(pendingChapter, unrelatedChapter))
+        }
+        val syncRepository = mockk<SyncRepository>(relaxed = true)
+        coEvery { syncRepository.getMangasToSync(any()) } returns emptyList()
+        val observedMangaLookups = mutableListOf<Collection<TombstoneIdentity>>()
+        coEvery { syncRepository.getMangaTombstoneCandidates(any()) } answers {
+            val requested = firstArg<Collection<TombstoneIdentity>>()
+            observedMangaLookups += requested
+            // Return a matching row plus an unrelated row the sweep must ignore.
+            requested.flatMap { identity ->
+                val normalized = HitomiIdentity.normalizeIdentity(identity.sourceId, identity.url)
+                if (normalized == (delegated to canonical)) {
+                    listOf(
+                        LiveMangaTombstoneRow(1L, delegated, canonical, 800L),
+                        LiveMangaTombstoneRow(2L, delegated, other, 800L),
+                    )
+                } else {
+                    emptyList()
+                }
+            }.distinctBy { it.id }
+        }
+        val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+        coEvery { chapterRepository.getChapterTombstoneCandidates(any(), any()) } answers {
+            val urls = secondArg<Collection<String>>()
+            if ("/ch1" in urls) {
+                listOf(
+                    LiveChapterTombstoneRow(1L, "/ch1", 800L),
+                    LiveChapterTombstoneRow(2L, "/ch1", 800L),
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val backupCreator = mockk<BackupCreator>(relaxed = true)
+        every { backupCreator.backupMangas(any(), any()) } returns emptyFlow()
+        coEvery { backupCreator.backupCategories(any()) } returns emptyList()
+        coEvery { backupCreator.backupFeeds(any()) } returns emptyList()
+        coEvery { backupCreator.backupSourceCategories(any()) } returns emptyList()
+        val factory = mockk<BackupCreator.Factory>()
+        every { factory.create(any()) } returns backupCreator
+        val getCategories = mockk<GetCategories>()
+        coEvery { getCategories.await() } returns emptyList()
+        val manager = SyncManager(
+            context = mockk(relaxed = true),
+            syncRepository = syncRepository,
+            chapterRepository = chapterRepository,
+            historyRepository = mockk(relaxed = true),
+            categoryRepository = mockk(relaxed = true),
+            mangaRepository = mockk(relaxed = true),
+            syncPreferences = prefs,
+            getCategories = getCategories,
+            pruneCategoryReferences = mockk(relaxed = true),
+            downloadManager = mockk(relaxed = true),
+            sourceManager = mockk(relaxed = true),
+            savedSearchRepository = mockk(relaxed = true),
+            sourceCategoryRepository = mockk(relaxed = true),
+            backupCreatorFactory = factory,
+            notifier = mockk(relaxed = true),
+            restorer = mockk<MangaRestorer>(relaxed = true),
+            pendingTombstones = mockk(relaxed = true),
+            chapterActions = mockk(relaxed = true),
+        )
+
+        manager.syncData()
+
+        // The manga and chapter sweeps each looked up only the identities derived from the
+        // pending keys; the chapter sweep resolved the manga identity from its pending key too.
+        assertEquals(2, observedMangaLookups.size)
+        val allowedIdentities = setOf(delegated to canonical, 1L to "/other")
+        assertTrue(
+            observedMangaLookups.all { requested ->
+                requested.isNotEmpty() && requested.all { identity ->
+                    HitomiIdentity.normalizeIdentity(identity.sourceId, identity.url) in allowedIdentities
+                }
+            },
+        )
+        coVerify {
+            chapterRepository.getChapterTombstoneCandidates(
+                match { ids -> ids.toSet() == setOf(1L) },
+                match { urls -> urls.toSet() == setOf("/ch1", "/ch9") },
+            )
+        }
+        coVerify(exactly = 0) { syncRepository.getAllManga() }
+        coVerify(exactly = 0) { chapterRepository.getChaptersByMangaIds(any()) }
+        // The unrelated live manga/chapter supplied by the mocks never matched the pending
+        // normalized identity, so the matching queued tombstones were cancelled while the
+        // unrelated queued entries stay untouched.
+        assertEquals(setOf(unrelatedManga), prefs.pendingDeletedMangaKeys.get())
+        assertEquals(setOf(unrelatedChapter), prefs.pendingDeletedChapterKeys.get())
+    }
 
     private fun syncManager(
         syncRepository: SyncRepository,

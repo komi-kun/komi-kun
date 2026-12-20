@@ -121,6 +121,14 @@ FROM chapter
 WHERE manga_id IN :mangaIds
 ORDER BY manga_id, remote_url;
 
+-- KUN -->
+getChapterTombstoneCandidates:
+SELECT manga_id, remote_url, last_modified_at
+FROM chapter
+WHERE manga_id IN :mangaIds
+AND remote_url IN :chapterUrls;
+-- KUN <--
+
 getChapterSummaryByMangaId:
 -- KUN -->
 -- Parses lettered chapter numbers the same way `merged.sq` and ChapterRecognition do: a trailing

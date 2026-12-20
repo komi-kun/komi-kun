@@ -284,25 +284,6 @@ class SyncPreferences(
     }
 
     /**
-     * Expands live row keys to the same raw/canonical tombstone key space as the pending queue and
-     * maps each target to the newest modification time seen for it (0 when the row has none).
-     */
-    private fun liveRowTimesByTombstoneKey(
-        liveRows: Collection<LiveTombstoneKey>,
-        deletionKeys: (String) -> List<String>,
-    ): Map<String, Long> {
-        val times = HashMap<String, Long>()
-        liveRows.forEach { row ->
-            val at = row.lastModifiedAt
-            deletionKeys(row.key).forEach { target ->
-                val current = times[target]
-                if (current == null || at > current) times[target] = at
-            }
-        }
-        return times
-    }
-
-    /**
      * Whether a live row modified at this time is provably newer than a queued tombstone. A row
      * without a positive time is never newer; an untimed tombstone counts as time 0, so only a
      * live row that is known to have been modified after it cancels it.
@@ -437,6 +418,18 @@ class SyncPreferences(
         pendingDeletedChapterKeys.get().mapNotNull(::parsePendingChapterDeletion)
 
     /**
+     * Whether any manga tombstone is queued at all: a cheap gate before the live-row sweep so an
+     * empty queue performs no row scan, key expansion or map build.
+     */
+    internal fun hasPendingMangaDeletions(): Boolean = pendingDeletedMangaKeys.get().isNotEmpty()
+
+    /**
+     * Whether any chapter tombstone is queued at all: a cheap gate before the live-row sweep so an
+     * empty queue performs no row scan, key expansion or map build.
+     */
+    internal fun hasPendingChapterDeletions(): Boolean = pendingDeletedChapterKeys.get().isNotEmpty()
+
+    /**
      * The queued chapter keys, raw and without normalization. Unreadable entries stay in the set
      * as they are, so callers that only need the key set keep seeing the whole queue.
      */
@@ -496,17 +489,30 @@ class SyncPreferences(
      */
     fun cancelDeletedChapters(keys: Collection<String>) {
         if (keys.isEmpty()) return
-        val targets = keys.flatMapTo(mutableSetOf()) { chapterDeletionKeys(it) }
         synchronized(tombstoneLock) {
             val pending = pendingDeletedChapterKeys.get()
-            val remaining = pending.filterNot { encoded ->
+            if (pending.isEmpty()) return
+            // Index the pending queue by every alias once instead of expanding every incoming key
+            // into one large target set and then re-expanding every pending entry against it.
+            val pendingByAlias = HashMap<String, MutableSet<String>>()
+            pending.forEach { encoded ->
                 val parsed = parsePendingChapterDeletion(encoded)
                 if (parsed == null) {
-                    encoded in targets
+                    pendingByAlias.getOrPut(encoded) { mutableSetOf() }.add(encoded)
                 } else {
-                    chapterDeletionKeys(parsed.key).any { it in targets }
+                    chapterDeletionKeys(parsed.key).forEach { alias ->
+                        pendingByAlias.getOrPut(alias) { mutableSetOf() }.add(encoded)
+                    }
                 }
             }
+            val matched = HashSet<String>()
+            keys.forEach { key ->
+                chapterDeletionKeys(key).forEach { alias ->
+                    pendingByAlias[alias]?.let { matched += it }
+                }
+            }
+            if (matched.isEmpty()) return
+            val remaining = pending.filterNot { it in matched }
             if (remaining.size != pending.size) pendingDeletedChapterKeys.set(remaining.toSet())
         }
     }
@@ -526,12 +532,30 @@ class SyncPreferences(
      * it cancels the tombstone even when the restored copy carries an older backup timestamp.
      */
     internal fun cancelDeletedChaptersForNewerRows(liveRows: Collection<LiveTombstoneKey>) {
-        if (liveRows.isEmpty()) return
-        val liveAtByTarget = liveRowTimesByTombstoneKey(liveRows, ::chapterDeletionKeys)
         synchronized(tombstoneLock) {
             val pending = pendingDeletedChapterKeys.get()
+            if (pending.isEmpty() || liveRows.isEmpty()) return
+            val parsedPending = LinkedHashMap<String, PendingChapterDeletion>()
+            val targetKeys = HashSet<String>()
+            pending.forEach { encoded ->
+                val parsed = parsePendingChapterDeletion(encoded) ?: return@forEach
+                parsedPending[encoded] = parsed
+                chapterDeletionKeys(parsed.key).forEach { targetKeys += it }
+            }
+            if (parsedPending.isEmpty()) return
+            // Record only live times for the small pending target set, never a map over all rows.
+            val liveAtByTarget = HashMap<String, Long>()
+            liveRows.forEach { row ->
+                val at = row.lastModifiedAt
+                chapterDeletionKeys(row.key).forEach { target ->
+                    if (target in targetKeys) {
+                        val current = liveAtByTarget[target]
+                        if (current == null || at > current) liveAtByTarget[target] = at
+                    }
+                }
+            }
             val remaining = pending.filterNot { encoded ->
-                val parsed = parsePendingChapterDeletion(encoded) ?: return@filterNot false
+                val parsed = parsedPending[encoded] ?: return@filterNot false
                 val liveAt = chapterDeletionKeys(parsed.key).mapNotNull(liveAtByTarget::get).maxOrNull()
                     ?: return@filterNot false
                 liveAt.isNewerThanTombstone(parsed.atSeconds)
@@ -596,13 +620,30 @@ class SyncPreferences(
      */
     fun cancelDeletedManga(keys: Collection<String>) {
         if (keys.isEmpty()) return
-        val targets = keys.flatMapTo(mutableSetOf()) { mangaDeletionKeys(it) }
         synchronized(tombstoneLock) {
             val pending = pendingDeletedMangaKeys.get()
-            val remaining = pending.filterNot { encoded ->
-                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
-                mangaDeletionKeys(parsed.key).any { it in targets }
+            if (pending.isEmpty()) return
+            // Index the pending queue by every alias once instead of expanding every incoming key
+            // into one large target set and then re-expanding every pending entry against it.
+            val pendingByAlias = HashMap<String, MutableSet<String>>()
+            pending.forEach { encoded ->
+                val parsed = parsePendingMangaDeletion(encoded)
+                if (parsed == null) {
+                    pendingByAlias.getOrPut(encoded) { mutableSetOf() }.add(encoded)
+                } else {
+                    mangaDeletionKeys(parsed.key).forEach { alias ->
+                        pendingByAlias.getOrPut(alias) { mutableSetOf() }.add(encoded)
+                    }
+                }
             }
+            val matched = HashSet<String>()
+            keys.forEach { key ->
+                mangaDeletionKeys(key).forEach { alias ->
+                    pendingByAlias[alias]?.let { matched += it }
+                }
+            }
+            if (matched.isEmpty()) return
+            val remaining = pending.filterNot { it in matched }
             if (remaining.size != pending.size) pendingDeletedMangaKeys.set(remaining.toSet())
         }
     }
@@ -614,12 +655,30 @@ class SyncPreferences(
      * tombstone. Explicit restores use [cancelDeletedManga] instead.
      */
     internal fun cancelDeletedMangaForNewerRows(liveRows: Collection<LiveTombstoneKey>) {
-        if (liveRows.isEmpty()) return
-        val liveAtByTarget = liveRowTimesByTombstoneKey(liveRows, ::mangaDeletionKeys)
         synchronized(tombstoneLock) {
             val pending = pendingDeletedMangaKeys.get()
+            if (pending.isEmpty() || liveRows.isEmpty()) return
+            val parsedPending = LinkedHashMap<String, PendingMangaDeletion>()
+            val targetKeys = HashSet<String>()
+            pending.forEach { encoded ->
+                val parsed = parsePendingMangaDeletion(encoded) ?: return@forEach
+                parsedPending[encoded] = parsed
+                mangaDeletionKeys(parsed.key).forEach { targetKeys += it }
+            }
+            if (parsedPending.isEmpty()) return
+            // Record only live times for the small pending target set, never a map over all rows.
+            val liveAtByTarget = HashMap<String, Long>()
+            liveRows.forEach { row ->
+                val at = row.lastModifiedAt
+                mangaDeletionKeys(row.key).forEach { target ->
+                    if (target in targetKeys) {
+                        val current = liveAtByTarget[target]
+                        if (current == null || at > current) liveAtByTarget[target] = at
+                    }
+                }
+            }
             val remaining = pending.filterNot { encoded ->
-                val parsed = parsePendingMangaDeletion(encoded) ?: return@filterNot false
+                val parsed = parsedPending[encoded] ?: return@filterNot false
                 val liveAt = mangaDeletionKeys(parsed.key).mapNotNull(liveAtByTarget::get).maxOrNull()
                     ?: return@filterNot false
                 liveAt.isNewerThanTombstone(parsed.atSeconds)

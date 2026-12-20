@@ -22,9 +22,17 @@ internal fun coalesceRestoredMangas(
     entries: List<RestoredManga>,
     completeChapterList: Boolean = false,
 ): List<RestoredManga> {
+    if (entries.isEmpty()) return entries
+    if (entries.none { HitomiIdentity.isHitomiSourceId(it.manga.source) }) return entries
+    if (entries.size == 1) {
+        val only = entries.single()
+        val canonical = canonicalizeRestoredManga(only)
+        return if (canonical === only) entries else listOf(canonical)
+    }
+
     val result = ArrayList<RestoredManga>(entries.size)
     val slots = HashMap<Pair<Long, String>, Int>()
-    val groups = HashMap<Pair<Long, String>, MutableList<RestoredManga>>()
+    var groups: HashMap<Pair<Long, String>, MutableList<RestoredManga>>? = null
 
     for (entry in entries) {
         val source = entry.manga.source
@@ -37,16 +45,44 @@ internal fun coalesceRestoredMangas(
         if (slot == null) {
             slots[identity] = result.size
             result.add(entry)
-            groups[identity] = mutableListOf(entry)
         } else {
-            groups.getValue(identity).add(entry)
+            val duplicateGroups = groups ?: HashMap<Pair<Long, String>, MutableList<RestoredManga>>().also {
+                groups = it
+            }
+            duplicateGroups.getOrPut(identity) { mutableListOf(result[slot]) }.add(entry)
         }
     }
 
-    for ((identity, group) in groups) {
-        result[slots.getValue(identity)] = mergeRestoredGroup(identity, group, completeChapterList)
+    if (groups != null) {
+        for ((identity, group) in groups.orEmpty()) {
+            val slot = slots.getValue(identity)
+            result[slot] = mergeRestoredGroup(identity, group, completeChapterList)
+        }
+    }
+
+    // A singleton canonical entry stays the same instance; a singleton legacy entry is a shallow
+    // identity-normalized copy sharing its chapter/history lists, with no merge.
+    val mergedIdentities = groups?.keys
+    for (index in result.indices) {
+        val entry = result[index]
+        val source = entry.manga.source
+        if (!HitomiIdentity.isHitomiSourceId(source)) continue
+        val identity = HitomiIdentity.normalizeIdentity(source, entry.manga.url)
+        if (entry.manga.source == identity.first && entry.manga.url == identity.second) continue
+        if (mergedIdentities != null && identity in mergedIdentities) continue
+        result[index] = entry.copy(manga = entry.manga.copy(source = identity.first, url = identity.second))
     }
     return result
+}
+
+private fun canonicalizeRestoredManga(entry: RestoredManga): RestoredManga {
+    if (!HitomiIdentity.isHitomiSourceId(entry.manga.source)) return entry
+    val (source, url) = HitomiIdentity.normalizeIdentity(entry.manga.source, entry.manga.url)
+    return if (entry.manga.source == source && entry.manga.url == url) {
+        entry
+    } else {
+        entry.copy(manga = entry.manga.copy(source = source, url = url))
+    }
 }
 
 private fun mergeRestoredGroup(

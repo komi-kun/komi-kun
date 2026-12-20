@@ -7,6 +7,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import komikun.sync.LiveChapterTombstoneRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import logcat.LogPriority
@@ -298,6 +299,28 @@ class ChapterRepositoryImpl(
             .getChaptersByMangaIds(mangaIds, ChapterMapper::mapChapter)
             .awaitAsList()
     }
+
+    override suspend fun getChapterTombstoneCandidates(
+        mangaIds: Collection<Long>,
+        chapterUrls: Collection<String>,
+    ): List<LiveChapterTombstoneRow> {
+        if (mangaIds.isEmpty() || chapterUrls.isEmpty()) return emptyList()
+        val ids = mangaIds.toList()
+        val urls = chapterUrls.toList()
+        val rows = ArrayList<LiveChapterTombstoneRow>()
+        for (idChunk in ids.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
+            for (urlChunk in urls.chunked(MAX_TOMBSTONE_BOUND_IDS)) {
+                rows += database.chapterQueries.getChapterTombstoneCandidates(
+                    mangaIds = idChunk,
+                    chapterUrls = urlChunk,
+                    mapper = { mangaId, remoteUrl, lastModifiedAt ->
+                        LiveChapterTombstoneRow(mangaId, remoteUrl, lastModifiedAt)
+                    },
+                ).awaitAsList()
+            }
+        }
+        return rows
+    }
     // KUN <--
 
     // SY -->
@@ -360,4 +383,11 @@ class ChapterRepositoryImpl(
             .map { scanlators -> scanlators.flatMap { it.ifEmpty { listOf("") } }.distinct() }
     }
     // SY <--
+
+    // KUN -->
+    private companion object {
+        /** Bind ids per statement: SQLite allows 999 variables before Android 11. */
+        const val MAX_TOMBSTONE_BOUND_IDS = 400
+    }
+    // KUN <--
 }

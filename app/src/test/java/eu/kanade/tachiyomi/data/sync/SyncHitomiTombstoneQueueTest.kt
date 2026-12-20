@@ -450,6 +450,29 @@ class SyncHitomiTombstoneQueueTest {
     }
 
     @Test
+    fun `empty pending queues return before iterating incoming keys or live rows`() {
+        val prefs = syncPreferences()
+        val untouchedKeys = object : AbstractCollection<String>() {
+            override val size: Int get() = error("incoming keys iterated")
+            override fun isEmpty(): Boolean = false
+            override fun iterator(): Iterator<String> = error("incoming keys iterated")
+        }
+        val untouchedLiveRows = object : AbstractCollection<LiveTombstoneKey>() {
+            override val size: Int get() = error("live rows iterated")
+            override fun isEmpty(): Boolean = error("live rows checked")
+            override fun iterator(): Iterator<LiveTombstoneKey> = error("live rows iterated")
+        }
+
+        prefs.cancelDeletedChapters(untouchedKeys)
+        prefs.cancelDeletedManga(untouchedKeys)
+        prefs.cancelDeletedChaptersForNewerRows(untouchedLiveRows)
+        prefs.cancelDeletedMangaForNewerRows(untouchedLiveRows)
+
+        assertTrue(prefs.pendingDeletedChapterKeys.get().isEmpty())
+        assertTrue(prefs.pendingDeletedMangaKeys.get().isEmpty())
+    }
+
+    @Test
     fun `an untimed legacy entry stays readable as untimed`() {
         val prefs = syncPreferences(
             chapterKeys = setOf(legacyChapter),
