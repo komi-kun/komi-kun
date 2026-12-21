@@ -33,7 +33,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -58,6 +57,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.core.archive.CbzCrypto
 import mihon.core.archive.ZipWriter
@@ -83,6 +83,7 @@ import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.i18n.MR
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -132,6 +133,37 @@ class Downloader(
     @Volatile
     private var downloaderJob: Job? = null
 
+    // KUN -->
+    // Serialises runs and bounds how long a new one waits for a previous job that is stuck in a
+    // blocking page write/OCR/network call; the previous job releases this only when it really ends.
+    // Internal var so tests can inject a short timeout.
+    internal var runHandoff = DownloaderRunHandoff(PREVIOUS_RUN_HANDOFF_TIMEOUT)
+
+    // True when the latest start could not enter because the previous run was still finishing after
+    // the handoff timeout. The worker turns this into a retry instead of silently stranding QUEUE.
+    @Volatile
+    internal var isStartDeferred: Boolean = false
+        private set
+
+    // True once a run has started in this process. A queue restored from SharedPreferences has not
+    // started one yet, so `queueChapters` may still auto-start it; after a pause/stop it must not.
+    @Volatile
+    private var hasStarted = false
+
+    // Serialises restore passes: the initial bounded retry loop and a later start()'s retry of
+    // entries a transient DB failure left unresolved.
+    private val restoreLock = Mutex()
+
+    // True while persisted entries remain unresolved after a restore attempt (transient DB failure
+    // or a store read exception). The worker returns Result.retry() instead of success, and a later
+    // start() re-attempts the restore from the store once the DB is readable again.
+    @Volatile
+    internal var isRestorePending: Boolean = false
+        private set
+
+    private val restoreJob: Job
+    // KUN <--
+
     /**
      * Whether the downloader is running.
      */
@@ -146,12 +178,93 @@ class Downloader(
 
     init {
         // KUN -->
-        // addAllToQueue writes to SharedPreferences, so it must not run on the main thread
-        scope.launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
-            addAllToQueue(withContext(Dispatchers.IO) { store.restore() })
+        // addAllToQueue writes to SharedPreferences, so it must not run on the main thread.
+        // Restored downloads are installed in the queue before `commitRestored` touches the store,
+        // and entries a DB failure left unresolved stay persisted for the retry loop.
+        restoreJob = scope.launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
+            restorePersistedQueue()
         }
         // KUN <--
     }
+
+    /**
+     * Waits for the persisted queue restore (including its transient-failure retries) to finish.
+     */
+    // KUN -->
+    suspend fun awaitRestore() {
+        restoreJob.join()
+    }
+
+    private suspend fun restorePersistedQueue() {
+        restoreLock.withLock {
+            var attempt = 0
+            while (true) {
+                if (!restoreOnce()) return
+                if (attempt >= MAX_RESTORE_RETRIES) return
+                attempt++
+                delay(RESTORE_RETRY_DELAY_MS)
+            }
+        }
+    }
+
+    /**
+     * Runs one restore pass and installs it. Returns true when entries are still unresolved
+     * (including a store read failure), so the caller knows the persisted queue may still hold work.
+     */
+    private suspend fun restoreOnce(): Boolean {
+        return try {
+            val restored = withContext(Dispatchers.IO) { store.restore() }
+            // KUN -->
+            // Installing the restored queue and committing its store keys are serialized with
+            // every queue edit (queueChapters/updateQueue/dequeue) under the same lock, so a
+            // chapter queued between the snapshot and commit cannot have its key deleted.
+            lock.withLock {
+                if (restored.downloads.isNotEmpty()) {
+                    installRestoredDownloads(restored.downloads)
+                }
+                val kept = queueState.value.filter { it.chapter.id.toString() in restored.handledKeys }
+                store.commitRestored(restored, kept)
+            }
+            // KUN <--
+            isRestorePending = restored.hasUnresolved
+            restored.hasUnresolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Downloader: restoring the persisted queue failed" }
+            isRestorePending = true
+            true
+        }
+    }
+
+    /**
+     * Retries the persisted queue once a previous attempt exhausted its bounded retries and left
+     * entries unresolved. Serialized so concurrent starts cannot double-install; a no-op once the
+     * store recovered or another caller cleared the pending flag.
+     */
+    private suspend fun retryPendingRestore() {
+        if (!isRestorePending) return
+        restoreLock.withLock {
+            if (!isRestorePending) return
+            restoreOnce()
+        }
+    }
+
+    private fun installRestoredDownloads(downloads: List<Download>) {
+        _queueState.update { queue ->
+            val queuedIds = queue.mapTo(HashSet()) { it.chapter.id }
+            val toAdd = downloads.filter { it.chapter.id !in queuedIds }
+            toAdd.forEach { it.status = Download.State.QUEUE }
+            // KUN -->
+            // Merge by persisted order: a chapter queued while the restore was resolving was
+            // persisted after the restored entries (the store counter seeds past them), so live
+            // and persisted order stay identical instead of flipping restored entries to the end.
+            // A stable sort keeps unknown orders at the end in their original relative order.
+            (queue + toAdd).sortedBy { it.persistedOrder }
+            // KUN <--
+        }
+    }
+    // KUN <--
 
     /**
      * Starts the downloader. It doesn't do anything if it's already running or there isn't anything
@@ -159,7 +272,16 @@ class Downloader(
      *
      * @return true if the downloader is started, false otherwise.
      */
-    suspend fun start(): Boolean = lock.withLock { startLocked() }
+    suspend fun start(): Boolean {
+        // KUN -->
+        // The worker may start before the persisted queue has finished loading; waiting here keeps
+        // it from seeing an empty queue and dropping the restored downloads. If the initial bounded
+        // restore attempts exhausted while the DB was failing, this retry recovers those entries.
+        awaitRestore()
+        retryPendingRestore()
+        // KUN <--
+        return lock.withLock { startLocked() }
+    }
 
     /**
      * Stops the downloader.
@@ -189,6 +311,12 @@ class Downloader(
      */
     suspend fun clearQueue() = lock.withLock {
         cancelDownloaderJob()
+        // KUN -->
+        isStartDeferred = false
+        // Explicit clear removes the persisted entries, including unresolved ones, so no later
+        // start/worker run should retry a restore for them.
+        isRestorePending = false
+        // KUN <--
 
         internalClearQueue()
         notifier.dismissProgress()
@@ -208,6 +336,10 @@ class Downloader(
 
         isPaused = false
 
+        // KUN -->
+        hasStarted = true
+        isStartDeferred = false
+        // KUN <--
         launchDownloaderJob()
 
         return pending.isNotEmpty()
@@ -215,6 +347,9 @@ class Downloader(
 
     private fun stopLocked(reason: String? = null) {
         cancelDownloaderJob()
+        // KUN -->
+        isStartDeferred = false
+        // KUN <--
         queueState.value
             .filter { it.status == Download.State.DOWNLOADING }
             // KUN -->
@@ -239,6 +374,9 @@ class Downloader(
 
     private fun pauseLocked() {
         cancelDownloaderJob()
+        // KUN -->
+        isStartDeferred = false
+        // KUN <--
         queueState.value
             .filter { it.status == Download.State.DOWNLOADING }
             .forEach { it.status = Download.State.QUEUE }
@@ -251,65 +389,75 @@ class Downloader(
     private fun launchDownloaderJob() {
         if (isRunning) return
 
-        val previousJob = downloaderJob
+        // KUN -->
         downloaderJob = scope.launch {
-            // Page writes block, so a canceled job can still be writing the pages this one would start on. Not
-            // cancelable, so a job canceled while waiting still finishes after the one before it.
-            withContext(NonCancellable) { previousJob?.join() }
-            val owner = coroutineContext.job
+            // Page writes block, so a canceled job can still be writing the pages this one would
+            // start on. `runHandoff` waits for that job's real completion, cancellably, and bounds
+            // the wait; a timed-out start logs and leaves the queue intact instead of overlapping.
+            val entered = runHandoff.withRun {
+                isStartDeferred = false
+                val owner = currentCoroutineContext().job
 
-            val activeDownloadsFlow = combine(
-                queueState,
-                downloadPreferences.parallelSourceLimit.changes(),
-            ) { a, b -> a to b }.transformLatest { (queue, parallelCount) ->
-                while (true) {
-                    val activeDownloads = queue.asSequence()
-                        // Ignore completed downloads, leave them in the queue
-                        .filter { it.status.value <= Download.State.DOWNLOADING.value }
-                        .groupBy { it.source }
-                        .toList()
-                        .take(parallelCount)
-                        .map { (_, downloads) -> downloads.first() }
-                    emit(activeDownloads)
+                val activeDownloadsFlow = combine(
+                    queueState,
+                    downloadPreferences.parallelSourceLimit.changes(),
+                ) { a, b -> a to b }.transformLatest { (queue, parallelCount) ->
+                    while (true) {
+                        val activeDownloads = queue.asSequence()
+                            // Ignore completed downloads, leave them in the queue
+                            .filter { it.status.value <= Download.State.DOWNLOADING.value }
+                            .groupBy { it.source }
+                            .toList()
+                            .take(parallelCount)
+                            .map { (_, downloads) -> downloads.first() }
+                        emit(activeDownloads)
 
-                    if (activeDownloads.isEmpty()) break
-                    // Suspend until a download enters the ERROR state
-                    val activeDownloadsErroredFlow =
-                        combine(activeDownloads.map(Download::statusFlow)) { states ->
-                            states.contains(Download.State.ERROR)
-                        }.filter { it }
-                    activeDownloadsErroredFlow.first()
+                        if (activeDownloads.isEmpty()) break
+                        // Suspend until a download enters the ERROR state
+                        val activeDownloadsErroredFlow =
+                            combine(activeDownloads.map(Download::statusFlow)) { states ->
+                                states.contains(Download.State.ERROR)
+                            }.filter { it }
+                        activeDownloadsErroredFlow.first()
+                    }
+                }
+                    .distinctUntilChanged()
+
+                // Use supervisorScope to cancel child jobs when the downloader job is cancelled
+                supervisorScope {
+                    val sourceJobs = mutableMapOf<HttpSource, Job>()
+                    val downloadJobs = ConcurrentHashMap<Download, Job>()
+
+                    // A source runs several of its chapters at once, so a removed one is stopped by itself
+                    launch {
+                        queueState.collect { queue ->
+                            downloadJobs.keys.filter { it !in queue }.forEach { downloadJobs.remove(it)?.cancel() }
+                        }
+                    }
+
+                    activeDownloadsFlow.collectLatest { activeDownloads ->
+                        val activeSources = activeDownloads.map { it.source }
+                        val sourceJobsToStop = sourceJobs.filter { it.key !in activeSources }
+                        sourceJobsToStop.forEach { (source, job) ->
+                            job.cancel()
+                            sourceJobs.remove(source)
+                        }
+
+                        val sourcesToStart = activeSources.filter { it !in sourceJobs }
+                        sourcesToStart.forEach { source ->
+                            sourceJobs[source] = launchSourceJob(source, downloadJobs, owner)
+                        }
+                    }
                 }
             }
-                .distinctUntilChanged()
-
-            // Use supervisorScope to cancel child jobs when the downloader job is cancelled
-            supervisorScope {
-                val sourceJobs = mutableMapOf<HttpSource, Job>()
-                val downloadJobs = ConcurrentHashMap<Download, Job>()
-
-                // A source runs several of its chapters at once, so a removed one is stopped by itself
-                launch {
-                    queueState.collect { queue ->
-                        downloadJobs.keys.filter { it !in queue }.forEach { downloadJobs.remove(it)?.cancel() }
-                    }
-                }
-
-                activeDownloadsFlow.collectLatest { activeDownloads ->
-                    val activeSources = activeDownloads.map { it.source }
-                    val sourceJobsToStop = sourceJobs.filter { it.key !in activeSources }
-                    sourceJobsToStop.forEach { (source, job) ->
-                        job.cancel()
-                        sourceJobs.remove(source)
-                    }
-
-                    val sourcesToStart = activeSources.filter { it !in sourceJobs }
-                    sourcesToStart.forEach { source ->
-                        sourceJobs[source] = launchSourceJob(source, downloadJobs, owner)
-                    }
+            if (entered == null) {
+                isStartDeferred = true
+                logcat(LogPriority.WARN) {
+                    "Downloader: previous run still active after ${PREVIOUS_RUN_HANDOFF_TIMEOUT}; not starting another"
                 }
             }
         }
+        // KUN <--
     }
 
     /**
@@ -365,7 +513,11 @@ class Downloader(
             }
             stopIfFinished(owner)
         } catch (e: Throwable) {
-            if (e is CancellationException) throw e
+            // KUN -->
+            // Rethrows only when this job itself was cancelled; an extension's own
+            // CancellationException fails this download like any other error below.
+            currentCoroutineContext().ensureActive()
+            // KUN <--
             logcat(LogPriority.ERROR, e)
             notifier.onError(e.message)
             stopIfCurrent(owner)
@@ -399,7 +551,6 @@ class Downloader(
         if (source.id == MERGED_SOURCE_ID) return false
         // KMK <--
 
-        val wasEmpty = queueState.value.isEmpty()
         val chaptersToQueue = withContext(Dispatchers.IO) {
             val downloadedChapterIds = provider.findDownloadedChapterIds(chapters, manga, source)
             val queuedChapterIds = queueState.value.mapTo(HashSet()) { it.chapter.id }
@@ -417,10 +568,25 @@ class Downloader(
         }
 
         if (chaptersToQueue.isNotEmpty()) {
-            addAllToQueue(chaptersToQueue)
+            // KUN -->
+            // Serialized with restore's install/commit so a chapter queued during the restore
+            // cannot have its freshly persisted key removed by the commit's snapshot. `wasEmpty`
+            // is sampled under the same lock as the append so a restore installing concurrently
+            // cannot invert the auto-start decision against the live queue state.
+            val shouldAutoStart = lock.withLock {
+                val wasEmpty = queueState.value.isEmpty()
+                addAllToQueue(chaptersToQueue)
+                // A restored queue has not started a run yet (`!hasStarted`), so queueing chapters
+                // on top of it must still auto-start it; after a pause/stop `hasStarted` keeps the
+                // old rule.
+                autoStart && (wasEmpty || !hasStarted)
+            }
+            // KUN <--
 
             // Start downloader if needed
-            if (autoStart && wasEmpty) {
+            // KUN -->
+            if (shouldAutoStart) {
+                // KUN <--
                 val queuedDownloads = queueState.value.count { it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value
                     .groupBy { it.source }
@@ -516,7 +682,11 @@ class Downloader(
                 chapterName = download.chapter.name,
             )
         }.getOrElse { e ->
-            if (e is CancellationException) throw e
+            // KUN -->
+            // Contained best-effort OCR: rethrow only our own cancellation; a stray cancellation
+            // from the OCR session must not fail a download.
+            currentCoroutineContext().ensureActive()
+            // KUN <--
             logcat(LogPriority.WARN, e) { "Downloader: inline OCR could not start for chapter=${download.chapter.id}" }
             null
         }
@@ -559,6 +729,11 @@ class Downloader(
                             try {
                                 page.imageUrl = download.source.getImageUrl(page)
                             } catch (e: Throwable) {
+                                // KUN -->
+                                // Rethrows only when this job itself was cancelled; an extension's own
+                                // CancellationException fails this page below.
+                                currentCoroutineContext().ensureActive()
+                                // KUN <--
                                 page.status = Page.State.Error(e)
                             }
                         }
@@ -596,7 +771,10 @@ class Downloader(
             val ocrBaked = try {
                 runCatching { inlineOcr?.bake(tmpDir, chapterDirname, pageList.size) == true }
                     .getOrElse { e ->
-                        if (e is CancellationException) throw e
+                        // KUN -->
+                        // Same containment as the session start: only our cancellation escapes.
+                        currentCoroutineContext().ensureActive()
+                        // KUN <--
                         logcat(LogPriority.WARN, e) { "Downloader: inline OCR bake failed for chapter=${download.chapter.id}" }
                         false
                     }
@@ -669,7 +847,11 @@ class Downloader(
 
             download.status = Download.State.DOWNLOADED
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            // KUN -->
+            // Rethrows only when this job itself was cancelled; an extension's own
+            // CancellationException marks the chapter as an error below.
+            currentCoroutineContext().ensureActive()
+            // KUN <--
             // If the page list threw, it will resume here
             logcat(LogPriority.ERROR, error)
             download.status = Download.State.ERROR
@@ -736,9 +918,11 @@ class Downloader(
             // Handed back so the inline OCR run reads the bytes just written, not the chapter.
             file
         } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            // A cancelled image call fails its read with an IOException
+            // KUN -->
+            // Rethrows only when this job itself was cancelled; an extension's own
+            // CancellationException marks this page as an error below.
             currentCoroutineContext().ensureActive()
+            // KUN <--
             // Mark this page as error and allow to download the remaining
             page.progress = 0
             page.status = Page.State.Error(e)
@@ -1038,8 +1222,11 @@ class Downloader(
                 }
             }
             downloads.forEach { it.status = Download.State.QUEUE }
-            store.clear()
-            store.addAll(downloads)
+            // KUN -->
+            // Replace only the live queue entries; entries still unresolved from a failed restore
+            // are not in `queue` and must stay persisted for a later restore.
+            store.replaceQueue(previous = queue, downloads = downloads)
+            // KUN <--
             downloads
         }
     }
@@ -1067,8 +1254,44 @@ class Downloader(
         const val WARNING_NOTIF_TIMEOUT_MS = 30_000L
         const val CHAPTERS_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 15
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 30
+        // KUN -->
+        private const val MAX_RESTORE_RETRIES = 3
+        private const val RESTORE_RETRY_DELAY_MS = 100L
+        private val PREVIOUS_RUN_HANDOFF_TIMEOUT = 60.seconds
+        // KUN <--
     }
 }
 
 // Arbitrary minimum required space to start a download: 200 MB
 private const val MIN_DISK_SPACE = 200L * 1024 * 1024
+
+// KUN -->
+/**
+ * Hands the live downloader slot from one run to the next without letting two runs touch the same
+ * temp directories at once.
+ *
+ * The previous job can still be inside a blocking page write, archive or OCR call after it was
+ * cancelled, so a new run must wait for it to really finish — but only up to [timeout]. Waiting is
+ * cancellable (a stop while waiting returns immediately), and a timeout leaves the queue untouched
+ * instead of overlapping runs. A timed-out run logs in `Downloader.launchDownloaderJob`.
+ */
+internal class DownloaderRunHandoff(
+    private val timeout: Duration,
+) {
+    private val mutex = Mutex()
+
+    suspend fun <T> withRun(block: suspend () -> T): T? {
+        var locked = false
+        return try {
+            withTimeoutOrNull(timeout) {
+                mutex.lock()
+                locked = true
+            } ?: return null
+            currentCoroutineContext().ensureActive()
+            block()
+        } finally {
+            if (locked) mutex.unlock()
+        }
+    }
+}
+// KUN <--
