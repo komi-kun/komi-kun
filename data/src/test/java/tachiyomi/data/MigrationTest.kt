@@ -1156,6 +1156,128 @@ class MigrationTest {
             }
         }
     }
+
+    // KUN -->
+    /**
+     * `77.sqm` recreates the four views with the excluded-scanlator fast path (and drops the dead
+     * `maxReadAt` columns from `historyView`) and adds the performance indexes. The migrated schema
+     * must match a fresh one, preserve rows and serve the new views.
+     */
+    @Test
+    fun `migration 77 recreates the performance views and indexes matching fresh schema`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-perf-views-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                // Stop at the pre-77 schema: 76.sqm has run, 77.sqm has not.
+                Database.Schema.migrate(driver, 49L, 77L).await()
+                driver.viewExists("nonLibraryView") shouldBe false
+                driver.columnCount("historyView", "maxReadAt") shouldBe 1
+                ("manga_source_id_id_index" in driver.indexList("manga").map { it.first }) shouldBe false
+
+                driver.execute(
+                    null,
+                    "INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy, " +
+                        "remote_memo, remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers, " +
+                        "remote_stats, user_favorite_at, user_notes, user_reader_flags, user_chapter_flags, " +
+                        "state_chapter_fetch_interval, state_initialized, last_modified_at, version, is_syncing, " +
+                        "favorite_modified_at) VALUES " +
+                        "(300, 1, '/m/300', 'Fav', 0, 0, '{}', '[]', '[]', '[]', '{}', '{}', 1000, '', 0, 0, 0, 1, 10, 1, 0, 500), " +
+                        "(301, 2, '/m/301', 'NonFav', 0, 0, '{}', '[]', '[]', '[]', '{}', '{}', NULL, '', 0, 0, 0, 1, 10, 1, 0, NULL)",
+                    0,
+                ).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO chapter(id, manga_id, remote_url, remote_name, remote_scanlators, remote_number, " +
+                        "remote_order, remote_memo, remote_content_access, remote_stats, remote_has_music, user_read, " +
+                        "user_bookmark, user_last_page_read, state_date_fetch, remote_date_upload, last_modified_at, " +
+                        "version, is_syncing) VALUES " +
+                        "(3001, 300, '/c/3001', 'Excluded', '[\"Bad\"]', '1', 1, '{}', 0, '{}', 0, 1, 0, 0, 2000, 2000, 10, 1, 0), " +
+                        "(3002, 300, '/c/3002', 'Included', '[\"Good\"]', '2', 2, '{}', 0, '{}', 0, 1, 0, 0, 2000, 2000, 10, 1, 0), " +
+                        "(3011, 301, '/c/3011', 'NonFavCh', '[\"Good\"]', '1', 1, '{}', 0, '{}', 0, 1, 0, 0, 2000, 2000, 10, 1, 0)",
+                    0,
+                ).await()
+                driver.execute(null, "INSERT INTO excluded_scanlator(manga_id, scanlator) VALUES (300, 'Bad')", 0).await()
+                driver.execute(
+                    null,
+                    "INSERT INTO history(id, manga_id, chapter_id, read_at, read_duration) VALUES " +
+                        "(3001, 300, 3001, 6000, 60), (3002, 300, 3002, 5000, 60)",
+                    0,
+                ).await()
+
+                Database.Schema.migrate(driver, 77L, Database.Schema.version).await()
+                Database.Schema.version shouldBe 78L
+
+                driver.viewExists("libraryView") shouldBe true
+                driver.viewExists("nonLibraryView") shouldBe true
+                driver.viewExists("historyView") shouldBe true
+                driver.viewExists("updatesView") shouldBe true
+                driver.columnCount("historyView", "maxReadAt") shouldBe 0
+                driver.columnCount("historyView", "maxReadAtChapterId") shouldBe 0
+
+                // Rows survive and the new views serve them (3001 is excluded from the counts and
+                // from the per-manga lastRead).
+                driver.scalarLong("SELECT count(*) FROM manga") shouldBe 2
+                driver.scalarLong("SELECT count(*) FROM chapter") shouldBe 3
+                driver.scalarLong("SELECT count(*) FROM history") shouldBe 2
+                driver.scalarLong("SELECT totalCount FROM libraryView WHERE id = 300") shouldBe 1
+                driver.scalarLong("SELECT readCount FROM libraryView WHERE id = 300") shouldBe 1
+                driver.scalarLong("SELECT lastRead FROM libraryView WHERE id = 300") shouldBe 5000
+                driver.scalarLong("SELECT totalCount FROM nonLibraryView WHERE id = 301") shouldBe 1
+                driver.scalarLong("SELECT readCount FROM nonLibraryView WHERE id = 301") shouldBe 1
+                driver.scalarLong("SELECT count(*) FROM updatesView WHERE mangaId = 300") shouldBe 2
+                driver.scalarString("SELECT excludedScanlator FROM updatesView WHERE chapterId = 3001") shouldBe "Bad"
+                driver.scalarString("SELECT excludedScanlator FROM updatesView WHERE chapterId = 3002") shouldBe null
+
+                val expectedIndexColumns = mapOf(
+                    "chapter_manga_id_stats_index" to listOf("manga_id", "user_read", "user_bookmark", "remote_date_upload", "state_date_fetch"),
+                    "chapter_manga_id_state_date_fetch_index" to listOf("manga_id", "state_date_fetch"),
+                    "chapter_manga_id_remote_url_last_modified_at_index" to listOf("manga_id", "remote_url", "last_modified_at"),
+                    "history_manga_id_read_at_id_index" to listOf("manga_id", "read_at", "id"),
+                    "pending_history_deletion_chapter_url_index" to listOf("chapter_url", "source_id", "manga_url"),
+                    "manga_source_id_id_index" to listOf("source_id", "id"),
+                )
+                val indexOwners = mapOf(
+                    "chapter_manga_id_stats_index" to "chapter",
+                    "chapter_manga_id_state_date_fetch_index" to "chapter",
+                    "chapter_manga_id_remote_url_last_modified_at_index" to "chapter",
+                    "history_manga_id_read_at_id_index" to "history",
+                    "pending_history_deletion_chapter_url_index" to "pending_history_deletion",
+                    "manga_source_id_id_index" to "manga",
+                )
+                val names = listOf("libraryView", "nonLibraryView", "historyView", "updatesView")
+                fun normalize(sql: String?): String = Regex("\\s+").replace(sql.orEmpty().trim().trimEnd(';'), " ")
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    indexOwners.forEach { (index, table) ->
+                        (index in driver.indexList(table).map { it.first }) shouldBe true
+                        driver.indexColumns(index) shouldBe expectedIndexColumns.getValue(index)
+                        driver.indexSql(index) shouldBe fresh.indexSql(index)
+                    }
+                    names.forEach { view ->
+                        val migratedSql = driver.scalarString(
+                            "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = '$view'",
+                        )
+                        val freshSql = fresh.scalarString(
+                            "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = '$view'",
+                        )
+                        normalize(migratedSql) shouldBe normalize(freshSql)
+                        driver.columnNames(view) shouldBe fresh.columnNames(view)
+                    }
+                    // The non-library twin has the same column names and order as the library view.
+                    driver.columnNames("nonLibraryView") shouldBe driver.columnNames("libraryView")
+                } finally {
+                    fresh.close()
+                }
+                driver.foreignKeyViolations() shouldBe 0
+            } finally {
+                driver.close()
+            }
+        }
+    }
     // KUN <--
 
     // KUN -->
