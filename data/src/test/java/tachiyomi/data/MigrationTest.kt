@@ -1281,6 +1281,76 @@ class MigrationTest {
     // KUN <--
 
     // KUN -->
+    /**
+     * `76.sqm` must tolerate a pre-existing index: a retried/partial attempt (or a database that
+     * already got the index some other way) would otherwise abort the upgrade with "index already
+     * exists". The migration only adds `IF NOT EXISTS`, so the index definition and query plan stay
+     * identical to the fresh schema.
+     */
+    @Test
+    fun `migration 76 tolerates a pre-existing hitomi legacy index`() {
+        runBlocking {
+            val dbFile = Files.createTempFile("komikku-migration-hitomi-index-existing-test", ".db")
+            Files.copy(Path.of("src/main/sqldelight/49.db"), dbFile, REPLACE_EXISTING)
+            val driver = JdbcSqliteDriver("jdbc:sqlite:$dbFile")
+            try {
+                Database.Schema.migrate(driver, 49L, 75L).await()
+                ("manga_hitomi_legacy_index" in driver.indexList("manga").map { it.first }) shouldBe false
+                // The exact index 76.sqm would create, already present before the version bump.
+                driver.execute(
+                    null,
+                    """
+                    CREATE INDEX manga_hitomi_legacy_index ON manga(source_id, remote_url)
+                    WHERE source_id IN (
+                        690123758188633713, 8758194323514078879, 1151065481637272954, 6508906416202704914,
+                        6511868096744396893, 4174246577531268343, 6252839110189358321, 846229581721942637,
+                        3527959698638681794, 3137387913459348191, 4675241818028365305, 2806629479137588090,
+                        2485667029890093714, 6889006204051558344, 1934919967422980093, 5925216506653833737,
+                        721961972020678864, 5342308195627947507, 3818599797217502124, 5379755699214980223,
+                        3909280091773603050, 4074034220834832549, 6776904750010591906, 9053782715781498920,
+                        1859528116737393976, 7152495211541141858,
+                        6910
+                    )
+                    AND (
+                        remote_url NOT GLOB 'https://hitomi.la/galleries/[0-9]*.html'
+                        OR remote_url GLOB 'https://hitomi.la/galleries/*[^0-9]*.html'
+                    )
+                    """.trimIndent(),
+                    0,
+                ).await()
+
+                // The generated guard runs `76.sqm` when `oldVersion <= 76 && newVersion > 76`;
+                // migrating 75 -> 76 never executes it. Move off 76 so the real generated
+                // migration runs against the already-present index and prove IF NOT EXISTS makes
+                // it a tolerated no-op (without it SQLite throws "index already exists" here).
+                Database.Schema.migrate(driver, 76L, Database.Schema.version).await()
+                // A retried/duplicate application of the same migration must stay a no-op too.
+                Database.Schema.migrate(driver, 76L, Database.Schema.version).await()
+
+                val indexes = driver.indexList("manga").map { it.first }
+                ("manga_hitomi_legacy_index" in indexes) shouldBe true
+                indexes.count { it == "manga_hitomi_legacy_index" } shouldBe 1
+                driver.indexColumns("manga_hitomi_legacy_index") shouldBe listOf("source_id", "remote_url")
+                val migratedSql = driver.indexSql("manga_hitomi_legacy_index")
+                migratedSql?.contains("WHERE source_id IN") shouldBe true
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    fresh.indexColumns("manga_hitomi_legacy_index") shouldBe
+                        driver.indexColumns("manga_hitomi_legacy_index")
+                    fresh.indexSql("manga_hitomi_legacy_index") shouldBe migratedSql
+                } finally {
+                    fresh.close()
+                }
+            } finally {
+                driver.close()
+            }
+        }
+    }
+    // KUN <--
+
+    // KUN -->
     private fun SqlDriver.columnNames(table: String): List<String> = executeQuery(
         null,
         "SELECT name FROM pragma_table_info('$table') ORDER BY cid",
