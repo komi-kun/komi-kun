@@ -7,16 +7,16 @@ DROP VIEW IF EXISTS libraryView;
 DROP VIEW IF EXISTS historyView;
 DROP VIEW IF EXISTS updatesView;
 
-CREATE INDEX chapter_manga_id_stats_index
+CREATE INDEX IF NOT EXISTS chapter_manga_id_stats_index
     ON chapter(manga_id, user_read, user_bookmark, remote_date_upload, state_date_fetch);
-CREATE INDEX chapter_manga_id_state_date_fetch_index
+CREATE INDEX IF NOT EXISTS chapter_manga_id_state_date_fetch_index
     ON chapter(manga_id, state_date_fetch);
-CREATE INDEX chapter_manga_id_remote_url_last_modified_at_index
+CREATE INDEX IF NOT EXISTS chapter_manga_id_remote_url_last_modified_at_index
     ON chapter(manga_id, remote_url, last_modified_at);
-CREATE INDEX history_manga_id_read_at_id_index ON history(manga_id, read_at, id);
-CREATE INDEX pending_history_deletion_chapter_url_index
+CREATE INDEX IF NOT EXISTS history_manga_id_read_at_id_index ON history(manga_id, read_at, id);
+CREATE INDEX IF NOT EXISTS pending_history_deletion_chapter_url_index
     ON pending_history_deletion(chapter_url, source_id, manga_url);
-CREATE INDEX manga_source_id_id_index ON manga(source_id, id);
+CREATE INDEX IF NOT EXISTS manga_source_id_id_index ON manga(source_id, id);
 
 CREATE VIEW libraryView AS
 SELECT
