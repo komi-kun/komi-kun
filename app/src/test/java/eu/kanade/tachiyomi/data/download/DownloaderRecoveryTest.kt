@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import mihon.core.ocr.OcrPreferences
 import mihon.core.ocr.cache.OcrManager
 import mihon.data.cache.ChapterCache
@@ -37,8 +38,10 @@ import tachiyomi.core.common.preference.DictionaryOcrPreferences
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import java.io.IOException
@@ -349,6 +352,126 @@ class DownloaderRecoveryTest {
     }
 
     @Test
+    fun `start recovers persisted entries after the initial restore retries are exhausted`() = runBlocking<Unit> {
+        val source = httpSource()
+        val restored = download(source)
+        var attempts = 0
+        val store = mockk<DownloadStore>(relaxed = true)
+        coEvery { store.restore() } answers {
+            attempts++
+            if (attempts <= 4) {
+                DownloadStore.RestoreResult(emptyList(), emptySet(), setOf(CHAPTER_ID.toString()))
+            } else {
+                DownloadStore.RestoreResult(listOf(restored), setOf(CHAPTER_ID.toString()), emptySet())
+            }
+        }
+        val provider = mockk<DownloadProvider>(relaxed = true)
+        coEvery { provider.getMangaDir(any(), any()) } returns Result.failure(IOException("stopped"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val downloader = downloader(store, scope, provider)
+        try {
+            downloader.awaitRestore()
+
+            // The old bounded loop gave up after four attempts / ~300 ms and never retried in-process.
+            attempts shouldBe 4
+            downloader.isRestorePending shouldBe true
+            downloader.queueState.value.shouldBeEmpty()
+
+            downloader.start() shouldBe true
+            attempts shouldBe 5
+            downloader.isRestorePending shouldBe false
+            downloader.queueState.value.map { it.chapter.id } shouldBe listOf(CHAPTER_ID)
+        } finally {
+            downloader.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a chapter queued while restore resolves keeps restored order live and persisted`() = runBlocking<Unit> {
+        val source = httpSource()
+        val manga = Manga.create().copy(id = MANGA_ID, source = SOURCE_ID, ogTitle = "Manga")
+        val first = Chapter.create().copy(
+            id = CHAPTER_ID,
+            mangaId = MANGA_ID,
+            name = "Old 1",
+            url = "https://example.org/$CHAPTER_ID",
+        )
+        val second = Chapter.create().copy(
+            id = OLD_CHAPTER_2_ID,
+            mangaId = MANGA_ID,
+            name = "Old 2",
+            url = "https://example.org/$OLD_CHAPTER_2_ID",
+        )
+        val queued = Chapter.create().copy(
+            id = NEW_CHAPTER_ID,
+            mangaId = MANGA_ID,
+            name = "New",
+            url = "https://example.org/$NEW_CHAPTER_ID",
+        )
+
+        for (restoreFirst in listOf(true, false)) {
+            val preferences = FakeSharedPreferences()
+            val context = mockk<Context>(relaxed = true).also {
+                every { it.getSharedPreferences(any<String>(), any()) } returns preferences
+                every { it.applicationContext } returns it
+            }
+            val sourceManager = mockk<SourceManager>(relaxed = true)
+            coEvery { sourceManager.get(SOURCE_ID) } returns source
+            val restoreEntered = CompletableDeferred<Unit>()
+            val releaseRestore = CompletableDeferred<Unit>()
+            val mangaRepository = mockk<MangaRepository>(relaxed = true)
+            coEvery { mangaRepository.getMangaByIdOrNull(MANGA_ID) } coAnswers {
+                if (!restoreFirst) {
+                    restoreEntered.complete(Unit)
+                    releaseRestore.await()
+                }
+                manga
+            }
+            val chapterRepository = mockk<ChapterRepository>(relaxed = true)
+            coEvery { chapterRepository.getChapterById(CHAPTER_ID) } returns first
+            coEvery { chapterRepository.getChapterById(OLD_CHAPTER_2_ID) } returns second
+            coEvery { chapterRepository.getChapterById(NEW_CHAPTER_ID) } returns queued
+            fun newStore() = DownloadStore(
+                context = context,
+                sourceManager = sourceManager,
+                json = Json.Default,
+                mangaRepository = mangaRepository,
+                chapterRepository = chapterRepository,
+            )
+            val seed = newStore()
+            seed.clear()
+            seed.addAll(listOf(Download(source, manga, first), Download(source, manga, second)))
+
+            val provider = mockk<DownloadProvider>(relaxed = true)
+            coEvery { provider.findDownloadedChapterIds(any(), any(), any()) } returns emptySet()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val downloader = downloader(newStore(), scope, provider, sourceManager)
+            try {
+                if (restoreFirst) {
+                    downloader.awaitRestore()
+                    downloader.queueChapters(manga, listOf(queued), autoStart = false) shouldBe false
+                } else {
+                    withTimeout(2_000) { restoreEntered.await() }
+                    downloader.queueChapters(manga, listOf(queued), autoStart = false) shouldBe false
+                    releaseRestore.complete(Unit)
+                    downloader.awaitRestore()
+                }
+
+                val live = downloader.queueState.value.map { it.chapter.id }
+                val persisted = newStore().restore().downloads.map { it.chapter.id }
+                // The old install appended restored entries after the freshly queued chapter,
+                // flipping live and persisted order on the next cold start.
+                live shouldBe listOf(CHAPTER_ID, OLD_CHAPTER_2_ID, NEW_CHAPTER_ID)
+                persisted shouldBe live
+            } finally {
+                releaseRestore.complete(Unit)
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun `cancelling a run while it waits for a stuck predecessor returns promptly`() = runTest {
         val handoff = DownloaderRunHandoff(10.seconds)
         val gate = CompletableDeferred<Unit>()
@@ -381,6 +504,7 @@ class DownloaderRecoveryTest {
         const val SOURCE_ID = 7L
         const val MANGA_ID = 1L
         const val CHAPTER_ID = 11L
+        const val OLD_CHAPTER_2_ID = 15L
         const val NEW_CHAPTER_ID = 12L
         const val ANOTHER_CHAPTER_ID = 13L
     }

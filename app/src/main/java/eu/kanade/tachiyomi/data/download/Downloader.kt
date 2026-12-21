@@ -150,6 +150,17 @@ class Downloader(
     @Volatile
     private var hasStarted = false
 
+    // Serialises restore passes: the initial bounded retry loop and a later start()'s retry of
+    // entries a transient DB failure left unresolved.
+    private val restoreLock = Mutex()
+
+    // True while persisted entries remain unresolved after a restore attempt (transient DB failure
+    // or a store read exception). The worker returns Result.retry() instead of success, and a later
+    // start() re-attempts the restore from the store once the DB is readable again.
+    @Volatile
+    internal var isRestorePending: Boolean = false
+        private set
+
     private val restoreJob: Job
     // KUN <--
 
@@ -185,31 +196,57 @@ class Downloader(
     }
 
     private suspend fun restorePersistedQueue() {
-        var attempt = 0
-        while (true) {
-            try {
-                val restored = withContext(Dispatchers.IO) { store.restore() }
-                // KUN -->
-                // Installing the restored queue and committing its store keys are serialized with
-                // every queue edit (queueChapters/updateQueue/dequeue) under the same lock, so a
-                // chapter queued between the snapshot and commit cannot have its key deleted.
-                lock.withLock {
-                    if (restored.downloads.isNotEmpty()) {
-                        installRestoredDownloads(restored.downloads)
-                    }
-                    val kept = queueState.value.filter { it.chapter.id.toString() in restored.handledKeys }
-                    store.commitRestored(restored, kept)
-                }
-                // KUN <--
-                if (!restored.hasUnresolved || attempt >= MAX_RESTORE_RETRIES) return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.ERROR, e) { "Downloader: restoring the persisted queue failed" }
+        restoreLock.withLock {
+            var attempt = 0
+            while (true) {
+                if (!restoreOnce()) return
                 if (attempt >= MAX_RESTORE_RETRIES) return
+                attempt++
+                delay(RESTORE_RETRY_DELAY_MS)
             }
-            attempt++
-            delay(RESTORE_RETRY_DELAY_MS)
+        }
+    }
+
+    /**
+     * Runs one restore pass and installs it. Returns true when entries are still unresolved
+     * (including a store read failure), so the caller knows the persisted queue may still hold work.
+     */
+    private suspend fun restoreOnce(): Boolean {
+        return try {
+            val restored = withContext(Dispatchers.IO) { store.restore() }
+            // KUN -->
+            // Installing the restored queue and committing its store keys are serialized with
+            // every queue edit (queueChapters/updateQueue/dequeue) under the same lock, so a
+            // chapter queued between the snapshot and commit cannot have its key deleted.
+            lock.withLock {
+                if (restored.downloads.isNotEmpty()) {
+                    installRestoredDownloads(restored.downloads)
+                }
+                val kept = queueState.value.filter { it.chapter.id.toString() in restored.handledKeys }
+                store.commitRestored(restored, kept)
+            }
+            // KUN <--
+            isRestorePending = restored.hasUnresolved
+            restored.hasUnresolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Downloader: restoring the persisted queue failed" }
+            isRestorePending = true
+            true
+        }
+    }
+
+    /**
+     * Retries the persisted queue once a previous attempt exhausted its bounded retries and left
+     * entries unresolved. Serialized so concurrent starts cannot double-install; a no-op once the
+     * store recovered or another caller cleared the pending flag.
+     */
+    private suspend fun retryPendingRestore() {
+        if (!isRestorePending) return
+        restoreLock.withLock {
+            if (!isRestorePending) return
+            restoreOnce()
         }
     }
 
@@ -218,7 +255,13 @@ class Downloader(
             val queuedIds = queue.mapTo(HashSet()) { it.chapter.id }
             val toAdd = downloads.filter { it.chapter.id !in queuedIds }
             toAdd.forEach { it.status = Download.State.QUEUE }
-            queue + toAdd
+            // KUN -->
+            // Merge by persisted order: a chapter queued while the restore was resolving was
+            // persisted after the restored entries (the store counter seeds past them), so live
+            // and persisted order stay identical instead of flipping restored entries to the end.
+            // A stable sort keeps unknown orders at the end in their original relative order.
+            (queue + toAdd).sortedBy { it.persistedOrder }
+            // KUN <--
         }
     }
     // KUN <--
@@ -232,8 +275,10 @@ class Downloader(
     suspend fun start(): Boolean {
         // KUN -->
         // The worker may start before the persisted queue has finished loading; waiting here keeps
-        // it from seeing an empty queue and dropping the restored downloads.
+        // it from seeing an empty queue and dropping the restored downloads. If the initial bounded
+        // restore attempts exhausted while the DB was failing, this retry recovers those entries.
         awaitRestore()
+        retryPendingRestore()
         // KUN <--
         return lock.withLock { startLocked() }
     }
@@ -268,6 +313,9 @@ class Downloader(
         cancelDownloaderJob()
         // KUN -->
         isStartDeferred = false
+        // Explicit clear removes the persisted entries, including unresolved ones, so no later
+        // start/worker run should retry a restore for them.
+        isRestorePending = false
         // KUN <--
 
         internalClearQueue()
@@ -503,7 +551,6 @@ class Downloader(
         if (source.id == MERGED_SOURCE_ID) return false
         // KMK <--
 
-        val wasEmpty = queueState.value.isEmpty()
         val chaptersToQueue = withContext(Dispatchers.IO) {
             val downloadedChapterIds = provider.findDownloadedChapterIds(chapters, manga, source)
             val queuedChapterIds = queueState.value.mapTo(HashSet()) { it.chapter.id }
@@ -523,16 +570,21 @@ class Downloader(
         if (chaptersToQueue.isNotEmpty()) {
             // KUN -->
             // Serialized with restore's install/commit so a chapter queued during the restore
-            // cannot have its freshly persisted key removed by the commit's snapshot.
-            lock.withLock { addAllToQueue(chaptersToQueue) }
+            // cannot have its freshly persisted key removed by the commit's snapshot. `wasEmpty`
+            // is sampled under the same lock as the append so a restore installing concurrently
+            // cannot invert the auto-start decision against the live queue state.
+            val shouldAutoStart = lock.withLock {
+                val wasEmpty = queueState.value.isEmpty()
+                addAllToQueue(chaptersToQueue)
+                // A restored queue has not started a run yet (`!hasStarted`), so queueing chapters
+                // on top of it must still auto-start it; after a pause/stop `hasStarted` keeps the
+                // old rule.
+                autoStart && (wasEmpty || !hasStarted)
+            }
             // KUN <--
 
             // Start downloader if needed
             // KUN -->
-            // A restored queue has not started a run yet (`!hasStarted`), so queueing chapters on top
-            // of it must still auto-start it; after a pause/stop `hasStarted` keeps the old rule.
-            val shouldAutoStart = autoStart && (wasEmpty || !hasStarted)
-            // KUN <--
             if (shouldAutoStart) {
                 val queuedDownloads = queueState.value.count { it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value

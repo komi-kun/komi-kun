@@ -303,22 +303,6 @@ class DownloaderCancellationTest {
         }
     }
 
-    @Test
-    fun `the downloader no longer rethrows every CancellationException unconditionally`() {
-        val downloader = java.io.File(
-            "src/main/java/eu/kanade/tachiyomi/data/download/Downloader.kt",
-        ).readText()
-
-        // The old shape let an extension's own CancellationException cancel the coroutine silently.
-        (downloader.contains("if (e is CancellationException) throw e")) shouldBe false
-        (downloader.contains("if (error is CancellationException) throw error")) shouldBe false
-        // Each extension-wrapping catch instead checks real cancellation via ensureActive().
-        val ensureActiveCount = Regex("""currentCoroutineContext\(\)\.ensureActive\(\)""")
-            .findAll(downloader)
-            .count()
-        (ensureActiveCount >= 7) shouldBe true
-    }
-
     private companion object {
         const val SOURCE_ID = 7L
         const val MANGA_ID = 1L

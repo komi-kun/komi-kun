@@ -10,7 +10,9 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.ListenableWorker.Result
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -33,6 +35,7 @@ import mihon.app.di.AppGraph
 import mihon.core.metro.metroGraph
 import tachiyomi.domain.download.service.DownloadPreferences
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import tachiyomi.i18n.R as I18nR
 
@@ -78,72 +81,36 @@ class DownloadWorker(private val context: Context, workerParams: WorkerParameter
 
     override suspend fun doWork(): Result {
         // KUN -->
-        // Claim this run before anything else: a REPLACE'd old worker's finally must not stop a
-        // downloader a newer worker already owns or started (see `DownloadWorkerOwnership.finish`).
-        val workerId = ownership.claim()
-        var networkIssue: DownloadNetworkIssue? = null
-        try {
-            networkIssue = networkIssue()
-            if (networkIssue != null) {
-                // KUN -->
-                // Stop/warn once here even when the downloader is not running (the old top branch did
-                // the same); ownership makes that stop safe against a concurrently started worker.
-                val message = networkIssueMessage(networkIssue)
-                withContext(NonCancellable) {
-                    ownership.finish(workerId) { downloadManager.downloaderStop(message) }
-                }
-                // KUN <--
-                // Offline is transient and retries; Wi-Fi-only on a non-Wi-Fi network does not loop
-                // retries (the UNMETERED constraint normally prevents reaching this at all).
-                return if (DownloadWorkerPolicy.shouldRetryForNetwork(networkIssue)) {
-                    Result.retry()
-                } else {
-                    Result.success()
-                }
-            }
+        // The lifecycle decisions live in [DownloadWorkerRunner] so the ordering (network check,
+        // restore retry, ownership, stop-on-finish) is testable without an Android WorkManager
+        // harness; this adapter only binds the worker's Android dependencies to it.
+        return DownloadWorkerRunner.run(
+            runtime = object : DownloadWorkerRuntime {
+                override val isStopped: Boolean
+                    get() = this@DownloadWorker.isStopped
 
-            val started = downloadManager.downloaderStart()
-            if (!DownloadWorkerPolicy.shouldMonitorAfterStart(started, downloadManager.isRunning)) {
-                // `start()` waits for the persisted queue restore; false with nothing running means
-                // there is genuinely nothing queued (not a failure worth retrying).
-                return Result.success()
-            }
+                override suspend fun networkIssue(): DownloadNetworkIssue? = this@DownloadWorker.networkIssue()
 
-            setForegroundSafely()
+                override fun networkIssueMessage(issue: DownloadNetworkIssue): String =
+                    this@DownloadWorker.networkIssueMessage(issue)
 
-            while (networkIssue == null && downloadManager.isRunning) {
-                delay(1.seconds)
-                networkIssue = networkIssue()
-            }
+                override suspend fun downloaderStart(): Boolean = downloadManager.downloaderStart()
 
-            return when {
-                networkIssue != null -> if (DownloadWorkerPolicy.shouldRetryForNetwork(networkIssue)) {
-                    Result.retry()
-                } else {
-                    Result.success()
-                }
-                // The downloader's start was deferred behind a stuck previous run; retry with
-                // WorkManager backoff instead of silently leaving queued chapters untouched.
-                DownloadWorkerPolicy.shouldRetryDeferredStart(downloader.isStartDeferred) -> Result.retry()
-                else -> Result.success()
-            }
-        } finally {
-            // Stopped by WorkManager means already canceled; NonCancellable still reaches the stop.
-            // `finish` runs the ownership check and the stop under one lock so a concurrently
-            // claiming replacement cannot have its newly started downloader stopped by this worker.
-            withContext(NonCancellable) {
-                ownership.finish(workerId) {
-                    if (DownloadWorkerPolicy.shouldStopOnFinish(
-                            isRunning = downloadManager.isRunning,
-                            networkIssue = networkIssue,
-                            isStopped = isStopped,
-                        )
-                    ) {
-                        downloadManager.downloaderStop(networkIssue?.let(::networkIssueMessage))
-                    }
-                }
-            }
-        }
+                override val isRunning: Boolean
+                    get() = downloadManager.isRunning
+
+                override val isStartDeferred: Boolean
+                    get() = downloader.isStartDeferred
+
+                override val isRestorePending: Boolean
+                    get() = downloader.isRestorePending
+
+                override suspend fun downloaderStop(reason: String?) = downloadManager.downloaderStop(reason)
+
+                override suspend fun setForeground() = setForegroundSafely()
+            },
+            ownership = ownership,
+        )
         // KUN <--
     }
 
@@ -172,26 +139,31 @@ class DownloadWorker(private val context: Context, workerParams: WorkerParameter
 
         fun start(context: Context) {
             // KUN -->
-            // Match the WorkManager constraint to the user's Wi-Fi-only preference: UNMETERED keeps
-            // the worker from running on metered mobile data at all, instead of spinning retries
-            // through the runtime network check. CONNECTED still allows normal mobile downloads.
+            // Match the WorkManager constraint to the runtime network check: CONNECTED alone so
+            // metered Wi-Fi/hotspot still satisfies the request (UNMETERED wrongly blocked it) and
+            // toggling `downloadOnlyOverWifi` never leaves an existing UNMETERED request stuck;
+            // `DownloadWorkerPolicy.networkIssue` enforces wifi-only at runtime.
             val graph: AppGraph = context.metroGraph()
-            val networkType = DownloadWorkerPolicy.networkConstraint(
-                wifiOnly = graph.downloadPreferences.downloadOnlyOverWifi.get(),
-            )
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(networkType)
-                .build()
-            // KUN <--
-            val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-                .addTag(TAG)
-                // KUN -->
-                .setConstraints(constraints)
-                // KUN <--
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork(TAG, ExistingWorkPolicy.REPLACE, request)
+            start(graph) { tag, policy, request ->
+                WorkManager.getInstance(context).enqueueUniqueWork(tag, policy, request)
+            }
         }
+
+        /** Enqueues the download request built from [graph]'s preferences; internal for wiring tests. */
+        internal fun start(
+            graph: AppGraph,
+            enqueue: (String, ExistingWorkPolicy, OneTimeWorkRequest) -> Unit,
+        ) {
+            val request = buildRequest(wifiOnly = graph.downloadPreferences.downloadOnlyOverWifi.get())
+            enqueue(TAG, ExistingWorkPolicy.REPLACE, request)
+        }
+
+        internal fun buildRequest(wifiOnly: Boolean): OneTimeWorkRequest =
+            OneTimeWorkRequestBuilder<DownloadWorker>()
+                .addTag(TAG)
+                .setConstraints(DownloadWorkerPolicy.constraints(wifiOnly))
+                .build()
+        // KUN <--
 
         fun isRunningFlow(context: Context): Flow<Boolean> {
             return WorkManager.getInstance(context)
@@ -215,6 +187,111 @@ internal enum class DownloadNetworkIssue {
     WIFI_ONLY,
 }
 
+/**
+ * The side effects [DownloadWorkerRunner] drives, bound to Android by [DownloadWorker.doWork] and
+ * to a fake in tests.
+ */
+internal interface DownloadWorkerRuntime {
+    val isStopped: Boolean
+    suspend fun networkIssue(): DownloadNetworkIssue?
+    fun networkIssueMessage(issue: DownloadNetworkIssue): String
+    suspend fun downloaderStart(): Boolean
+    val isRunning: Boolean
+    val isStartDeferred: Boolean
+    val isRestorePending: Boolean
+    suspend fun downloaderStop(reason: String?)
+    suspend fun setForeground()
+}
+
+/**
+ * The download worker's actual lifecycle, extracted so ordering and retry decisions are behavioural
+ * testable without Android's WorkManager:
+ *
+ * 1. claim ownership before anything else so an old REPLACE'd worker's finish cannot stop a newer
+ *    worker's downloader;
+ * 2. a network issue stops/warns once under ownership and retries (WorkManager backoff) instead of
+ *    permanently failing or spinning a tight loop;
+ * 3. `downloaderStart()` waits for the persisted restore. Nothing started with nothing pending and
+ *    no unresolved restore means genuinely nothing to do (success); unresolved persisted entries
+ *    (transient DB failure) mean retry with backoff;
+ * 4. monitor the running downloader, then retry if a network issue, a deferred start or still
+ *    pending restore was observed; stop in `finally` only when this worker is the current owner and
+ *    the downloader was running while a network issue or worker stop happened.
+ */
+internal object DownloadWorkerRunner {
+    suspend fun run(
+        runtime: DownloadWorkerRuntime,
+        ownership: DownloadWorkerOwnership,
+        pollInterval: Duration = 1.seconds,
+    ): Result {
+        val workerId = ownership.claim()
+        var networkIssue: DownloadNetworkIssue? = null
+        try {
+            networkIssue = runtime.networkIssue()
+            if (networkIssue != null) {
+                // Stop/warn once here even when the downloader is not running (the old top branch did
+                // the same); ownership makes that stop safe against a concurrently started worker.
+                val message = runtime.networkIssueMessage(networkIssue)
+                withContext(NonCancellable) {
+                    ownership.finish(workerId) { runtime.downloaderStop(message) }
+                }
+                return if (DownloadWorkerPolicy.shouldRetryForNetwork(networkIssue)) {
+                    Result.retry()
+                } else {
+                    Result.success()
+                }
+            }
+
+            val started = runtime.downloaderStart()
+            if (!DownloadWorkerPolicy.shouldMonitorAfterStart(started, runtime.isRunning)) {
+                // `start()` waits for the persisted queue restore; false with nothing running and
+                // nothing unresolved means there is genuinely nothing queued.
+                return if (DownloadWorkerPolicy.shouldRetryRestore(runtime.isRestorePending)) {
+                    Result.retry()
+                } else {
+                    Result.success()
+                }
+            }
+
+            runtime.setForeground()
+
+            while (networkIssue == null && runtime.isRunning) {
+                delay(pollInterval)
+                networkIssue = runtime.networkIssue()
+            }
+
+            return when {
+                networkIssue != null -> if (DownloadWorkerPolicy.shouldRetryForNetwork(networkIssue)) {
+                    Result.retry()
+                } else {
+                    Result.success()
+                }
+                // The downloader's start was deferred behind a stuck previous run; retry with
+                // WorkManager backoff instead of silently leaving queued chapters untouched.
+                DownloadWorkerPolicy.shouldRetryDeferredStart(runtime.isStartDeferred) -> Result.retry()
+                DownloadWorkerPolicy.shouldRetryRestore(runtime.isRestorePending) -> Result.retry()
+                else -> Result.success()
+            }
+        } finally {
+            // Stopped by WorkManager means already canceled; NonCancellable still reaches the stop.
+            // `finish` runs the ownership check and the stop under one lock so a concurrently
+            // claiming replacement cannot have its newly started downloader stopped by this worker.
+            withContext(NonCancellable) {
+                ownership.finish(workerId) {
+                    if (DownloadWorkerPolicy.shouldStopOnFinish(
+                            isRunning = runtime.isRunning,
+                            networkIssue = networkIssue,
+                            isStopped = runtime.isStopped,
+                        )
+                    ) {
+                        runtime.downloaderStop(networkIssue?.let(runtime::networkIssueMessage))
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal object DownloadWorkerPolicy {
 
     /** Which network problem blocks downloads, if any. */
@@ -225,14 +302,33 @@ internal object DownloadWorkerPolicy {
     }
 
     /**
-     * Only an offline/transient issue retries. A Wi-Fi-only mismatch must not spin retries forever
-     * (the request's UNMETERED constraint normally keeps the worker from running then).
+     * A network problem or a restore that is still pending after a transient DB failure retries
+     * with WorkManager's backoff (not a tight loop, not a permanent success/failure). A
+     * Wi-Fi-only mismatch retries too so the queued work resumes once Wi-Fi returns or the
+     * preference is toggled off instead of being stranded.
      */
-    fun shouldRetryForNetwork(issue: DownloadNetworkIssue?): Boolean = issue == DownloadNetworkIssue.OFFLINE
+    fun shouldRetryForNetwork(issue: DownloadNetworkIssue?): Boolean = issue != null
 
-    /** The WorkManager network constraint matching the Wi-Fi-only preference. */
-    fun networkConstraint(wifiOnly: Boolean): NetworkType =
-        if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+    /**
+     * The WorkManager network constraint matching the Wi-Fi-only preference. Always CONNECTED
+     * (never UNMETERED): the runtime check decides Wi-Fi-only using `isWifi`, so metered Wi-Fi and
+     * hotspots are allowed, and changing the preference is honoured even for an already enqueued
+     * request whose constraint cannot be edited.
+     */
+    fun networkConstraint(wifiOnly: Boolean): NetworkType = NetworkType.CONNECTED
+
+    /** The request constraints built by [DownloadWorker.start]. */
+    fun constraints(wifiOnly: Boolean): Constraints =
+        Constraints.Builder()
+            .setRequiredNetworkType(networkConstraint(wifiOnly))
+            .build()
+
+    /**
+     * Whether a start that found nothing running should retry because persisted entries are still
+     * unresolved (transient DB failure) rather than conclude there is no work. A genuinely empty
+     * queue leaves [restorePending] false and returns success.
+     */
+    fun shouldRetryRestore(restorePending: Boolean): Boolean = restorePending
 
     /**
      * Whether a start that timed out waiting for the previous run should be retried. A user

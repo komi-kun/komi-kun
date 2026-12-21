@@ -55,10 +55,15 @@ class HitomiRepairMigration(
     // the user's rows and tombstones repaired, while the failed version stays pending for retry.
     override val runsAfterFailure: Boolean = true
 
-    // The heavy data repair and the history-tombstone scan are recorded per previous migration
-    // version (app-state only). While an earlier migration keeps failing, repeated repair runs with
-    // the same previous version skip the expensive work; once a normal migration succeeds and the
-    // stored version advances, the next repair reruns it once against the new state.
+    // The heavy data repair and the history-tombstone scan are recorded per launch's
+    // `migrationContext.previousVersion` (the stored migration version captured when the launch
+    // started; app-state only). While an earlier migration keeps failing, the stored version
+    // repeats, so reruns with the same previous version skip the expensive work. A later launch
+    // whose stored version has advanced (for example because a repair failure kept the target from
+    // completing) reruns once against the new state. A normal migration succeeding later in the
+    // same launch does not change this context: 90f/91f already canonicalise/fold/clean, so the
+    // repair's extra pass is redundant for that transition and intentionally not repeated
+    // in-process.
     private val dataRepairVersion = preferenceStore.getInt(
         Preference.appStateKey("migration_hitomi_repair_data_version"),
         -1,

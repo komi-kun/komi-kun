@@ -10,8 +10,12 @@ import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mihon.core.migration.Migration
 import mihon.core.migration.MigrationContext
+import mihon.core.migration.Migrator
 import mihon.core.migration.migrations.HitomiRepairMigration
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
@@ -473,6 +477,79 @@ class HitomiRepairMigrationTest {
             }
         }
     }
+
+    @Test
+    fun `repair marker follows real migrator launch previousVersion and reruns after progress on the next launch`() =
+        runBlocking<Unit> {
+            val sourceMigrationRepository = mockk<SourceMigrationRepository>(relaxed = true)
+            val historyRepository = mockk<HistoryRepository>()
+            coEvery {
+                historyRepository.getPendingHistoryDeletions(limit = any(), afterId = any())
+            } returns emptyList()
+            val store = InMemoryPreferenceStore()
+            val migration = HitomiRepairMigration(
+                sourceMigrationRepository,
+                SyncPreferences(InMemoryPreferenceStore()),
+                historyRepository,
+                store,
+            )
+            var stored = 90
+            var fail92 = true
+            val migrations = listOf(
+                object : Migration {
+                    override val version: Float = 91f
+                    override suspend fun invoke(migrationContext: MigrationContext): Boolean = true
+                },
+                object : Migration {
+                    override val version: Float = 92f
+                    override suspend fun invoke(migrationContext: MigrationContext): Boolean = !fail92
+                },
+                migration,
+            )
+            suspend fun launch(newValue: Int = 93): Boolean {
+                Migrator.initialize(
+                    old = stored,
+                    new = newValue,
+                    migrations = migrations,
+                    onMigrationComplete = { stored = newValue },
+                    onMigrationApplied = { version -> stored = version },
+                )
+                return Migrator.await()
+            }
+            try {
+                // Launch 1: 91 succeeds, 92 fails; repair runs with the launch-start previousVersion
+                // 90 (Migrator captures it once, not the persisted 91).
+                launch() shouldBe false
+                stored shouldBe 91
+                coVerify(exactly = 1) { sourceMigrationRepository.canonicalizeHitomiUrls() }
+                store.getInt(
+                    Preference.appStateKey("migration_hitomi_repair_data_version"),
+                    -1,
+                ).get() shouldBe 90
+                store.getInt(
+                    Preference.appStateKey("migration_hitomi_repair_history_version"),
+                    -1,
+                ).get() shouldBe 90
+
+                // Launch 2 starts from the stored 91: 92 succeeds and repair sees previousVersion
+                // 91, so it reruns the heavy work once against the new state and advances markers.
+                fail92 = false
+                launch() shouldBe true
+                withTimeout(2_000) { while (stored != 93) delay(5) }
+                stored shouldBe 93
+                coVerify(exactly = 2) { sourceMigrationRepository.canonicalizeHitomiUrls() }
+                store.getInt(
+                    Preference.appStateKey("migration_hitomi_repair_data_version"),
+                    -1,
+                ).get() shouldBe 91
+                store.getInt(
+                    Preference.appStateKey("migration_hitomi_repair_history_version"),
+                    -1,
+                ).get() shouldBe 91
+            } finally {
+                Migrator.release()
+            }
+        }
 
     private suspend fun seedResidualRows(driver: SqlDriver) {
         // Gallery 111 under source A: canonical favourite + legacy duplicate with children/history.

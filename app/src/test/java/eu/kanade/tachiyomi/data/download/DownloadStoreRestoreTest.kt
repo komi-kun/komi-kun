@@ -268,7 +268,7 @@ class DownloadStoreRestoreTest {
     }
 }
 
-private class FakeSharedPreferences : SharedPreferences {
+internal class FakeSharedPreferences : SharedPreferences {
     private val values = linkedMapOf<String, Any>()
 
     override fun getAll(): MutableMap<String, *> = values.toMutableMap()

@@ -195,7 +195,9 @@ class DownloadStore(
                 handledKeys += key
                 continue
             }
-            downloads += Download(foundSource, foundManga, foundChapter)
+            downloads += Download(foundSource, foundManga, foundChapter).also {
+                it.persistedOrder = obj.order
+            }
             handledKeys += key
         }
 
@@ -260,6 +262,11 @@ class DownloadStore(
      */
     private fun serialize(download: Download): String {
         val order = nextOrder()
+        // KUN -->
+        // Keep the assigned order on the live object so a later restore merge can sort the live
+        // queue against newly installed entries even when the preference snapshot raced it.
+        download.persistedOrder = order
+        // KUN <--
         val obj = DownloadObject(download.manga.id, download.chapter.id, order)
         return json.encodeToString(obj)
     }

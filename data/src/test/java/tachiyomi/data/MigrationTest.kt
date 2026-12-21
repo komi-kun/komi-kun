@@ -1197,11 +1197,30 @@ class MigrationTest {
                     0,
                 ).await()
 
-                Database.Schema.migrate(driver, 75L, 76L).await()
+                // The generated guard runs `76.sqm` when `oldVersion <= 76 && newVersion > 76`;
+                // migrating 75 -> 76 never executes it. Move off 76 so the real generated
+                // migration runs against the already-present index and prove IF NOT EXISTS makes
+                // it a tolerated no-op (without it SQLite throws "index already exists" here).
+                Database.Schema.migrate(driver, 76L, Database.Schema.version).await()
+                // A retried/duplicate application of the same migration must stay a no-op too.
+                Database.Schema.migrate(driver, 76L, Database.Schema.version).await()
 
-                ("manga_hitomi_legacy_index" in driver.indexList("manga").map { it.first }) shouldBe true
+                val indexes = driver.indexList("manga").map { it.first }
+                ("manga_hitomi_legacy_index" in indexes) shouldBe true
+                indexes.count { it == "manga_hitomi_legacy_index" } shouldBe 1
                 driver.indexColumns("manga_hitomi_legacy_index") shouldBe listOf("source_id", "remote_url")
-                driver.indexSql("manga_hitomi_legacy_index")?.contains("WHERE source_id IN") shouldBe true
+                val migratedSql = driver.indexSql("manga_hitomi_legacy_index")
+                migratedSql?.contains("WHERE source_id IN") shouldBe true
+
+                val fresh = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+                try {
+                    Database.Schema.create(fresh).await()
+                    fresh.indexColumns("manga_hitomi_legacy_index") shouldBe
+                        driver.indexColumns("manga_hitomi_legacy_index")
+                    fresh.indexSql("manga_hitomi_legacy_index") shouldBe migratedSql
+                } finally {
+                    fresh.close()
+                }
             } finally {
                 driver.close()
             }
