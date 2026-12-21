@@ -25,8 +25,10 @@ import tachiyomi.domain.manga.repository.MangaRepository
 class SetMangaDefaultChapterFlagsTest {
 
     @Test
-    fun `a manga whose flags already match the defaults is not written`(): Unit = runBlocking {
+    fun `a manga whose stored flags already match the defaults is not written`(): Unit = runBlocking {
         val repository = mockk<MangaRepository>(relaxed = true)
+        coEvery { repository.getMangaByIdOrNull(7L) } returns
+            Manga.create().copy(id = 7L, chapterFlags = Manga.CHAPTER_SHOW_UNREAD)
         val preferences = LibraryPreferences(InMemoryPreferenceStore())
         preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
         val interactor = interactor(preferences, repository)
@@ -37,8 +39,51 @@ class SetMangaDefaultChapterFlagsTest {
     }
 
     @Test
+    fun `a stale snapshot equal to the defaults still writes when the stored flags differ`(): Unit = runBlocking {
+        val repository = mockk<MangaRepository>(relaxed = true)
+        coEvery { repository.getMangaByIdOrNull(7L) } returns
+            Manga.create().copy(id = 7L, chapterFlags = 0L)
+        coEvery { repository.updateAll(any()) } returns true
+        val preferences = LibraryPreferences(InMemoryPreferenceStore())
+        preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
+        val interactor = interactor(preferences, repository)
+
+        // The screen's snapshot is stale: it already looks like the computed default, while the
+        // stored row is still different and must be updated.
+        interactor.await(Manga.create().copy(id = 7L, chapterFlags = Manga.CHAPTER_SHOW_UNREAD))
+
+        coVerify(exactly = 1) {
+            repository.updateAll(
+                match { updates ->
+                    updates.size == 1 &&
+                        updates.single().id == 7L &&
+                        updates.single().chapterFlags == Manga.CHAPTER_SHOW_UNREAD
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `a stale snapshot differing from the defaults is not written when the stored flags match`(): Unit =
+        runBlocking {
+            val repository = mockk<MangaRepository>(relaxed = true)
+            coEvery { repository.getMangaByIdOrNull(7L) } returns
+                Manga.create().copy(id = 7L, chapterFlags = Manga.CHAPTER_SHOW_UNREAD)
+            val preferences = LibraryPreferences(InMemoryPreferenceStore())
+            preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
+            val interactor = interactor(preferences, repository)
+
+            // The stored row already matches the default even though the stale snapshot says not.
+            interactor.await(Manga.create().copy(id = 7L, chapterFlags = 0L))
+
+            coVerify(exactly = 0) { repository.updateAll(any()) }
+        }
+
+    @Test
     fun `different flags update the manga once with the computed flags`(): Unit = runBlocking {
         val repository = mockk<MangaRepository>(relaxed = true)
+        coEvery { repository.getMangaByIdOrNull(7L) } returns
+            Manga.create().copy(id = 7L, chapterFlags = 0L)
         coEvery { repository.updateAll(any()) } returns true
         val preferences = LibraryPreferences(InMemoryPreferenceStore())
         preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
@@ -127,6 +172,54 @@ class SetMangaDefaultChapterFlagsTest {
     }
 
     @Test
+    fun `a stale snapshot equal to defaults still updates the stored row in the database`(): Unit = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            Database.Schema.create(driver).await()
+            val database = DatabaseBindings.providesDatabase(driver)
+            val repository = MangaRepositoryImpl(database)
+            val preferences = LibraryPreferences(InMemoryPreferenceStore())
+            preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
+            val interactor = interactor(preferences, repository)
+            driver.insertManga(id = 1L, chapterFlags = 0L)
+            val staleSnapshot = Manga.create().copy(id = 1L, chapterFlags = Manga.CHAPTER_SHOW_UNREAD)
+
+            interactor.await(staleSnapshot)
+
+            driver.scalarLong("SELECT user_chapter_flags FROM manga WHERE id = 1") shouldBe
+                Manga.CHAPTER_SHOW_UNREAD
+            driver.scalarLong("SELECT version FROM manga WHERE id = 1") shouldBe 2L
+            (driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 1") ?: 0L > 10L) shouldBe true
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun `a stale snapshot differing from defaults leaves a matching stored row untouched`(): Unit = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            Database.Schema.create(driver).await()
+            val database = DatabaseBindings.providesDatabase(driver)
+            val repository = MangaRepositoryImpl(database)
+            val preferences = LibraryPreferences(InMemoryPreferenceStore())
+            preferences.filterChapterByRead.set(Manga.CHAPTER_SHOW_UNREAD)
+            val interactor = interactor(preferences, repository)
+            driver.insertManga(id = 1L, chapterFlags = Manga.CHAPTER_SHOW_UNREAD)
+            val staleSnapshot = Manga.create().copy(id = 1L, chapterFlags = 0L)
+
+            interactor.await(staleSnapshot)
+
+            driver.scalarLong("SELECT user_chapter_flags FROM manga WHERE id = 1") shouldBe
+                Manga.CHAPTER_SHOW_UNREAD
+            driver.scalarLong("SELECT version FROM manga WHERE id = 1") shouldBe 1L
+            driver.scalarLong("SELECT last_modified_at FROM manga WHERE id = 1") shouldBe 10L
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun `awaitAll in the database only writes the favorite with mismatched flags`(): Unit = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
@@ -161,6 +254,7 @@ class SetMangaDefaultChapterFlagsTest {
         libraryPreferences = preferences,
         setMangaChapterFlags = SetMangaChapterFlags(repository),
         getFavorites = GetFavorites(repository),
+        mangaRepository = repository,
     )
 
     private suspend fun SqlDriver.insertManga(

@@ -5,7 +5,9 @@ import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingCommand
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -156,6 +158,73 @@ class SubscriberGateTest {
 
         commandJob.cancel()
         dataJob.cancel()
+    }
+
+    @Test
+    fun `two-gate library pattern stops the inner upstream after the outer 5s and resumes with new data`() = runTest {
+        val gate = SubscriberGate()
+        var starts = 0
+        var stops = 0
+        val source = MutableStateFlow(0)
+        val inner = flow {
+            starts++
+            try {
+                emitAll(source)
+            } finally {
+                stops++
+            }
+        }.stateIn(backgroundScope + gate, gate.whileSubscribed(0.seconds), null)
+        val outer = inner
+            .map { it?.let { value -> "data-$value" } ?: "init" }
+            .stateIn(backgroundScope + gate, gate.whileSubscribed(5.seconds), "init")
+        runCurrent()
+        // Nothing runs until the screen subscribes.
+        starts shouldBe 0
+        outer.value shouldBe "init"
+
+        val values = mutableListOf<String>()
+        val first = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            outer.collect { values += it }
+        }
+        runCurrent()
+        starts shouldBe 1
+        outer.value shouldBe "data-0"
+        values shouldContainExactly listOf("init", "data-0")
+
+        source.value = 1
+        runCurrent()
+        outer.value shouldBe "data-1"
+        values shouldContainExactly listOf("init", "data-0", "data-1")
+
+        // Hidden: the outer 5s state gate keeps both alive during the grace period.
+        first.cancel()
+        runCurrent()
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        starts shouldBe 1
+        stops shouldBe 0
+
+        // The outer gate stops at 5s and the shared inner 0s gate stops immediately, not after
+        // another timeout; the outer replay value is kept for an instant tab return.
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        starts shouldBe 1
+        stops shouldBe 1
+        outer.value shouldBe "data-1"
+
+        // Changes while hidden are not collected, and returning restarts the upstream with the
+        // latest data.
+        source.value = 2
+        runCurrent()
+        stops shouldBe 1
+        val second = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            outer.collect { values += it }
+        }
+        runCurrent()
+        starts shouldBe 2
+        outer.value shouldBe "data-2"
+        values shouldContainExactly listOf("init", "data-0", "data-1", "data-1", "data-2")
+        second.cancel()
     }
 
     @Test

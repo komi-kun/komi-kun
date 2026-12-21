@@ -9,6 +9,8 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.kotest.matchers.shouldBe
+import komikun.hitomi.HitomiIdentity
+import komikun.sync.TombstoneIdentity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -18,6 +20,7 @@ import tachiyomi.data.DatabaseBindings
 import tachiyomi.data.chapter.ChapterRepositoryImpl
 import tachiyomi.data.history.HistoryRepositoryImpl
 import tachiyomi.data.manga.MangaRepositoryImpl
+import tachiyomi.data.sync.SyncRepositoryImpl
 import tachiyomi.data.updates.UpdatesRepositoryImpl
 import kotlin.time.Instant
 
@@ -178,13 +181,20 @@ class DbPerformanceRecoveryTest {
 
             driver.clear()
             database.mangaQueries.getMangaTombstoneCandidatePage(
-                sourceIds = hitomiSources,
+                sourceId = hitomiSources.first(),
                 afterId = 0L,
                 limit = 400L,
             ).awaitAsList()
             val mangaTombstone = driver.take()
             assertNoTableScans(mangaTombstone.plans)
+            assertNoTempSort(mangaTombstone.plans)
             assertUses(mangaTombstone.plans, "manga_source_id_id_index")
+            assertTrue(
+                mangaTombstone.plans.any {
+                    it.contains("SEARCH manga USING INDEX manga_source_id_id_index (source_id=? AND id>?)")
+                },
+                mangaTombstone.plans.joinToString("\n"),
+            )
 
             driver.clear()
             database.chapterQueries.getChapterTombstoneCandidatePage(
@@ -219,6 +229,74 @@ class DbPerformanceRecoveryTest {
         } finally {
             delegate.close()
         }
+    }
+
+    @Test
+    fun `manga tombstone paging is per-source keyset with no temp sort and returns every row once in order`(): Unit =
+        runBlocking {
+            val delegate = newDriver()
+            try {
+                val delegated = HitomiIdentity.SOURCE_IDS.first()
+                val en = HitomiIdentity.SOURCE_IDS[1]
+                val old = HitomiIdentity.OLD_SOURCE_ID
+                delegate.exec("BEGIN")
+                delegate.exec(
+                    """WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 900)
+                    INSERT INTO manga(id, source_id, remote_url, remote_title, remote_status, remote_update_strategy,
+                      remote_memo, remote_alt_titles, remote_external_links, remote_extra_info, remote_trackers,
+                      remote_stats, user_favorite_at, user_notes, user_reader_flags, user_chapter_flags,
+                      state_chapter_fetch_interval, state_initialized, last_modified_at, version, is_syncing,
+                      favorite_modified_at)
+                    SELECT x,
+                      CASE x % 3 WHEN 0 THEN $old WHEN 1 THEN $delegated ELSE $en END,
+                      'https://hitomi.la/galleries/' || x || '.html', 'Manga ' || x, 0, 0,
+                      '{}', '[]', '[]', '[]', '{}', '{}',
+                      NULL, '', 0, 0, 0, 1, 10, 1, 0, NULL
+                    FROM seq""",
+                )
+                delegate.exec("COMMIT")
+                val driver = RecordingSqlDriver(delegate)
+                val database = DatabaseBindings.providesDatabase(driver)
+                val repository = SyncRepositoryImpl(database)
+                val pending = (1..900).map { index ->
+                    val source = if (index % 3 == 2) en else delegated
+                    TombstoneIdentity(source, "https://hitomi.la/galleries/$index.html")
+                }
+
+                driver.clear()
+                val rows = repository.getMangaTombstoneCandidates(pending)
+
+                // Every candidate row is returned exactly once in keyset order across pages.
+                rows.map { it.id } shouldBe (1L..900L).toList()
+                val queries = driver.take()
+                assertNoTableScans(queries.plans)
+                assertNoTempSort(queries.plans)
+                queries.plans.forEach { plan ->
+                    assertTrue(
+                        plan.contains("SEARCH manga USING INDEX manga_source_id_id_index (source_id=? AND id>?)"),
+                        queries.plans.joinToString("\n"),
+                    )
+                }
+                queries.sql.forEach { sql ->
+                    assertTrue(sql.contains("WHERE source_id = ?"), sql)
+                    assertTrue(sql.contains("AND id > ?"), sql)
+                    assertTrue(sql.contains("ORDER BY id"), sql)
+                    assertTrue(sql.contains("LIMIT ?"), sql)
+                    assertTrue(!sql.contains("source_id IN"), sql)
+                }
+                // Three sources (old id, delegated all, and en) x three keyset pages of 400/400/100.
+                queries.sql.size shouldBe 9
+            } finally {
+                delegate.close()
+            }
+        }
+
+    private fun assertNoTempSort(plans: List<String>) {
+        val offending = plans.filter { it.contains("TEMP B-TREE") }
+        assertTrue(
+            offending.isEmpty(),
+            "temp B-trees over remaining rows: $offending\nall: ${plans.joinToString("\n")}",
+        )
     }
 
     private fun assertUpdatesPlan(query: RecordedQuery) {
