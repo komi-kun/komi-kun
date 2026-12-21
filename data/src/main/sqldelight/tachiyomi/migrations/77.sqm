@@ -279,6 +279,7 @@ ON C.merge_id = M.id
 WHERE M.source_id = 6969
 -- KUN -->
 AND M.user_favorite_at IS NOT NULL;
+-- KUN <--
 
 CREATE VIEW nonLibraryView AS
 SELECT

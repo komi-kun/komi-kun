@@ -1156,6 +1156,7 @@ class MigrationTest {
             }
         }
     }
+    // KUN <--
 
     // KUN -->
     /**

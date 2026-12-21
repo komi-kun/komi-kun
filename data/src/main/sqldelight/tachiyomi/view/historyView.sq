@@ -186,3 +186,4 @@ AND lower(historyView.title) LIKE ('%' || :query || '%')
 -- KUN -->
 ORDER BY readAt DESC, id DESC;
 -- KUN <--
+-- KUN <--

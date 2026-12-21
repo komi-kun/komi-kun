@@ -586,6 +586,7 @@ class Downloader(
             // Start downloader if needed
             // KUN -->
             if (shouldAutoStart) {
+                // KUN <--
                 val queuedDownloads = queueState.value.count { it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value
                     .groupBy { it.source }
