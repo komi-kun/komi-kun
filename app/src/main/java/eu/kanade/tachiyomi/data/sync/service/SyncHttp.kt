@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.sync.service
 import eu.kanade.tachiyomi.network.await
 import komikun.sync.InvalidStagedBackupException
 import komikun.sync.MAX_SYNC_WIRE_BYTES
+import komikun.sync.SyncDiskWriteException
 import komikun.sync.SyncLimitExceededException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -97,15 +98,21 @@ private fun Throwable.causedByOutOfMemory(): Boolean =
 // the retry layer must not replay the request (see SyncLimitExceededException). A corrupt or
 // malformed remote payload is final the same way: the same bytes would fail to decode again, so
 // neither the retry layer may replay the request nor a failed run treat it as retryable (see
-// InvalidStagedBackupException).
+// InvalidStagedBackupException). A failed local write is final too: the same bytes would fail to
+// land on disk again (see SyncDiskWriteException).
 private fun Throwable.causedByInvalidStagedBackup(): Boolean =
     generateSequence(this) { it.cause }.any { it is InvalidStagedBackupException }
 
-internal fun Throwable.isTransientNetworkFailure(): Boolean =
-    this is IOException &&
-        this !is SyncLimitExceededException &&
-        !causedByInvalidStagedBackup() &&
-        !causedByOutOfMemory()
+internal fun Throwable.isTransientNetworkFailure(): Boolean {
+    // A service may carry a connectivity failure wrapped in its own exception (Drive's download
+    // path wraps its transport failures in a generic one); the failure in the chain — not the
+    // outermost type — is what decides whether the same request may succeed after.
+    val chain = generateSequence(this) { it.cause }
+    if (chain.any { it is SyncLimitExceededException || it is SyncDiskWriteException }) return false
+    if (causedByInvalidStagedBackup()) return false
+    if (causedByOutOfMemory()) return false
+    return chain.any { it is IOException }
+}
 // KUN <--
 
 /**
@@ -251,7 +258,18 @@ internal fun writeResponseBodyToFile(
     }
     var total = 0L
     destination.delete()
-    destination.sink().buffer().use { sink ->
+    // KUN -->
+    // Everything writing the local destination is a disk operation, not a transport one: a
+    // failure there (a full disk, a permission problem) must not classify as a transient
+    // network failure — the retry layer would replay the request and a failed run would clear
+    // the full-sync backoff marker for it (see isTransientNetworkFailure). The reads stay as
+    // they are: a failure of body.source() is the transport failure it is.
+    val sink = try {
+        destination.sink().buffer()
+    } catch (e: Exception) {
+        throw SyncDiskWriteException("Failed to open $destination for the sync response", e)
+    }
+    try {
         body.source().use { source ->
             val chunk = Buffer()
             while (true) {
@@ -261,10 +279,26 @@ internal fun writeResponseBodyToFile(
                 if (total > limitBytes) {
                     throw SyncLimitExceededException("Response body exceeds $limitBytes bytes")
                 }
-                sink.write(chunk, read)
+                try {
+                    sink.write(chunk, read)
+                } catch (e: Exception) {
+                    throw SyncDiskWriteException("Failed to write the sync response to $destination", e)
+                }
             }
         }
+    } catch (e: Throwable) {
+        // The stream failed (a limit breach, a transport failure): close quietly and let the
+        // original failure travel — it is the one that matters.
+        runCatching { sink.close() }
+        throw e
     }
+    try {
+        // The close flushes the buffered tail; a failure there is a disk failure too.
+        sink.close()
+    } catch (e: Exception) {
+        throw SyncDiskWriteException("Failed to flush the sync response to $destination", e)
+    }
+    // KUN <--
     return total
 }
 
@@ -281,7 +315,16 @@ internal fun copyInputStreamToFile(
     var total = 0L
     val chunk = ByteArray(STREAM_CHUNK_BYTES.toInt())
     destination.delete()
-    destination.outputStream().use { output ->
+    // KUN -->
+    // Same split as writeResponseBodyToFile: the input stream's reads are the transport
+    // failures; everything writing the local destination is a disk failure that must not
+    // classify as transient (see isTransientNetworkFailure).
+    val output = try {
+        destination.outputStream()
+    } catch (e: Exception) {
+        throw SyncDiskWriteException("Failed to open $destination for the sync stream", e)
+    }
+    try {
         while (true) {
             val read = inputStream.read(chunk)
             if (read == -1) break
@@ -289,9 +332,25 @@ internal fun copyInputStreamToFile(
             if (total > limitBytes) {
                 throw SyncLimitExceededException("Stream exceeds $limitBytes bytes")
             }
-            output.write(chunk, 0, read)
+            try {
+                output.write(chunk, 0, read)
+            } catch (e: Exception) {
+                throw SyncDiskWriteException("Failed to write the sync stream to $destination", e)
+            }
         }
+    } catch (e: Throwable) {
+        // The stream failed (a limit breach, a transport failure): close quietly and let the
+        // original failure travel.
+        runCatching { output.close() }
+        throw e
     }
+    try {
+        // The close flushes the buffered tail; a failure there is a disk failure too.
+        output.close()
+    } catch (e: Exception) {
+        throw SyncDiskWriteException("Failed to flush the sync stream to $destination", e)
+    }
+    // KUN <--
     return total
 }
 // KUN <--

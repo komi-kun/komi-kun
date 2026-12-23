@@ -251,16 +251,20 @@ class SyncMemoryRegressionTest {
         // A retryable failure clears it, so the existing connectivity retry still works ...
         assertContains(source, SYNC_MANAGER, "if (outcome == SyncOutcome.RETRYABLE) {")
         assertContains(source, SYNC_MANAGER, "if (full && outcome == SyncOutcome.RETRYABLE) {")
+        // ... and so does a retryable exception that escapes the service's own failure handling
+        // during a full run (a WebDAV MKCOL or a Drive token refresh): the marker guards this
+        // run's work, and a connectivity failure the next run may get past must not suppress it.
+        assertContains(source, SYNC_MANAGER, "if (full && outcomeOf(e) == SyncOutcome.RETRYABLE) {")
         // ... and a completed full sync clears it too.
         val completion = block(source, SYNC_MANAGER, "private fun markFullSyncCompleted(", open = '{', close = '}')
         assertContains(completion, SYNC_MANAGER, "if (full) {")
         assertContains(completion, SYNC_MANAGER, "syncPreferences.fullSyncAttemptAtMillis.set(0L)")
-        // Those are the only three clears — the two retryable exits plus the completion — so no
-        // other path can quietly defeat the backoff.
+        // Those are the only four clears — the two retryable exits, the escaping retryable
+        // exception and the completion — so no other path can quietly defeat the backoff.
         assertEquals(
-            3,
+            4,
             occurrences(source, "fullSyncAttemptAtMillis.set(0L)"),
-            "the only marker clears are the two retryable exits and markFullSyncCompleted",
+            "the only marker clears are the two retryable exits, the escaping retryable exception and markFullSyncCompleted",
         )
         // A final failure keeps it: neither the failed restore nor the failed cache write clears.
         val restoreFailure = segmentBetween(

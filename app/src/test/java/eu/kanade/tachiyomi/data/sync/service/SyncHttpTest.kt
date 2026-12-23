@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.data.sync.service.FakeSyncServer.Companion.fail
 import eu.kanade.tachiyomi.data.sync.service.FakeSyncServer.Companion.reply
 import eu.kanade.tachiyomi.network.GET
 import komikun.sync.InvalidStagedBackupException
+import komikun.sync.SyncDiskWriteException
 import komikun.sync.SyncLimitExceededException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import kotlin.time.Duration
@@ -366,6 +368,70 @@ class SyncHttpTest {
         // Wrapped in another IOException, the corrupt payload is still the failure underneath.
         val wrapped = IOException("staging failed", InvalidStagedBackupException("Malformed backup"))
         assertFalse(wrapped.isTransientNetworkFailure())
+    }
+
+    @Test
+    fun `a connectivity failure wrapped in a service's own exception stays transient`() {
+        // Drive's download path carries its transport failure inside a generic exception: what
+        // decides retryability is the failure in the chain, not the outermost type, or a wrapped
+        // connectivity failure would read as final and keep the full-sync backoff marker set.
+        assertTrue(
+            Exception("Failed to download sync data: timeout", IOException("timeout"))
+                .isTransientNetworkFailure(),
+        )
+        // A wrapper without a transport failure in its chain is final like any other.
+        assertFalse(Exception("not signed in").isTransientNetworkFailure())
+    }
+
+    @Test
+    fun `a failed local write of a sync payload is final however it travels`() {
+        // A full disk or a permission problem is not a connectivity failure: the same attempt
+        // would fail the same way again, so neither the retry layer may replay the request nor
+        // a failed run clear the full-sync backoff marker for it.
+        assertFalse(
+            SyncDiskWriteException("No space left on device", IOException("ENOSPC"))
+                .isTransientNetworkFailure(),
+        )
+        // Wrapped in a transport-shaped IOException, it is still the disk failure underneath.
+        assertFalse(
+            IOException("failed", SyncDiskWriteException("No space left on device"))
+                .isTransientNetworkFailure(),
+        )
+    }
+
+    @Test
+    fun `sendToFile does not replay a request whose staged destination cannot be written`() = runTest {
+        // Two replies are queued: a retry layer that replayed the request would consume the second.
+        val server = FakeSyncServer(reply(200, "payload"), reply(200, "payload"))
+        // A non-empty directory can be neither deleted nor opened as the destination file.
+        val destination = File.createTempFile("sync-http", ".proto")
+        destination.delete()
+        destination.mkdirs()
+        File(destination, "blocker").writeText("x")
+
+        val failure = runCatching {
+            http(server).sendToFile(request, destination)
+        }.exceptionOrNull()
+
+        assertTrue(failure is SyncDiskWriteException)
+        assertEquals(1, server.requests.size)
+        assertTrue(paused.isEmpty())
+        destination.deleteRecursively()
+    }
+
+    @Test
+    fun `copyInputStreamToFile classifies a failed local write as final`() {
+        val destination = File.createTempFile("sync-http", ".proto")
+        destination.delete()
+        destination.mkdirs()
+        File(destination, "blocker").writeText("x")
+
+        val failure = runCatching {
+            copyInputStreamToFile(ByteArrayInputStream(ByteArray(16)), destination)
+        }.exceptionOrNull()
+
+        assertTrue(failure is SyncDiskWriteException)
+        destination.deleteRecursively()
     }
     // KUN <--
 }

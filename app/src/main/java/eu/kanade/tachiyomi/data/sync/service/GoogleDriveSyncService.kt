@@ -157,9 +157,8 @@ internal class GoogleDriveSyncService(context: Context, json: Json, syncPreferen
             logcat(LogPriority.ERROR, "SyncService") { "Error syncing: ${e.message}" }
             // KUN -->
             // The failure travels with the result for the worker's classification. Drive's download
-            // path wraps its cause in a generic exception, so a download failure reads as final;
-            // an upload failure travels as-is, and there a connectivity failure can be told from
-            // a final one.
+            // path wraps its cause in a generic exception, but the classification inspects the
+            // cause chain, so a wrapped connectivity failure is still told from a final one.
             return SyncResult(null, changed = false, protocolV2 = false, failure = e)
             // KUN <--
         }

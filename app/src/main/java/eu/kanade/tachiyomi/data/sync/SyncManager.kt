@@ -270,8 +270,10 @@ class SyncManager(
         // The attempt marker is persisted before full upload staging, version raising, or the
         // upload/merge request (the capability probe may already have run): a run that dies after
         // this point leaves the marker behind, and the next ordinary full sync is suppressed until
-        // the backoff window passes.
-        if (full) {
+        // the backoff window passes. A run with no sync service configured cannot sync anything,
+        // so it must not leave the marker behind either — an invalid configuration would otherwise
+        // suppress later full syncs with a backoff notice.
+        if (full && syncService != null) {
             syncPreferences.fullSyncAttemptAtMillis.set(Clock.System.now().toEpochMilliseconds())
         }
         // KUN <--
@@ -1181,6 +1183,20 @@ class SyncManager(
                 logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
                 return SyncOutcome.FAILED
             }
+            // KUN -->
+        } catch (e: Exception) {
+            // An exception that escapes the service (a WebDAV MKCOL or a Drive token refresh run
+            // before their own failure handling, staging, the merge) reaches SyncDataJob's generic
+            // reporting as before; before it does, a connectivity failure must not leave this
+            // run's attempt marker behind, or the next ordinary full sync is suppressed for the
+            // whole backoff window even though the failure was transient. Only a full run's marker
+            // is touched: a delta run must not clear what an earlier full run left behind.
+            if (e is CancellationException) throw e
+            if (full && outcomeOf(e) == SyncOutcome.RETRYABLE) {
+                syncPreferences.fullSyncAttemptAtMillis.set(0L)
+            }
+            throw e
+            // KUN <--
         } finally {
             // Every close is idempotent; a local echo aliases the upload and the coalesced file
             // aliases the remote one, so closing all of them is safe.

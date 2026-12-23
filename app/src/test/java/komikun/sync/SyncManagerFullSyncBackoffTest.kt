@@ -26,6 +26,7 @@ import org.junit.jupiter.api.assertThrows
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.sync.repository.SyncRepository
+import java.io.IOException
 import kotlin.time.Clock
 
 /**
@@ -219,6 +220,9 @@ class SyncManagerFullSyncBackoffTest {
                 // being staged, before anything could settle.
                 throw OutOfMemoryError("simulated mid-sync death")
             }
+            // A configured service: only a run that would actually sync sets the marker, and the
+            // run must die before the service is ever reached for the marker to stay behind.
+            useWebDav("http://127.0.0.1:1/webdav")
             prefs.fullSyncAttemptAtMillis.set(0L)
 
             assertThrows<OutOfMemoryError> { manager(backupCreator = backupCreator).syncData() }
@@ -262,5 +266,58 @@ class SyncManagerFullSyncBackoffTest {
             } finally {
                 unmockkStatic(Log::class)
             }
+        }
+
+    @Test
+    fun `a retryable exception escaping the service clears the attempt marker`() =
+        runBlocking {
+            // A WebDAV folder makes the MKCOL round-trip run before doSync's own failure
+            // handling: the refused connection escapes the service — and the sync — as an
+            // exception. It is a connectivity failure the next run may get past, so this run's
+            // attempt marker must not survive it, or the next ordinary full sync is suppressed
+            // for the whole backoff window even though the failure was transient.
+            useWebDav("http://127.0.0.1:1/webdav")
+            prefs.webDavFolder.set("komi")
+            prefs.fullSyncAttemptAtMillis.set(0L)
+            mockAndroidLogFallback()
+            try {
+                assertThrows<IOException> { manager().syncData() }
+
+                assertEquals(0L, prefs.fullSyncAttemptAtMillis.get())
+            } finally {
+                unmockkStatic(Log::class)
+            }
+        }
+
+    @Test
+    fun `a final exception escaping the service keeps the attempt marker`() =
+        runBlocking {
+            // A backup creator that fails outright produces a final failure that escapes the
+            // sync like the pre-flight exceptions above. It is not a connectivity failure, so
+            // the marker must stay: the next ordinary full sync is suppressed instead of
+            // repeating the work that failed.
+            useWebDav("http://127.0.0.1:1/webdav")
+            val backupCreator = mockk<BackupCreator>(relaxed = true)
+            every { backupCreator.backupMangas(any(), any()) } throws
+                IllegalStateException("backup creation is broken")
+            prefs.fullSyncAttemptAtMillis.set(0L)
+
+            assertThrows<IllegalStateException> { manager(backupCreator = backupCreator).syncData() }
+
+            assertTrue(prefs.fullSyncAttemptAtMillis.get() > 0)
+        }
+
+    @Test
+    fun `a run with no sync service configured leaves no attempt marker behind`() =
+        runBlocking {
+            // An invalid configuration cannot sync anything: the run fails without setting the
+            // marker, so later full syncs are not suppressed with a backoff notice about a
+            // failure that never started.
+            prefs.fullSyncAttemptAtMillis.set(0L)
+
+            val outcome = manager().syncData()
+
+            assertEquals(SyncOutcome.FAILED, outcome)
+            assertEquals(0L, prefs.fullSyncAttemptAtMillis.get())
         }
 }

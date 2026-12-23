@@ -65,6 +65,14 @@ internal class SyncLimitExceededException(message: String, cause: Throwable? = n
 internal class InvalidStagedBackupException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
+ * Thrown when a local file write of a sync payload fails — opening the destination, writing a
+ * chunk or flushing the tail. A local disk problem (a full disk, a permission issue) rather than
+ * a connectivity failure: the same bytes would fail to land on disk again, so the retry and
+ * outcome classification layers must not treat it as transient.
+ */
+internal class SyncDiskWriteException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/**
  * A raw plain-protobuf backup file staged on disk: [entryCount] entry records followed by the
  * metadata fields, wire-compatible with [BackupWriter]/[BackupReader] and with encoding a whole
  * [Backup]. [metadata] holds everything except the manga entries, so an upload can stream the file
