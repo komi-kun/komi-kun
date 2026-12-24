@@ -361,8 +361,6 @@
     <string name="pref_history_filter_reset">フィルターをリセット</string>
     <string name="pref_remove_filtered_downloads">フィルターで非表示のダウンロードを削除</string>
     <string name="pref_remove_filtered_downloads_summary">ライブラリの漫画のみ：永続的なチャプターフィルターで非表示になったダウンロード済みのチャプターは、約1時間後に削除されます。既読/未読の状態は考慮されず、ブックマークされたチャプターは保持されます。有効にすると、すでに非表示だったダウンロードも対象になりますが、同じ待機時間が経過した後のみです。</string>
-    <!-- Full sync failure backoff -->
-    <string name="sync_full_failure_backoff">前回のフル同期が完了しませんでした。メモリを保護するため、フル同期は24時間一時停止されます。今すぐ再試行するには、「同期設定」の強制フル同期を使用してください。</string>
     <string name="pref_title_filter_title">タイトルフィルター</string>
     <string name="pref_title_filter_strip_leading_brackets">先頭の括弧を除去</string>
     <string name="pref_title_filter_strip_leading_brackets_summary">検索タイトルの先頭にある [グループ] などの括弧部分を削除します</string>
