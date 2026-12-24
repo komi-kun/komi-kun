@@ -298,4 +298,5 @@ class SyncPreferencesTest {
                 .historyTombstoneDeliverability(),
         )
     }
+    // KUN <--
 }
