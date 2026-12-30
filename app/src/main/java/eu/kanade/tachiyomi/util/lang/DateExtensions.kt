@@ -6,7 +6,6 @@ import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
-import kotlinx.datetime.toInstant
 import kotlinx.datetime.toJavaLocalDate
 import kotlinx.datetime.toJavaLocalDateTime
 import kotlinx.datetime.toLocalDateTime
@@ -27,26 +26,16 @@ fun Instant.toTimestampString(timeFormatter: DateTimeFormatter): String {
     return timeFormatter.format(toLocalDateTime(TimeZoneContext.System.currentTimeZone()).toJavaLocalDateTime())
 }
 
-fun Long.convertEpochMillisZone(
-    from: TimeZone,
-    to: TimeZone,
-): Long {
-    return Instant.fromEpochMilliseconds(this)
-        .toLocalDateTime(from)
-        .toInstant(to)
-        .toEpochMilliseconds()
+fun Long.toLocalDate(timeZone: TimeZone = TimeZoneContext.System.currentTimeZone()): LocalDate {
+    return Instant.fromEpochMilliseconds(this).toLocalDate(timeZone)
 }
 
-fun Long.toLocalDate(): LocalDate {
-    return Instant.fromEpochMilliseconds(this).toLocalDate()
+fun Instant.toLocalDate(timeZone: TimeZone = TimeZoneContext.System.currentTimeZone()): LocalDate {
+    return toLocalDateTime(timeZone).date
 }
 
-fun Instant.toLocalDate(): LocalDate {
-    return toLocalDateTime(TimeZoneContext.System.currentTimeZone()).date
-}
-
-fun Instant.toJavaLocalDate(): java.time.LocalDate {
-    return this.toLocalDate().toJavaLocalDate()
+fun Instant.toJavaLocalDate(timeZone: TimeZone = TimeZoneContext.System.currentTimeZone()): java.time.LocalDate {
+    return this.toLocalDate(timeZone).toJavaLocalDate()
 }
 
 fun LocalDate.toRelativeString(

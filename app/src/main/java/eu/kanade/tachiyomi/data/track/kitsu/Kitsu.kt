@@ -63,6 +63,8 @@ class Kitsu(id: Long) : BaseTracker(id, "Kitsu"), DeletableTracker {
 
     override val supportsReadingDates: Boolean = true
 
+    override val keepsTimeOfReadingDates: Boolean = true
+
     override val supportsPrivateTracking: Boolean = true
 
     private val json: Json by injectLazy()

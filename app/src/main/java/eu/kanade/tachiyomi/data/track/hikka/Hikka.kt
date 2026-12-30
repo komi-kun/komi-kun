@@ -38,6 +38,8 @@ class Hikka(id: Long) : BaseTracker(id, "Hikka"), DeletableTracker {
 
     override val supportsReadingDates: Boolean = true
 
+    override val keepsTimeOfReadingDates: Boolean = true
+
     override fun getLogo(): Int = R.drawable.brand_hikka
 
     override fun getStatusList(): List<Long> {
