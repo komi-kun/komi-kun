@@ -282,6 +282,9 @@ internal class GoogleDriveSyncService(context: Context, json: Json, syncPreferen
                 .list()
                 .setSpaces("appDataFolder")
                 .setQ(query)
+                // KMK -->
+                .setOrderBy("modifiedTime desc")
+                // KMK <--
                 .setFields("files(id, name, createdTime, appProperties)")
                 .execute()
                 .files
