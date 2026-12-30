@@ -63,7 +63,7 @@ quickjs-android = { group = "com.github.zhanghai.quickjs-java", name = "quickjs-
 jsoup = "org.jsoup:jsoup:1.23.2"
 
 disklrucache = "com.jakewharton:disklrucache:2.0.2"
-unifile = "com.github.komi-kun:UniFile:ec003ac279"
+unifile = "com.github.komi-kun:UniFile:1f4cfeb6f2"
 libarchive = "me.zhanghai.android.libarchive:library:1.1.7"
 
 
