@@ -615,7 +615,7 @@ class MangaViewModel(
             val source = loadedState.source
 
             // SY -->
-            if (uiPreferences.previewsRowCount.get() > 0 && source.getMainSource() is PagePreviewSource) {
+            if (uiPreferences.previewsRowCount.get() > 0 && (source.getMainSource() is PagePreviewSource || manga.source == MERGED_SOURCE_ID)) {
                 if (loadedState.chapters.isNotEmpty()) {
                     getPagePreviews(manga, source)
                 }
