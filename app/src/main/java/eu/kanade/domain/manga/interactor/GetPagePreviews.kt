@@ -11,6 +11,8 @@ import eu.kanade.tachiyomi.source.Source
 import exh.log.xLogE
 import exh.source.MERGED_SOURCE_ID
 import exh.source.getMainSource
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.GetMergedChaptersByMangaId
 import tachiyomi.domain.manga.interactor.GetManga
@@ -91,7 +93,11 @@ class GetPagePreviews(
                     if (pageCount != null && page > pageCount) return@mapNotNull null
                     val pagePreviews = cached
                         ?: previewSource.getPagePreviewList(entryManga.toSManga(), chapters.map { it.toSChapter() }, page)
-                            .also { pagePreviewCache.putPageListToCache(entryManga, chapterIds, it) }
+                            .also {
+                                // KUN -->
+                                runCatching { pagePreviewCache.putPageListToCache(entryManga, chapterIds, it) }
+                                // KUN <--
+                            }
                     EntryPreviews(previewSource.id, pagePreviews, chapters.minByOrNull { it.sourceOrder }?.url)
                 }
             if (entries.isEmpty()) return Result.Unused
@@ -118,9 +124,15 @@ class GetPagePreviews(
                 included.any { it.pagePreviews.hasNextPage },
                 included.mapNotNull { it.pagePreviews.pagePreviewPages }.maxOrNull(),
             )
-        } catch (e: Exception) {
+            // KUN -->
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (e is Error) {
+                xLogE("Merged page previews failed for ${manga.title} (${manga.id})", e)
+            }
             Result.Error(e)
         }
+        // KUN <--
     }
 
     private data class EntryPreviews(

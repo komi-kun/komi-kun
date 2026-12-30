@@ -4,6 +4,8 @@ import com.aallam.similarity.NormalizedLevenshtein
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import tachiyomi.core.common.util.QuerySanitizer.sanitize
 import java.util.Locale
 import kotlin.math.pow
@@ -43,14 +45,20 @@ abstract class BaseSmartSearchEngine<T>(
                 .map {
                     async {
                         // KUN -->
-                        // Let Error and CancellationException propagate so SmartSearchViewModel and
-                        // MigrationListViewModel can log Errors, show failure, and preserve cancellation.
-                        searchAction(
-                            "$it ${extraSearchParams.orEmpty()}".trim()
-                                // KMK -->
-                                .sanitize(),
-                            // KMK <--
-                        )
+                        // Fall back per query on ordinary Exceptions (e.g. 429/500 on one altTitle)
+                        // while letting Error and genuine cancellation propagate so callers can log
+                        // Errors, show failure states, and preserve cancellation.
+                        try {
+                            searchAction(
+                                "$it ${extraSearchParams.orEmpty()}".trim()
+                                    // KMK -->
+                                    .sanitize(),
+                                // KMK <--
+                            )
+                        } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            emptyList()
+                        }
                         // KUN <--
                     }
                 }
