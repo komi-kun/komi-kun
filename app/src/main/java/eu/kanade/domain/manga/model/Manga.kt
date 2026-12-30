@@ -119,6 +119,18 @@ fun Manga.hasCustomCover(coverCache: CoverCache = Injekt.get()): Boolean {
     return coverCache.hasCustomCover(id)
 }
 
+// SY -->
+fun Manga.hasCustomInfo(): Boolean {
+    return userTitle != null ||
+        userAuthor != null ||
+        userArtist != null ||
+        userThumbnailUrl != null ||
+        userDescription != null ||
+        userGenre != null ||
+        userStatus != null
+}
+// SY <--
+
 fun Manga.getComicInfo(urls: List<String>, categories: List<String>?, sourceName: String): ComicInfo {
     return toSManga().getComicInfo().copy(
         web = urls.toComicInfoWeb(),

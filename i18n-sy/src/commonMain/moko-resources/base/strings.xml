@@ -498,6 +498,7 @@ When this option is disabled, the gestures still work the same way, but those in
     <string name="stop_migrating">Stop migrating?</string>
     <string name="action_stop">Stop</string>
     <string name="skipping_">(skipping %1$d)</string>
+    <string name="custom_manga_info">Custom manga info</string>
 
     <!-- Bulk recommendation search -->
     <string name="rec_hide_library_entries">Hide entries in library</string>
