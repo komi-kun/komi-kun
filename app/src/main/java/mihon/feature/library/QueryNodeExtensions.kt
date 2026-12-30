@@ -3,7 +3,7 @@ package mihon.feature.library
 import eu.kanade.tachiyomi.ui.library.LibraryItem
 import exh.metadata.metadata.base.RaisedTag
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.toLocalDateTime
 import mihon.domain.library.model.search.AndNode
 import mihon.domain.library.model.search.ComparisonField
@@ -159,7 +159,7 @@ private fun ComparisonQueryNode.matches(item: LibraryItem): Boolean {
 
     fun compareDates(date: Instant, value: String): Boolean? {
         val inputDate = runCatching { LocalDate.parse(value) }.getOrNull() ?: return null
-        val mangaDate = date.toLocalDateTime(TimeZone.currentSystemDefault()).date
+        val mangaDate = date.toLocalDateTime(TimeZoneContext.System.currentTimeZone()).date
         return queryComparator.apply(mangaDate, inputDate)
     }
 

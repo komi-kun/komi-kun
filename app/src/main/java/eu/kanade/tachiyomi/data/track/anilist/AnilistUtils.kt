@@ -6,7 +6,7 @@ import eu.kanade.tachiyomi.data.track.anilist.dto.ALUser
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.util.lang.htmlDecode
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.atStartOfDayIn
 import mihon.graphql.anilist.AniListGetCurrentUserQuery
 import mihon.graphql.anilist.AniListGetLibMangaQuery
@@ -50,7 +50,7 @@ internal fun AniListGetLibMangaQuery.MediaList.toTrack(trackId: Long): Track {
                     0
                 } else {
                     LocalDate(it.year, it.month, it.day)
-                        .atStartOfDayIn(TimeZone.currentSystemDefault())
+                        .atStartOfDayIn(TimeZoneContext.System.currentTimeZone())
                         .toEpochMilliseconds()
                 }
             }
@@ -60,7 +60,7 @@ internal fun AniListGetLibMangaQuery.MediaList.toTrack(trackId: Long): Track {
                     0
                 } else {
                     LocalDate(it.year, it.month, it.day)
-                        .atStartOfDayIn(TimeZone.currentSystemDefault())
+                        .atStartOfDayIn(TimeZoneContext.System.currentTimeZone())
                         .toEpochMilliseconds()
                 }
             }

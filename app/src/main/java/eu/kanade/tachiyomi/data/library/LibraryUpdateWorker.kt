@@ -61,7 +61,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -379,7 +379,7 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
 
         val restrictions = libraryPreferences.autoUpdateMangaRestrictions.get()
         val skippedUpdates = mutableListOf<Pair<Manga, String?>>()
-        val timeZone = TimeZone.currentSystemDefault()
+        val timeZone = TimeZoneContext.System.currentTimeZone()
         val fetchWindowUpperBound = fetchInterval.getWindow(
             Clock.System.now().toLocalDateTime(timeZone).date,
             timeZone,
@@ -476,7 +476,7 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
         val mdlistLogged = mdList.isLoggedIn
         // SY <--
 
-        val timeZone = TimeZone.currentSystemDefault()
+        val timeZone = TimeZoneContext.System.currentTimeZone()
         val fetchWindow = fetchInterval.getWindow(Clock.System.now().toLocalDateTime(timeZone).date, timeZone)
         val updateDetails = libraryPreferences.autoUpdateMetadata.get()
 

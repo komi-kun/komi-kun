@@ -24,8 +24,8 @@ import com.cheonjaeung.compose.grid.SimpleGridCells
 import com.cheonjaeung.compose.grid.VerticalGrid
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.minus
 import kotlinx.datetime.minusMonth
@@ -126,7 +126,7 @@ private fun CalendarGrid(
 fun CalendarDayPreview() {
     TachiyomiPreviewTheme {
         Surface {
-            val today = Clock.System.todayIn(TimeZone.currentSystemDefault())
+            val today = Clock.System.todayIn(TimeZoneContext.System.currentTimeZone())
             Calendar(
                 selectedYearMonth = today.yearMonth,
                 events = mapOf(

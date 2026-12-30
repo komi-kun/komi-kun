@@ -2,6 +2,7 @@ package eu.kanade.domain.manga.interactor
 
 import dev.zacsweers.metro.Inject
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.domain.manga.interactor.FetchInterval
@@ -36,7 +37,7 @@ class UpdateManga(
 
     suspend fun awaitUpdateFetchInterval(
         manga: Manga,
-        timeZone: TimeZone = TimeZone.currentSystemDefault(),
+        timeZone: TimeZone = TimeZoneContext.System.currentTimeZone(),
         dateTime: LocalDateTime = Clock.System.now().toLocalDateTime(timeZone),
         window: ClosedRange<Instant>? = fetchInterval.getWindow(dateTime.date, timeZone),
         foundRelease: Boolean = false,

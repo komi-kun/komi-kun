@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.plus
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.yearMonth
@@ -57,7 +57,7 @@ class UpcomingViewModel(
     val includedCategories = upcomingPreferences.filterIncludedCategories
 
     private val selectedYearMonth = MutableStateFlow(
-        Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date.yearMonth,
+        Clock.System.now().toLocalDateTime(TimeZoneContext.System.currentTimeZone()).date.yearMonth,
     )
 
     private val dialog = MutableStateFlow<Dialog?>(null)
@@ -135,11 +135,11 @@ class UpcomingViewModel(
 
                 val beforeDate = before?.manga
                     ?.expectedNextUpdate
-                    ?.toLocalDateTime(TimeZone.currentSystemDefault())
+                    ?.toLocalDateTime(TimeZoneContext.System.currentTimeZone())
                     ?.date
                 val afterDate = after?.manga
                     ?.expectedNextUpdate
-                    ?.toLocalDateTime(TimeZone.currentSystemDefault())
+                    ?.toLocalDateTime(TimeZoneContext.System.currentTimeZone())
                     ?.date
 
                 if (beforeDate != afterDate && afterDate != null) {
@@ -225,7 +225,7 @@ class UpcomingViewModel(
 
     data class State(
         val selectedYearMonth: YearMonth = Clock.System.now()
-            .toLocalDateTime(TimeZone.currentSystemDefault())
+            .toLocalDateTime(TimeZoneContext.System.currentTimeZone())
             .date
             .yearMonth,
         val items: List<UpcomingUIModel> = listOf(),

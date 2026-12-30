@@ -25,7 +25,7 @@ import eu.kanade.tachiyomi.util.lang.toLocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -304,7 +304,7 @@ class MangaBakaApi(
         return isoDate
             ?.substringBefore("T")
             ?.let { LocalDate.parse(it) }
-            ?.atStartOfDayIn(TimeZone.currentSystemDefault())
+            ?.atStartOfDayIn(TimeZoneContext.System.currentTimeZone())
             ?.toEpochMilliseconds()
     }
 
