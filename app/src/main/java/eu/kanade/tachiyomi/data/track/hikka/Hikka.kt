@@ -111,8 +111,8 @@ class Hikka(id: Long) : BaseTracker(id, "Hikka"), DeletableTracker {
         return if (readContent != null) {
             track.score = readContent.score.toDouble()
             track.last_chapter_read = readContent.chapters.toDouble()
-            track.started_reading_date = (readContent.startDate ?: 0L) * 1000
-            track.finished_reading_date = (readContent.endDate ?: 0L) * 1000
+            track.started_reading_date = readContent.startDate.toTrackDate()
+            track.finished_reading_date = readContent.endDate.toTrackDate()
             update(track)
         } else {
             track.status = if (hasReadChapters) READING else PLAN_TO_READ
@@ -141,8 +141,8 @@ class Hikka(id: Long) : BaseTracker(id, "Hikka"), DeletableTracker {
         track.score = readContent.score.toDouble()
         track.last_chapter_read = readContent.chapters.toDouble()
         track.status = toTrackStatus(readContent.status)
-        track.started_reading_date = (readContent.startDate ?: 0L) * 1000
-        track.finished_reading_date = (readContent.endDate ?: 0L) * 1000
+        track.started_reading_date = readContent.startDate.toTrackDate()
+        track.finished_reading_date = readContent.endDate.toTrackDate()
 
         return track
     }

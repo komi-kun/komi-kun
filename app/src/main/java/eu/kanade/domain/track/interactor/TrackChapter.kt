@@ -17,6 +17,7 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.UpsertTrack
+import tachiyomi.domain.track.model.TrackDate
 import kotlin.time.Clock
 import eu.kanade.tachiyomi.data.database.models.Track as DbTrack
 
@@ -57,7 +58,7 @@ class TrackChapter(
                                 track = refreshedTrack,
                                 tracker = service,
                                 chapterNumber = chapterNumber,
-                                readDate = Clock.System.now().toEpochMilliseconds(),
+                                readDate = service.toTrackDate(Clock.System.now()),
                             )
                             val updatedTrack = refreshedTrack
                                 .toDomainTrack(idRequired = true)!!
@@ -85,7 +86,7 @@ class TrackChapter(
         }
     }
 
-    private fun setReadingDates(track: DbTrack, tracker: Tracker, chapterNumber: Double, readDate: Long) {
+    private fun setReadingDates(track: DbTrack, tracker: Tracker, chapterNumber: Double, readDate: TrackDate) {
         if (!tracker.supportsReadingDates || track.status == tracker.getCompletionStatus()) return
 
         val isFinishing = track.total_chapters > 0 && track.total_chapters == chapterNumber.toLong()

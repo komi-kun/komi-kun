@@ -21,7 +21,6 @@ import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.track.interactor.UpsertTrack
 import tachiyomi.i18n.kmk.KMR
-import kotlin.time.Instant
 
 @Inject
 class AddTracks(
@@ -72,10 +71,8 @@ class AddTracks(
                     .minOrNull()
 
                 firstReadChapterDate?.let {
-                    val startDate = firstReadChapterDate.toEpochMilliseconds()
-                    track = track.copy(
-                        startDate = Instant.fromEpochMilliseconds(startDate),
-                    )
+                    val startDate = tracker.toTrackDate(firstReadChapterDate)
+                    track = track.copy(startDate = startDate)
                     tracker.setRemoteStartDate(track.toDbTrack(), startDate)
                 }
             }

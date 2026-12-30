@@ -17,6 +17,7 @@ import tachiyomi.domain.manga.model.MangaRating
 import tachiyomi.domain.manga.model.MangaStats
 import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MangaTracker
+import tachiyomi.domain.track.model.TrackDate
 import kotlin.time.Instant
 
 private val json = Json { ignoreUnknownKeys = true }
@@ -24,6 +25,11 @@ private val json = Json { ignoreUnknownKeys = true }
 object InstantColumnAdapter : ColumnAdapter<Instant, Long> {
     override fun decode(databaseValue: Long): Instant = Instant.fromEpochMilliseconds(databaseValue)
     override fun encode(value: Instant): Long = value.toEpochMilliseconds()
+}
+
+object TrackDateColumnAdapter : ColumnAdapter<TrackDate, String> {
+    override fun decode(databaseValue: String): TrackDate = TrackDate.parse(databaseValue)
+    override fun encode(value: TrackDate): String = value.toString()
 }
 
 object StringListColumnAdapter : ColumnAdapter<List<String>, String> {

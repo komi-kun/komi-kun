@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.util.lang.toLocalDate
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,13 +20,17 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZoneContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import okhttp3.OkHttpClient
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.track.interactor.UpsertTrack
+import tachiyomi.domain.track.model.TrackDate
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Clock
+import kotlin.time.Instant
 import tachiyomi.domain.track.model.Track as DomainTrack
 
 abstract class BaseTracker(
@@ -51,6 +56,15 @@ abstract class BaseTracker(
     override val keepsTimeOfReadingDates: Boolean = false
 
     override val supportsPrivateTracking: Boolean = false
+
+    override fun toTrackDate(instant: Instant): TrackDate {
+        return if (keepsTimeOfReadingDates) {
+            // Trackers don't keep more than milliseconds
+            TrackDate.Moment(Instant.fromEpochMilliseconds(instant.toEpochMilliseconds()))
+        } else {
+            TrackDate.Day(instant.toLocalDate(TimeZoneContext.System.currentTimeZone()))
+        }
+    }
 
     // TODO: Store all scores as 10 point in the future maybe?
     override fun get10PointScore(track: DomainTrack): Double {
@@ -144,7 +158,7 @@ abstract class BaseTracker(
         track.last_chapter_read = chapterNumber.toDouble()
         if (track.total_chapters != 0L && track.last_chapter_read.toLong() == track.total_chapters) {
             track.status = getCompletionStatus()
-            track.finished_reading_date = System.currentTimeMillis()
+            track.finished_reading_date = toTrackDate(Clock.System.now())
         }
         updateRemote(track)
         // KMK -->
@@ -157,13 +171,13 @@ abstract class BaseTracker(
         updateRemote(track)
     }
 
-    override suspend fun setRemoteStartDate(track: Track, epochMillis: Long) {
-        track.started_reading_date = epochMillis
+    override suspend fun setRemoteStartDate(track: Track, date: TrackDate?) {
+        track.started_reading_date = date
         updateRemote(track)
     }
 
-    override suspend fun setRemoteFinishDate(track: Track, epochMillis: Long) {
-        track.finished_reading_date = epochMillis
+    override suspend fun setRemoteFinishDate(track: Track, date: TrackDate?) {
+        track.finished_reading_date = date
         updateRemote(track)
     }
 

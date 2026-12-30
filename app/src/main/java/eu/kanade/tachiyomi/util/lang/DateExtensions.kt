@@ -34,10 +34,6 @@ fun Instant.toLocalDate(timeZone: TimeZone = TimeZoneContext.System.currentTimeZ
     return toLocalDateTime(timeZone).date
 }
 
-fun Instant.toJavaLocalDate(timeZone: TimeZone = TimeZoneContext.System.currentTimeZone()): java.time.LocalDate {
-    return this.toLocalDate(timeZone).toJavaLocalDate()
-}
-
 fun LocalDate.toRelativeString(
     context: Context,
     relative: Boolean = true,
