@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.MangaDexUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
+import eu.kanade.tachiyomi.network.interceptor.isAndroidChrome
 import eu.kanade.tachiyomi.util.lang.Hash
 import exh.log.EHLogLevel
 import kotlinx.coroutines.CoroutineScope
@@ -121,7 +122,15 @@ open /* SY <-- */ class NetworkHelper(
     /* SY --> */ open /* SY <-- */ val client /* KMK --> */ by lazy /* KMK <-- */ {
         clientBuilder()
             .addInterceptor(
-                CloudflareInterceptor(context, cookieJar, scope, ::defaultUserAgentProvider),
+                CloudflareInterceptor(
+                    context,
+                    cookieJar,
+                    scope,
+                    ::defaultUserAgentProvider,
+                    // KMK -->
+                    ::androidUserAgentProvider,
+                    // KMK <--
+                ),
             )
             .build()
     }
@@ -136,7 +145,15 @@ open /* SY <-- */ class NetworkHelper(
         callTimeout: Long = 120,
     ) = clientBuilder(connectTimeout, readTimeout, callTimeout)
         .addInterceptor(
-            CloudflareInterceptor(context, cookieJar, scope, ::defaultUserAgentProvider),
+            CloudflareInterceptor(
+                context,
+                cookieJar,
+                scope,
+                ::defaultUserAgentProvider,
+                // KMK -->
+                ::androidUserAgentProvider,
+                // KMK <--
+            ),
         )
         .build()
 
@@ -286,6 +303,13 @@ open /* SY <-- */ class NetworkHelper(
         get() = client
 
     fun defaultUserAgentProvider() = preferences.defaultUserAgent.get().trim()
+
+    // KMK -->
+    /** The default user agent, or the one the app comes with if the user changed it to another browser's. */
+    private fun androidUserAgentProvider(): String {
+        return defaultUserAgentProvider().takeIf(::isAndroidChrome) ?: preferences.defaultUserAgent.defaultValue()
+    }
+    // KMK <--
 
     companion object {
         // KMK -->
