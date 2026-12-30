@@ -716,6 +716,15 @@ data object SettingsAdvancedScreen : SearchableSettings {
                 Preference.PreferenceItem.ListPreference(
                     preference = sourcePreferences.dataSaverImageQuality,
                     entries = listOf(
+                        "1%",
+                        "2%",
+                        "3%",
+                        "4%",
+                        "5%",
+                        "6%",
+                        "7%",
+                        "8%",
+                        "9%",
                         "10%",
                         "20%",
                         "40%",
