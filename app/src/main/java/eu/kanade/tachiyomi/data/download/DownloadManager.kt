@@ -26,6 +26,7 @@ import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.core.metadata.comicinfo.COMIC_INFO_FILE
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.model.Chapter
@@ -322,8 +323,8 @@ class DownloadManager(
             )
             // KUN <--
 
-            // Delete manga directory if empty
-            if (mangaDir?.listFiles()?.isEmpty() == true) {
+            // Delete manga directory if no chapter is left
+            if (mangaDir?.listFiles()?.all { it.name == COMIC_INFO_FILE } == true) {
                 deleteManga(manga, source, removeQueued = false)
             }
         }

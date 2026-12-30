@@ -11,7 +11,7 @@ in `docs/design/yomitan-manga-ocr-port.md` and `docs/design/implementation/00-im
 | Dependency | Where it lives | License | Pin |
 |---|---|---|---|
 | `hoshidicts` (dictionary engine, C++) | git submodule `core/dictionary/src/main/cpp/hoshidicts` → `komi-kun/hoshidicts` | GPL-3.0 | recorded in `core/dictionary/README.md` |
-| `webgpuviewer` fork (reader coordinate accessors) | in-repo Maven repo `maven/`, pin in `gradle/libs.versions.toml` | MIT | tag `ocr-accessors-3` (base upstream `60`) |
+| `webgpuviewer` fork (reader coordinate accessors) | in-repo Maven repo `maven/`, pin in `gradle/libs.versions.toml` | MIT | tag `ocr-accessors-4` (base upstream `61`) |
 | Chimahon (port source: dictionary/OCR/Anki) | not vendored — reference only | GPL-3.0 | `Chimahon/chimahon` |
 
 For other dependency forks (e.g. `komi-kun/UniFile`) use `unifile-sync`; for the upstreams (Mihon/TachiyomiSY/Komikku) use `upstream-port`.
@@ -143,8 +143,8 @@ GITHUB_REF_TYPE=tag GITHUB_REF_NAME=${NEW_TAG} ./gradlew :library:publishToMaven
 2. Update `gradle/libs.versions.toml`:
    ```toml
    # KUN -->
-   # komi-kun/webgpuviewer fork (contract §2.6): tag `ocr-accessors-3`
-   webgpuviewer = "ocr-accessors-3"
+   # komi-kun/webgpuviewer fork (contract §2.6): tag `ocr-accessors-4`
+   webgpuviewer = "ocr-accessors-4"
    # KUN <--
    ```
 
