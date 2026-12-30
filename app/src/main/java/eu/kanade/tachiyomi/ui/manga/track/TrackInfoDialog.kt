@@ -745,7 +745,7 @@ class TrackDateSelectorViewModel(
         }
 
     fun getSelectableDates(): SelectableDates {
-        val timeZone = timeZoneContext.currentTimeZone()
+        val timeZone = TimeZoneContext.System.currentTimeZone()
         return TrackSelectableDates(
             start = start,
             startDate = track.startDate?.toLocalDate(timeZone),

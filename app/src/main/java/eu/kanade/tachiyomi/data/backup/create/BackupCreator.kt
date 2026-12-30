@@ -30,6 +30,13 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.format
+import kotlinx.datetime.format.char
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import okio.buffer
@@ -44,9 +51,6 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.i18n.MR
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.time.Clock
 
 @AssistedInject
@@ -92,7 +96,7 @@ class BackupCreator(
                     .forEach { it.delete() }
 
                 // Create new file to place backup
-                dir?.createFile(getFilename())
+                dir?.createFile(getFilename(TimeZoneContext.System.currentTimeZone()))
             } else {
                 UniFile.fromUri(context, uri)
             }
@@ -235,8 +239,18 @@ class BackupCreator(
         private val FILENAME_REGEX =
             """${BuildConfig.APPLICATION_ID}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(-\d{2})?\.tachibk""".toRegex()
 
-        fun getFilename(): String {
-            val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ENGLISH).format(Date())
+        private val FILENAME_DATE_FORMAT = LocalDateTime.Format {
+            date(LocalDate.Formats.ISO)
+            char('_')
+            hour()
+            char('-')
+            minute()
+            char('-')
+            second()
+        }
+
+        fun getFilename(timeZone: TimeZone): String {
+            val date = Clock.System.now().toLocalDateTime(timeZone).format(FILENAME_DATE_FORMAT)
             return "${BuildConfig.APPLICATION_ID}_$date.tachibk"
         }
     }

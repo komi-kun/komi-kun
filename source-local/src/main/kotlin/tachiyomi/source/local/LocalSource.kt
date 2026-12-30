@@ -54,6 +54,7 @@ import tachiyomi.source.local.metadata.fillMetadata
 import uy.kohesive.injekt.injectLazy
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import tachiyomi.domain.source.model.Source as DomainSource
 
@@ -114,7 +115,7 @@ class LocalSource(
         Dispatchers.IO,
     ) {
         val lastModifiedLimit = if (filters === LatestFilters) {
-            System.currentTimeMillis() - LATEST_THRESHOLD
+            (Clock.System.now() - LATEST_THRESHOLD).toEpochMilliseconds()
         } else {
             0L
         }
@@ -525,7 +526,7 @@ class LocalSource(
                         val format = Format.valueOf(chapterFile)
                         if (format is Format.Epub) {
                             format.file.epubReader(context).use { epub ->
-                                epub.fillMetadata(manga, this, timeZoneContext.currentTimeZone())
+                                epub.fillMetadata(manga, this, TimeZoneContext.System.currentTimeZone())
                             }
                         } else {
                             getComicInfoForChapter(chapterFile) { stream, /* SY --> */ _ /* SY <-- */ ->
@@ -623,7 +624,7 @@ class LocalSource(
         const val COMIC_INFO_ARCHIVE = "ComicInfo.cbm"
         // SY <--
 
-        private val LATEST_THRESHOLD = 7.days.inWholeMilliseconds
+        private val LATEST_THRESHOLD = 7.days
     }
 }
 

@@ -21,8 +21,13 @@ import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.parseAs
 import eu.kanade.tachiyomi.util.PkceUtil
+import eu.kanade.tachiyomi.util.lang.toLocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.YearMonth
+import kotlinx.datetime.atStartOfDayIn
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -31,8 +36,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import tachiyomi.core.common.util.lang.withIOContext
 import uy.kohesive.injekt.injectLazy
-import java.text.SimpleDateFormat
-import java.util.Locale
 import tachiyomi.domain.track.model.Track as DomainTrack
 
 class MyAnimeListApi(
@@ -122,12 +125,8 @@ class MyAnimeListApi(
                 .add("is_rereading", (track.status == MyAnimeList.REREADING).toString())
                 .add("score", track.score.toString())
                 .add("num_chapters_read", track.last_chapter_read.toInt().toString())
-            convertToIsoDate(track.started_reading_date)?.let {
-                formBodyBuilder.add("start_date", it)
-            }
-            convertToIsoDate(track.finished_reading_date)?.let {
-                formBodyBuilder.add("finish_date", it)
-            }
+                .add("start_date", convertToIsoDate(track.started_reading_date))
+                .add("finish_date", convertToIsoDate(track.finished_reading_date))
 
             val request = Request.Builder()
                 .url(mangaUrl(track.remote_id).toString())
@@ -293,25 +292,18 @@ class MyAnimeListApi(
     }
 
     private fun parseDate(isoDate: String): Long {
-        val pattern = when (isoDate.length) {
-            10 -> "yyyy-MM-dd"
-            7 -> "yyyy-MM"
-            4 -> "yyyy"
+        val date = when (isoDate.length) {
+            10 -> LocalDate.parse(isoDate)
+            7 -> YearMonth.parse(isoDate).firstDay
+            4 -> LocalDate(isoDate.toInt(), month = 1, day = 1)
             else -> throw IllegalArgumentException("Unsupported date format: \"$isoDate\"")
         }
-        return SimpleDateFormat(pattern, Locale.US).parse(isoDate)?.time ?: 0L
+        return date.atStartOfDayIn(TimeZoneContext.System.currentTimeZone()).toEpochMilliseconds()
     }
 
-    private fun convertToIsoDate(epochTime: Long): String? {
-        if (epochTime == 0L) {
-            return ""
-        }
-        return try {
-            val outputDf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            outputDf.format(epochTime)
-        } catch (_: Exception) {
-            null
-        }
+    private fun convertToIsoDate(epochTime: Long): String {
+        if (epochTime == 0L) return ""
+        return epochTime.toLocalDate(TimeZoneContext.System.currentTimeZone()).toString()
     }
 
     companion object {
