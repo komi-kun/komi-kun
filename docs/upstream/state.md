@@ -170,7 +170,8 @@ Based on `master` `bf877d6461`: **90 new upstream rows** (mihon 38, tachiyomiSY 
   `kotest-assertions` 6.3.0, `activity-compose` 1.13.1, `androidx-webkit` 1.18.0, `image-decoder` 19,
   `webgpuviewer` `ocr-accessors-4` on upstream tag `61`, and GitHub Actions v6.5.0/v3.1.1), 1 `X`
   (`b4d94e8a09`, fork does not pin `androidx.core:core` separately), 1 `?` deferred (`ee45b2efdb`,
-  fork already has sync-aware chapter restore and still uses `Chapter.copyFrom`).
+  fork already has sync-aware chapter restore and the `NOT EXISTS` excluded-scanlator short-circuit
+  in `chapter.sq:118-120`, and still uses `Chapter.copyFrom`).
 - **tachiyomiSY (12):** 11 ported (FavoriteSync, `EHentaiUpdateHelper` perf, `ImageDecoder` EHentai
   thumbnails, unclosed OkHttp response, iterative `EHentai.getPageList`, data saver rewrite + Imagor
   + 1%–9% quality, MergedSource thumbnails & page previews, invalid EHentai cookies, custom manga info
@@ -180,10 +181,11 @@ Based on `master` `bf877d6461`: **90 new upstream rows** (mihon 38, tachiyomiSY 
   and Cloudflare fixes, `DiscordLoginScreen` Nav3 renderer-gone guard, non-Chrome/iOS/CrOS client hints
   merged with Mihon `f6e7317777`, incognito merged entries, logging/export/local-source fixes, `UniFile`
   `1f4cfeb6f2` cherry-picking `komikku-app/UniFile` #1–#3, Weblate `#2136` union-resolved with 0 lost
-  keys), 4 already present (`dfe898ffb3`, `b70e394a6e`, `3ec545b9b5`, `96011a9120`), 5 `X`
+  keys), 4 already present (`dfe898ffb3`, `b70e394a6e`, `3ec545b9b5`, `96011a9120`), 14 `X`
   (`069a7e98ae`, `0429094e74` — clearing `favorite_modified_at` would break removal sync per §6 —
-  `1cda457c90`, `31dec0f68d`, `1c6d17b6fa`), 11 `?` deferred (`5322fabdee`, `453f06e76f`, and the 9
-  interrelated Discord commits `4ad29ead71`..`e1120b494f` touching Voyager `*Tab.kt`/SyncService/app migration).
+  `1cda457c90`, `31dec0f68d`, `1c6d17b6fa`, and the 9 Discord commits `4ad29ead71`..`e1120b494f`
+  marked out of scope), 2 `?` deferred (`5322fabdee` — already handled by `RestoreRepositoryImpl.kt:402-409`,
+  `453f06e76f`).
 - **SQLDelight migrations:** **78** (`TrackDate` reading dates — Mihon `23.sqm` renumbered, preserving
   the fork's 3 `KUN` version-bump triggers on `manga_track`), **79** (`state_chapter_next_update` as day —
   Mihon `24.sqm` renumbered).
