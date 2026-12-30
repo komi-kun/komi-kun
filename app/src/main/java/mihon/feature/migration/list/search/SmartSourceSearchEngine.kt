@@ -14,25 +14,36 @@ class SmartSourceSearchEngine(
     // KUN <--
 ) : BaseSmartSearchEngine<SManga>(extraSearchParams) {
 
-    override fun getTitle(result: SManga) = result.originalTitle
+    override fun getKey(result: SManga) = result.url
 
-    suspend fun regularSearch(source: Source, title: String): Manga? {
+    override fun getTitles(result: SManga) = listOf(result.originalTitle) + result.altTitles
+
+    suspend fun search(source: Source, manga: Manga, deepSearchMode: Boolean): Manga? {
+        val searchAction = makeSearchAction(source)
         // KUN -->
-        val filteredTitle = titleFilter(source.id, title)
-        return regularSearch(makeSearchAction(source), filteredTitle).let {
-            it?.toDomainManga(source.id)
-        }
+        val titles = (listOf(manga.title) + manga.altTitles)
+            .map { titleFilter(source.id, it) }
+            .distinct()
         // KUN <--
+        val result = if (deepSearchMode) {
+            deepSearch(searchAction, titles)
+        } else {
+            regularSearch(searchAction, titles)
+        }
+        return result?.toDomainManga(source.id)
+    }
+
+    // KUN -->
+    suspend fun regularSearch(source: Source, title: String): Manga? {
+        val filteredTitle = titleFilter(source.id, title)
+        return regularSearch(makeSearchAction(source), listOf(filteredTitle))?.toDomainManga(source.id)
     }
 
     suspend fun deepSearch(source: Source, title: String): Manga? {
-        // KUN -->
         val filteredTitle = titleFilter(source.id, title)
-        return deepSearch(makeSearchAction(source), filteredTitle).let {
-            it?.toDomainManga(source.id)
-        }
-        // KUN <--
+        return deepSearch(makeSearchAction(source), listOf(filteredTitle))?.toDomainManga(source.id)
     }
+    // KUN <--
 
     // Sources aren't main-safe: their default implementations block on the network
     private fun makeSearchAction(source: Source): SearchAction<SManga> = { query ->
