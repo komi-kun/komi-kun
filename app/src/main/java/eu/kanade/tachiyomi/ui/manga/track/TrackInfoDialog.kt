@@ -1010,6 +1010,7 @@ class TrackerSearchViewModel(
     // KUN -->
     private val titleFilterPreferences: TitleFilterPreferences,
     // KUN <--
+    getManga: GetManga,
 ) : ViewModel() {
 
     val state: StateFlow<TrackerSearchViewModel.State>
@@ -1044,12 +1045,17 @@ class TrackerSearchViewModel(
         // Run search on first launch
         // KUN -->
         if (initialQuery.isNotBlank()) {
-            trackingSearch(initialSearchQuery)
+            viewModelScope.launch {
+                val trackers = getManga.await(mangaId)?.trackers.orEmpty()
+                val remoteId = trackers.entries.find { it.key.trackerId == trackerId }?.value
+                val isTracked = currentUrl != null
+                trackingSearch(initialSearchQuery, remoteId.takeUnless { isTracked })
+            }
         }
         // KUN <--
     }
 
-    fun trackingSearch(query: String) {
+    fun trackingSearch(query: String, remoteId: String? = null) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             // To show loading state
@@ -1057,7 +1063,9 @@ class TrackerSearchViewModel(
 
             val result = withContext(Dispatchers.IO) {
                 try {
-                    val results = tracker.search(query.sanitize()).distinctBy { it.remote_id }
+                    val results = remoteId?.let { findById(it) }.orEmpty()
+                        .ifEmpty { tracker.search(query.sanitize()) }
+                        .distinctBy { it.remote_id }
                     Result.success(results)
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
@@ -1070,6 +1078,16 @@ class TrackerSearchViewModel(
                     selected = result.getOrNull()?.find { it.tracking_url == currentUrl },
                 )
             }
+        }
+    }
+
+    private suspend fun findById(remoteId: String): List<TrackSearch> {
+        return try {
+            tracker.search("id:$remoteId")
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            logcat(LogPriority.ERROR, e)
+            emptyList()
         }
     }
 
