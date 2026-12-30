@@ -304,9 +304,11 @@ class FavoritesSyncHelper(
 
         for (i in 1..retryCount) {
             try {
-                val resp = withIOContext { exh().client.newCall(request).await() }
+                val successful = withIOContext {
+                    exh().client.newCall(request).await().use { it.isSuccessful }
+                }
 
-                if (resp.isSuccessful) {
+                if (successful) {
                     success = true
                     break
                 }
