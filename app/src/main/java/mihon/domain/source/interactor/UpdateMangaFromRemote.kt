@@ -229,6 +229,11 @@ class UpdateMangaFromRemote(
 
         val thumbnailUrl = remoteManga.thumbnail_url?.takeIf { it.isNotEmpty() }
 
+        val altTitles = remoteManga.altTitles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != (title ?: localManga.title) }
+            .distinct()
+
         val success = mangaRepository.updateRemote(
             MangaRemoteUpdate(
                 id = localManga.id,
@@ -239,7 +244,7 @@ class UpdateMangaFromRemote(
                 description = remoteManga.description,
                 genre = remoteManga.genres.ifEmpty { null },
                 thumbnailUrl = thumbnailUrl,
-                altTitles = remoteManga.altTitles,
+                altTitles = altTitles,
                 banner = remoteManga.banner?.takeIf { it.isNotEmpty() },
                 language = language,
                 contentRating = remoteManga.contentRating?.toDomain(),
