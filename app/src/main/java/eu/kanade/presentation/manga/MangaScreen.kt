@@ -87,7 +87,6 @@ import eu.kanade.tachiyomi.data.coil.ChapterThumbnailImage
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
-import eu.kanade.tachiyomi.source.isIncognitoModeEnabled
 import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import eu.kanade.tachiyomi.source.online.all.Hitomi
@@ -629,7 +628,7 @@ private fun MangaScreenSmallImpl(
                             // SY <--
                             isStubSource = remember { state.source is StubSource },
                             // KMK -->
-                            isSourceIncognito = produceState(initialValue = false, state.source) { value = state.source.isIncognitoModeEnabled() }.value,
+                            isSourceIncognito = produceState(initialValue = false, state.source, state.mergedData) { value = state.isSourceIncognito() }.value,
                             // KMK <--
                             onCoverClick = onCoverClicked,
                             doSearch = onSearch,
@@ -1078,7 +1077,7 @@ private fun MangaScreenLargeImpl(
                             // SY <--
                             isStubSource = remember { state.source is StubSource },
                             // KMK -->
-                            isSourceIncognito = produceState(initialValue = false, state.source) { value = state.source.isIncognitoModeEnabled() }.value,
+                            isSourceIncognito = produceState(initialValue = false, state.source, state.mergedData) { value = state.isSourceIncognito() }.value,
                             // KMK <--
                             onCoverClick = onCoverClicked,
                             doSearch = onSearch,

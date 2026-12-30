@@ -588,7 +588,7 @@ class ReaderViewModel(
                 val manga = getManga.await(mangaId) ?: error("Requested manga of id $mangaId not found")
                 // SY -->
                 val source = sourceManager.getOrStub(manga.source)
-                incognitoMode = getIncognitoState.await(manga.source)
+                incognitoMode = getIncognitoState.await(manga.source, manga.id)
                 val metadataSource = source.getMainSource<MetadataSource<*, *>>()
                 val metadata = metadataSource?.let { manga.memo.syMetadata()?.raiseMetadata(it.metaClass) }
                 val mergedManga = if (source is MergedSource) {
