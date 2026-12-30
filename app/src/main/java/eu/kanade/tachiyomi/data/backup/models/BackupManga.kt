@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.backup.models
 
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
@@ -61,8 +62,7 @@ class BackupManga(
     @ProtoNumber(110) var notes: String = "",
     @ProtoNumber(111) var initialized: Boolean = false,
     @ProtoNumber(112) var memo: ByteArray = JsonObjectEmptyBytes,
-
-    @ProtoNumber(113) var nextUpdate: Long = 0,
+    // @ProtoNumber(113) var nextUpdate: Long, the time at the start of the day
     @ProtoNumber(114) var altTitles: List<String> = emptyList(),
     @ProtoNumber(115) var banner: String? = null,
     @ProtoNumber(116) var language: String? = null,
@@ -77,6 +77,7 @@ class BackupManga(
     @ProtoNumber(125) var likes: Long? = null,
     @ProtoNumber(126) var followers: Long? = null,
     @ProtoNumber(127) var extraInfo: List<BackupExtraInfo> = emptyList(),
+<<<<<<< HEAD
 
     // SY specific values
     @ProtoNumber(600) var mergedEntries: List<BackupMergedEntry> = emptyList(),
@@ -113,6 +114,7 @@ class BackupManga(
     @ProtoNumber(10001) var mergedMangaReferencesIncluded: Boolean? = null,
     // KUN <--
 
+    @ProtoNumber(128) var nextUpdate: LocalDate? = null,
 ) {
     fun getMangaImpl(): Manga {
         return Manga.create().copy(
@@ -168,7 +170,7 @@ class BackupManga(
             notes = this@BackupManga.notes,
             initialized = this@BackupManga.initialized,
             memo = this@BackupManga.memo.toJsonObject(),
-            nextUpdate = this@BackupManga.nextUpdate.toInstantOrNull(),
+            nextUpdate = this@BackupManga.nextUpdate,
             // SY -->
             userTitle = this@BackupManga.customTitle,
             userAuthor = this@BackupManga.customAuthor,

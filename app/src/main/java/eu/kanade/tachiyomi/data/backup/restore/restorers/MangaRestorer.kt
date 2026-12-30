@@ -43,7 +43,7 @@ class MangaRestorer(
     // KUN <--
     private val timeZone = TimeZoneContext.System.currentTimeZone()
     private val now = Clock.System.now().toLocalDateTime(timeZone)
-    private val currentFetchWindow = fetchInterval.getWindow(now.date, timeZone)
+    private val currentFetchWindow = fetchInterval.getWindow(now.date)
 
     /**
      * Returns whether an entry was already in the database at the time of this call.

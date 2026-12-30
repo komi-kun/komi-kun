@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.LocalDate
 import logcat.LogPriority
 import mihon.domain.manga.model.toDomain
 import mihon.domain.source.models.RemoteMangaUpdate
@@ -31,7 +32,6 @@ import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.isLocal
 import kotlin.time.Clock
-import kotlin.time.Instant
 
 @Inject
 class UpdateMangaFromRemote(
@@ -60,7 +60,7 @@ class UpdateMangaFromRemote(
         updateDetails: Boolean = false,
         updateChapters: Boolean = false,
         manualFetch: Boolean = false,
-        fetchWindow: ClosedRange<Instant>? = null,
+        fetchWindow: ClosedRange<LocalDate>? = null,
         // SY -->
         throttleFunc: suspend () -> Unit = {},
         // SY <--
@@ -101,7 +101,7 @@ class UpdateMangaFromRemote(
         updateDetails: Boolean = false,
         updateChapters: Boolean = false,
         manualFetch: Boolean = false,
-        fetchWindow: ClosedRange<Instant>? = null,
+        fetchWindow: ClosedRange<LocalDate>? = null,
         // SY -->
         throttleFunc: suspend () -> Unit = {},
         // SY <--

@@ -74,8 +74,10 @@ import com.mikepenz.markdown.utils.getUnescapedTextInNode
 import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.util.lang.toLocalDate
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import komikun.titlefilter.TitleFilterUi
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.daysUntil
 import mihon.app.di.appGraph
@@ -249,7 +251,7 @@ fun MangaInfoBox(
 fun MangaActionRow(
     favorite: Boolean,
     trackingCount: Int,
-    nextUpdate: Instant?,
+    nextUpdate: LocalDate?,
     isUserIntervalMode: Boolean,
     onAddToLibraryClicked: () -> Unit,
     onWebViewClicked: (() -> Unit)?,
@@ -281,8 +283,9 @@ fun MangaActionRow(
             notSkipCompleted
             // KMK <--
         ) {
-            val now = Clock.System.now()
-            now.daysUntil(nextUpdate, TimeZoneContext.System.currentTimeZone()).coerceAtLeast(0)
+            val timeZone = TimeZoneContext.System.currentTimeZone()
+            val today = Clock.System.now().toLocalDate(timeZone)
+            today.daysUntil(nextUpdate).coerceAtLeast(0)
                 // KMK -->
                 .takeIf { selectedInterval != FetchInterval.MANUAL_DISABLE }
                 ?: FetchInterval.MANUAL_DISABLE

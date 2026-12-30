@@ -46,7 +46,7 @@ object DatabaseBindings {
                 user_genreAdapter = StringListColumnAdapter,
                 // SY <--
                 state_chapter_last_updateAdapter = InstantColumnAdapter,
-                state_chapter_next_updateAdapter = InstantColumnAdapter,
+                state_chapter_next_updateAdapter = LocalDateColumnAdapter,
                 state_cover_last_modifiedAdapter = InstantColumnAdapter,
             ),
             chapterAdapter = Chapter.Adapter(
