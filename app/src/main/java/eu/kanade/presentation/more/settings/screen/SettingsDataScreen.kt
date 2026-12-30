@@ -1,5 +1,6 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.ManagedActivityResultLauncher
@@ -514,6 +515,7 @@ data object SettingsDataScreen : SearchableSettings {
             super.createIntent(context, input)
                 .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values"))
     }
+
     // KMK <--
     @Composable
     private fun ColumnSelectionDialog(

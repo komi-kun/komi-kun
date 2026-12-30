@@ -1,29 +1,46 @@
 package eu.kanade.tachiyomi.data.track.mangabaka
 
-import eu.kanade.tachiyomi.PAGO_PAGO
 import eu.kanade.tachiyomi.data.track.FakeTrackerServer
-import eu.kanade.tachiyomi.data.track.timeZoneContext
 import eu.kanade.tachiyomi.data.track.trackedEntry
 import eu.kanade.tachiyomi.data.track.trackerJson
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import tachiyomi.domain.track.model.TrackDate
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
 
 class MangaBakaApiTest {
 
     private val startDate = TrackDate.Day(LocalDate(2026, 12, 20))
     private val finishDate = TrackDate.Day(LocalDate(2026, 12, 24))
+    private lateinit var previousInjekt: InjektScope
+
+    @BeforeEach
+    fun setUp() {
+        previousInjekt = Injekt
+        Injekt = InjektScope(DefaultRegistrar()).apply { addSingleton<Json>(trackerJson) }
+    }
+
+    @AfterEach
+    fun tearDown() {
+        Injekt = previousInjekt
+    }
 
     @Test
     fun `sends reading dates as days`() = runTest {
         val server = FakeTrackerServer { "{}" }
 
-        val _ = api(server).updateLibManga(entry(startDate, finishDate))
+        api(server).updateLibManga(entry(startDate, finishDate))
 
         server.lastJson["start_date"] shouldBe JsonPrimitive("2026-12-20")
         server.lastJson["finish_date"] shouldBe JsonPrimitive("2026-12-24")
@@ -33,7 +50,7 @@ class MangaBakaApiTest {
     fun `sends missing reading dates as null, which removes them`() = runTest {
         val server = FakeTrackerServer { "{}" }
 
-        val _ = api(server).updateLibManga(entry())
+        api(server).updateLibManga(entry())
 
         server.lastJson["start_date"] shouldBe JsonNull
         server.lastJson["finish_date"] shouldBe JsonNull
@@ -50,7 +67,7 @@ class MangaBakaApiTest {
     }
 
     private fun api(server: FakeTrackerServer): MangaBakaApi {
-        return MangaBakaApi(11, server.client, mockk(), trackerJson, timeZoneContext(PAGO_PAGO))
+        return MangaBakaApi(11, server.client, mockk())
     }
 
     private fun entry(startDate: TrackDate? = null, finishDate: TrackDate? = null) =

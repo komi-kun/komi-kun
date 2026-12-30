@@ -505,7 +505,7 @@ class DownloadCache(
         renewalJob?.cancel()
         renewCache(
             // KMK -->
-            renewInterval = 0L,
+            renewInterval = 0.hours,
             // KMK <--
             deleteDiskCache = true,
         )

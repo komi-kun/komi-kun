@@ -331,7 +331,6 @@ class AnilistApi(
         // all absent/null
         val date = trackDate?.toLocalDate(TimeZoneContext.System.currentTimeZone()) ?: return FuzzyDateInput()
 
-
         return FuzzyDateInput(
             year = Optional.present(date.year),
             month = Optional.present(date.month.number),

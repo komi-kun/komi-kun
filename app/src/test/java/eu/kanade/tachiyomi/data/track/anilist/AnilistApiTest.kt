@@ -1,8 +1,6 @@
 package eu.kanade.tachiyomi.data.track.anilist
 
-import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.FakeTrackerServer
-import eu.kanade.tachiyomi.data.track.timeZoneContext
 import eu.kanade.tachiyomi.data.track.trackedEntry
 import eu.kanade.tachiyomi.data.track.trackerJson
 import io.kotest.matchers.shouldBe
@@ -22,7 +20,7 @@ class AnilistApiTest {
     fun `sends reading dates as days`() = runTest {
         val server = FakeTrackerServer { UPDATED }
 
-        val _ = api(server).updateLibManga(entry(startDate, finishDate))
+        api(server).updateLibManga(entry(startDate, finishDate))
 
         server.sentVariable("startedAt") shouldBe json("""{"year": 2026, "month": 12, "day": 20}""")
         server.sentVariable("completedAt") shouldBe json("""{"year": 2026, "month": 12, "day": 24}""")
@@ -32,7 +30,7 @@ class AnilistApiTest {
     fun `sends missing reading dates as empty, which removes them`() = runTest {
         val server = FakeTrackerServer { UPDATED }
 
-        val _ = api(server).updateLibManga(entry())
+        api(server).updateLibManga(entry())
 
         server.sentVariable("startedAt") shouldBe json("{}")
         server.sentVariable("completedAt") shouldBe json("{}")
@@ -51,7 +49,7 @@ class AnilistApiTest {
     }
 
     private fun api(server: FakeTrackerServer): AnilistApi {
-        return AnilistApi(2, server.client, mockk(), timeZoneContext(KIRITIMATI))
+        return AnilistApi(2, server.client, mockk(), trackerJson)
     }
 
     private fun entry(startDate: TrackDate? = null, finishDate: TrackDate? = null) =

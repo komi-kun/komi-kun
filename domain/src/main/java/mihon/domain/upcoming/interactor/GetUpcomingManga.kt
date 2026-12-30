@@ -57,7 +57,7 @@ class GetUpcomingManga(
 
         val restrictions = libraryPreferences.autoUpdateMangaRestrictions.get()
         val timeZone = TimeZoneContext.System.currentTimeZone()
-        val today = Clock.System.now().toLocalDateTime(timeZone).date.atStartOfDayIn(timeZone)
+        val today = Clock.System.now().toLocalDateTime(timeZone).date
 
         return listToUpdate
             .distinctBy { it.manga.id }

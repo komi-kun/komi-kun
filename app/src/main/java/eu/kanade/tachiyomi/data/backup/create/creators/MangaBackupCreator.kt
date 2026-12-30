@@ -187,7 +187,7 @@ private fun Manga.toBackupManga(/* SY --> */includeCustomInfo: Boolean/* SY <-- 
         notes = this.notes,
         initialized = this.initialized,
         memo = this.memo.toByteArray(),
-        nextUpdate = this.nextUpdate.toEpochMillisOrZero(),
+        nextUpdate = this.nextUpdate,
         // SY -->
     ).also { backupManga ->
         if (includeCustomInfo) {

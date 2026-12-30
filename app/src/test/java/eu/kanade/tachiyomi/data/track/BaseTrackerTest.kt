@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.track
 
+import android.content.Context
 import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.PAGO_PAGO
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.COMPLETED
@@ -8,10 +9,13 @@ import eu.kanade.tachiyomi.data.track.TestTracker.Companion.READING
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.REREADING
 import io.kotest.matchers.shouldBe
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import mihon.app.di.AppGraph
+import mihon.core.metro.GraphProvider
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -19,6 +23,11 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import tachiyomi.domain.track.model.TrackDate
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
+import java.util.TimeZone
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -27,21 +36,41 @@ class BaseTrackerTest {
     private val now = Instant.parse("2026-12-20T20:43:07Z")
     private val today = TrackDate.Day(LocalDate(2026, 12, 21))
     private val earlierDay = TrackDate.Day(LocalDate(2026, 12, 1))
-    private val tracker = TestTracker(timeZone = KIRITIMATI)
+    private val tracker = TestTracker()
+    private lateinit var previousTimeZone: TimeZone
+    private lateinit var previousInjekt: InjektScope
 
     @BeforeEach
     fun setUp() {
+        previousTimeZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone(KIRITIMATI))
+        val appGraph = mockk<AppGraph> {
+            every { upsertTrack } returns mockk(relaxed = true)
+            every { context } returns mockk(relaxed = true)
+        }
+        val appContext = mockk<Context>(moreInterfaces = arrayOf(GraphProvider::class)) {
+            every { applicationContext } returns this
+            @Suppress("UNCHECKED_CAST")
+            every { (this@mockk as GraphProvider<AppGraph>).graph } returns appGraph
+        }
+        previousInjekt = Injekt
+        Injekt = InjektScope(DefaultRegistrar()).apply { addSingleton<Context>(appContext) }
         mockkObject(Clock.System)
         every { Clock.System.now() } returns now
     }
 
     @AfterEach
-    fun tearDown() = unmockkObject(Clock.System)
+    fun tearDown() {
+        unmockkObject(Clock.System)
+        Injekt = previousInjekt
+        TimeZone.setDefault(previousTimeZone)
+    }
 
     @ParameterizedTest
     @CsvSource("$KIRITIMATI, 2026-12-21", "$PAGO_PAGO, 2026-12-20")
     fun `a tracker of days dates reading by the user's day`(timeZone: String, day: String) {
-        TestTracker(timeZone = timeZone).toTrackDate(now) shouldBe TrackDate.Day(LocalDate.parse(day))
+        TimeZone.setDefault(TimeZone.getTimeZone(timeZone))
+        TestTracker().toTrackDate(now) shouldBe TrackDate.Day(LocalDate.parse(day))
     }
 
     @Test

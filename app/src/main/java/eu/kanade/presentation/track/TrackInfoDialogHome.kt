@@ -55,6 +55,7 @@ import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.ui.manga.track.TrackItem
 import eu.kanade.tachiyomi.util.lang.toLocalDate
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.toJavaLocalDate
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.MoreVert
@@ -113,6 +114,7 @@ fun TrackInfoDialogHome(
                     onScoreClick = { onScoreClick(item) }
                         .takeIf { supportsScoring },
                     startDate = remember(item.track.startDate) {
+                        val timeZone = TimeZoneContext.System.currentTimeZone()
                         item.track.startDate
                             ?.toLocalDate(timeZone)
                             ?.toJavaLocalDate()
@@ -122,7 +124,7 @@ fun TrackInfoDialogHome(
                     onStartDateClick = { onStartDateEdit(item) } // TODO
                         .takeIf { supportsReadingDates },
                     endDate = item.track.finishDate
-                        ?.toLocalDate(timeZone)
+                        ?.toLocalDate(TimeZoneContext.System.currentTimeZone())
                         ?.toJavaLocalDate()
                         ?.let(dateFormat::format)
                         ?.takeIf { supportsReadingDates },

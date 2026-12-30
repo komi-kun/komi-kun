@@ -378,7 +378,15 @@ tracker_ids AS (
     SELECT manga.id, coalesce(trackers.id, T.key), T.value
     FROM manga, json_each(manga.remote_trackers) T
     LEFT JOIN trackers ON trackers.name = T.key
-    WHERE manga.user_favorite_at IS NOT NULL OR manga.id = :id
+    -- KUN -->
+    -- Split the OR so SQLite uses the partial index and primary key instead of scanning manga.
+    WHERE manga.user_favorite_at IS NOT NULL
+    UNION ALL
+    SELECT manga.id, coalesce(trackers.id, T.key), T.value
+    FROM manga, json_each(manga.remote_trackers) T
+    LEFT JOIN trackers ON trackers.name = T.key
+    WHERE manga.id = :id AND manga.user_favorite_at IS NULL
+    -- KUN <--
 ),
 tracker_dupes AS (
     SELECT T2.manga_id

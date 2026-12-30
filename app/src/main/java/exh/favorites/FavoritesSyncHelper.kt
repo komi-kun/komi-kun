@@ -162,7 +162,7 @@ class FavoritesSyncHelper(
             throw e
         } catch (e: EHentai.NotLoggedInException) {
             status.value = FavoritesSyncStatus.SyncError.NotLoggedInSyncError
-            logger.w(context.stringResource(SYMR.strings.please_login), e)
+            logger()?.w(context.stringResource(SYMR.strings.please_login), e)
             return
         } catch (e: Exception) {
             status.value = FavoritesSyncStatus.SyncError.FailedToFetchFavorites

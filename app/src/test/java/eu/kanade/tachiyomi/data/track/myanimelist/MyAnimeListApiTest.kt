@@ -1,10 +1,8 @@
 package eu.kanade.tachiyomi.data.track.myanimelist
 
 import android.net.Uri
-import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.FakeTrackerServer
 import eu.kanade.tachiyomi.data.track.mockUri
-import eu.kanade.tachiyomi.data.track.timeZoneContext
 import eu.kanade.tachiyomi.data.track.trackedEntry
 import eu.kanade.tachiyomi.data.track.trackerJson
 import io.kotest.matchers.shouldBe
@@ -12,6 +10,7 @@ import io.mockk.mockk
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -19,23 +18,35 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import tachiyomi.domain.track.model.TrackDate
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
 
 class MyAnimeListApiTest {
 
     private val startDate = TrackDate.Day(LocalDate(2026, 12, 20))
     private val finishDate = TrackDate.Day(LocalDate(2026, 12, 24))
+    private lateinit var previousInjekt: InjektScope
 
     @BeforeEach
-    fun setUp() = mockUri()
+    fun setUp() {
+        mockUri()
+        previousInjekt = Injekt
+        Injekt = InjektScope(DefaultRegistrar()).apply { addSingleton<Json>(trackerJson) }
+    }
 
     @AfterEach
-    fun tearDown() = unmockkStatic(Uri::class)
+    fun tearDown() {
+        Injekt = previousInjekt
+        unmockkStatic(Uri::class)
+    }
 
     @Test
     fun `sends reading dates as days`() = runTest {
         val server = FakeTrackerServer { STATUS_WITHOUT_DATES }
 
-        val _ = api(server).updateItem(entry(startDate, finishDate))
+        api(server).updateItem(entry(startDate, finishDate))
 
         server.sentField("start_date") shouldBe "2026-12-20"
         server.sentField("finish_date") shouldBe "2026-12-24"
@@ -45,7 +56,7 @@ class MyAnimeListApiTest {
     fun `sends missing reading dates as empty, which removes them`() = runTest {
         val server = FakeTrackerServer { STATUS_WITHOUT_DATES }
 
-        val _ = api(server).updateItem(entry())
+        api(server).updateItem(entry())
 
         server.sentField("start_date") shouldBe ""
         server.sentField("finish_date") shouldBe ""
@@ -92,7 +103,7 @@ class MyAnimeListApiTest {
     }
 
     private fun api(server: FakeTrackerServer): MyAnimeListApi {
-        return MyAnimeListApi(1, server.client, mockk(), trackerJson, timeZoneContext(KIRITIMATI))
+        return MyAnimeListApi(1, server.client, mockk())
     }
 
     private fun entry(startDate: TrackDate? = null, finishDate: TrackDate? = null) =

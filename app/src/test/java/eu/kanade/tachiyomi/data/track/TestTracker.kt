@@ -2,27 +2,15 @@ package eu.kanade.tachiyomi.data.track
 
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.domain.track.model.toDomainTrack
-import eu.kanade.domain.track.service.TrackPreferences
-import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
-import io.mockk.mockk
-import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import java.io.IOException
 import tachiyomi.domain.track.model.Track as DomainTrack
 
 /** Remembers what it's sent, since it has no server. */
-class TestTracker(timeZone: String = KIRITIMATI) : BaseTracker(
+class TestTracker : BaseTracker(
     id = 1,
     name = "Test",
-    dependencies = TrackerDependencies(
-        context = mockk(),
-        trackPreferences = TrackPreferences(InMemoryPreferenceStore()),
-        networkHelper = lazyOf(mockk()),
-        addTracks = lazyOf(mockk()),
-        upsertTrack = lazyOf(mockk(relaxed = true)),
-        timeZoneContext = timeZoneContext(timeZone),
-    ),
 ) {
 
     val sentTracks = mutableListOf<DomainTrack>()
@@ -40,6 +28,8 @@ class TestTracker(timeZone: String = KIRITIMATI) : BaseTracker(
     override fun getCompletionStatus() = COMPLETED
 
     override fun getRereadingStatus() = REREADING
+
+    override fun hasNotStartedReading(status: Long) = status == PLAN_TO_READ
 
     override suspend fun update(track: Track, didReadChapter: Boolean): Track {
         if (isOffline) throw IOException()

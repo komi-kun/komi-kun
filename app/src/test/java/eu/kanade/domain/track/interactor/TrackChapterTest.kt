@@ -3,6 +3,7 @@ package eu.kanade.domain.track.interactor
 import eu.kanade.domain.track.model.toDomainTrack
 import eu.kanade.domain.track.store.DelayedTrackingStore
 import eu.kanade.tachiyomi.InMemorySharedPreferences
+import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.TestTracker
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.COMPLETED
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.PLAN_TO_READ
@@ -25,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import tachiyomi.domain.track.model.TrackDate
+import java.util.TimeZone
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
@@ -40,15 +42,21 @@ class TrackChapterTest {
     private val delayedTrackingStore = DelayedTrackingStore(
         mockk { every { getSharedPreferences(any(), any()) } returns InMemorySharedPreferences() },
     )
+    private lateinit var previousTimeZone: TimeZone
 
     @BeforeEach
     fun setUp() {
+        previousTimeZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone(KIRITIMATI))
         mockkObject(Clock.System)
         every { Clock.System.now() } returns now
     }
 
     @AfterEach
-    fun tearDown() = unmockkObject(Clock.System)
+    fun tearDown() {
+        unmockkObject(Clock.System)
+        TimeZone.setDefault(previousTimeZone)
+    }
 
     @Test
     fun `reading the last chapter sets the finish date`() = runTest {
@@ -146,7 +154,7 @@ class TrackChapterTest {
 
     private suspend fun read(entry: DbTrack, chapter: Double) {
         TrackChapter(
-            getTracks = mockk { coEvery { await(any()) } returns listOf(entry.toDomainTrack()!!) },
+            getTracks = mockk { coEvery { await(any<Long>()) } returns listOf(entry.toDomainTrack()!!) },
             trackerManager = mockk { every { this@mockk.get(any()) } returns tracker },
             upsertTrack = mockk(relaxed = true),
             delayedTrackingStore = delayedTrackingStore,

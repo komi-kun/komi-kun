@@ -91,7 +91,6 @@ class EHentaiUpdateHelper(
                         val manga = getManga.await(mangaId) ?: return@async null
                         ChapterChain(manga, getChaptersByMangaId.await(mangaId), emptyList())
                     }
-
                 }
                 .awaitAll()
                 .filterNotNull()

@@ -1,5 +1,7 @@
 package eu.kanade.domain.track.interactor
 
+import android.content.Context
+import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.TestTracker
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.COMPLETED
 import eu.kanade.tachiyomi.data.track.TestTracker.Companion.PLAN_TO_READ
@@ -13,6 +15,8 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import mihon.app.di.AppGraph
+import mihon.core.metro.GraphProvider
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -20,6 +24,11 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.history.model.History
 import tachiyomi.domain.track.model.Track
 import tachiyomi.domain.track.model.TrackDate
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
+import java.util.TimeZone
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -29,15 +38,34 @@ class AddTracksTest {
     private val lastRead = Instant.parse("2026-12-20T20:43:07Z")
     private val firstDay = TrackDate.Day(LocalDate(2026, 11, 21))
     private val lastDay = TrackDate.Day(LocalDate(2026, 12, 21))
+    private lateinit var previousTimeZone: TimeZone
+    private lateinit var previousInjekt: InjektScope
 
     @BeforeEach
     fun setUp() {
+        previousTimeZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone(KIRITIMATI))
+        val appGraph = mockk<AppGraph> {
+            every { upsertTrack } returns mockk(relaxed = true)
+            every { context } returns mockk(relaxed = true)
+        }
+        val appContext = mockk<Context>(moreInterfaces = arrayOf(GraphProvider::class)) {
+            every { applicationContext } returns this
+            @Suppress("UNCHECKED_CAST")
+            every { (this@mockk as GraphProvider<AppGraph>).graph } returns appGraph
+        }
+        previousInjekt = Injekt
+        Injekt = InjektScope(DefaultRegistrar()).apply { addSingleton<Context>(appContext) }
         mockkObject(Clock.System)
         every { Clock.System.now() } returns Instant.parse("2026-12-26T12:00:00Z")
     }
 
     @AfterEach
-    fun tearDown() = unmockkObject(Clock.System)
+    fun tearDown() {
+        unmockkObject(Clock.System)
+        Injekt = previousInjekt
+        TimeZone.setDefault(previousTimeZone)
+    }
 
     @Test
     fun `an entry read to the end is completed on the day it was finished`() = runTest {
@@ -107,10 +135,11 @@ class AddTracksTest {
 
         AddTracks(
             upsertTrack = mockk(relaxed = true),
-            syncChapterProgressWithTrack = mockk(relaxed = true),
+            syncChapterProgressWithTrack = mockk { coEvery { await(any(), any(), any()) } returns null },
             getChaptersByMangaId = mockk { coEvery { await(any()) } returns chapters + extraChapters },
             trackerManager = mockk(),
             getHistory = mockk { coEvery { await(any()) } returns history },
+            context = mockk(relaxed = true),
         ).bind(tracker, item, mangaId = 1)
 
         return tracker.sentTracks.last()

@@ -1,10 +1,7 @@
 package eu.kanade.tachiyomi.data.track.kitsu
 
-import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.FakeTrackerServer
-import eu.kanade.tachiyomi.data.track.timeZoneContext
 import eu.kanade.tachiyomi.data.track.trackedEntry
-import eu.kanade.tachiyomi.data.track.trackerJson
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -24,7 +21,7 @@ class KitsuApiTest {
     fun `sends reading dates with their time`() = runTest {
         val server = FakeTrackerServer { UPDATED }
 
-        val _ = api(server).updateLibManga(entry(startDate, finishDate))
+        api(server).updateLibManga(entry(startDate, finishDate))
 
         server.sentVariable("startedAt") shouldBe JsonPrimitive("2026-12-20T20:43:07.123Z")
         server.sentVariable("finishedAt") shouldBe JsonPrimitive("2026-12-24T09:05:00Z")
@@ -34,7 +31,7 @@ class KitsuApiTest {
     fun `sends missing reading dates as null, which removes them`() = runTest {
         val server = FakeTrackerServer { UPDATED }
 
-        val _ = api(server).updateLibManga(entry())
+        api(server).updateLibManga(entry())
 
         server.sentVariable("startedAt") shouldBe JsonNull
         server.sentVariable("finishedAt") shouldBe JsonNull
@@ -53,7 +50,7 @@ class KitsuApiTest {
     }
 
     private fun api(server: FakeTrackerServer): KitsuApi {
-        return KitsuApi(3, server.client, mockk(), trackerJson, timeZoneContext(KIRITIMATI))
+        return KitsuApi(3, server.client, mockk())
     }
 
     private fun entry(startDate: TrackDate? = null, finishDate: TrackDate? = null) =

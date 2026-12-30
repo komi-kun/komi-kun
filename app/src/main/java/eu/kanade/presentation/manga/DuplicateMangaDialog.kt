@@ -419,28 +419,8 @@ private fun DuplicateMangaListItem(
             }
 
             MangaDetailRow(
-                text = when (manga.status) {
-                    MangaStatus.Ongoing -> stringResource(MR.strings.ongoing)
-                    MangaStatus.Completed -> stringResource(MR.strings.completed)
-                    MangaStatus.Licensed -> stringResource(MR.strings.licensed)
-                    MangaStatus.PublishingFinished -> stringResource(MR.strings.publishing_finished)
-                    MangaStatus.Cancelled -> stringResource(MR.strings.cancelled)
-                    MangaStatus.OnHiatus -> stringResource(MR.strings.on_hiatus)
-                    MangaStatus.Dropped -> stringResource(MR.strings.dropped)
-                    MangaStatus.Upcoming -> stringResource(MR.strings.upcoming)
-                    else -> stringResource(MR.strings.unknown)
-                },
-                iconImageVector = when (manga.status) {
-                    MangaStatus.Ongoing -> MaterialSymbols.Rounded.Schedule
-                    MangaStatus.Completed -> MaterialSymbols.Rounded.DoneAll
-                    MangaStatus.Licensed -> MaterialSymbols.Rounded.AttachMoney
-                    MangaStatus.PublishingFinished -> MaterialSymbols.Rounded.Check
-                    MangaStatus.Cancelled -> MaterialSymbols.Rounded.Close
-                    MangaStatus.OnHiatus -> MaterialSymbols.RoundedFilled.Pause
-                    MangaStatus.Dropped -> MaterialSymbols.Rounded.UpdateDisabled
-                    MangaStatus.Upcoming -> MaterialSymbols.Rounded.HourglassEmpty
-                    else -> MaterialSymbols.Rounded.Block
-                },
+                text = stringResource(manga.status.labelRes),
+                iconImageVector = manga.status.icon,
             )
 
             Spacer(modifier = Modifier.weight(1f))

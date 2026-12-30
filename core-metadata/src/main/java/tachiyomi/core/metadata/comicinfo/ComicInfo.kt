@@ -22,44 +22,6 @@ fun SManga.getComicInfo() = ComicInfo(
     publishingStatus = ComicInfo.PublishingStatusTachiyomi(
         ComicInfoPublishingStatus.toComicInfoValue(status.toLong()),
     ),
-<<<<<<< HEAD
-    title = null,
-    number = null,
-    volume = null,
-    web = null,
-    languageISO = language?.let { ComicInfo.LanguageISO(it) },
-    manga = readingMode?.toComicInfoManga(),
-    translator = null,
-    inker = null,
-    colorist = null,
-    letterer = null,
-    coverArtist = null,
-    tags = null,
-    year = null,
-    month = null,
-    day = null,
-    categories = null,
-    source = null,
-    padding = null,
-||||||| parent of 63a691cc97 (Save the details of sources in ComicInfo)
-    title = null,
-    number = null,
-    volume = null,
-    web = null,
-    languageISO = language?.let { ComicInfo.LanguageISO(it) },
-    manga = readingMode?.toComicInfoManga(),
-    translator = null,
-    inker = null,
-    colorist = null,
-    letterer = null,
-    coverArtist = null,
-    tags = null,
-    year = null,
-    month = null,
-    day = null,
-    categories = null,
-    source = null,
-=======
     banner = banner?.let { ComicInfo.BannerMihon(it) },
     alternativeTitles = altTitles.map { ComicInfo.AlternativeTitleMihon(it) },
     originalLanguage = originalLanguage?.let { ComicInfo.OriginalLanguageMihon(it) },
@@ -69,7 +31,6 @@ fun SManga.getComicInfo() = ComicInfo(
     links = externalLinks.map { ComicInfo.LinkMihon(it.label, it.language, it.url) },
     extraInfo = extraInfo.map { ComicInfo.ExtraInfoMihon(it.label, it.value) },
     trackers = trackers.map { (tracker, id) -> ComicInfo.TrackerMihon(tracker.name, id) },
->>>>>>> 63a691cc97 (Save the details of sources in ComicInfo)
 )
 
 fun SManga.copyFromComicInfo(comicInfo: ComicInfo) {
@@ -332,6 +293,7 @@ data class ComicInfo(
     @Serializable
     @XmlSerialName("SourceMihon", "http://www.w3.org/2001/XMLSchema", "mh")
     data class SourceMihon(@XmlValue(true) val value: String = "")
+
     // SY -->
     @Serializable
     @XmlSerialName("PaddingTachiyomiSY", "http://www.w3.org/2001/XMLSchema", "tysy")

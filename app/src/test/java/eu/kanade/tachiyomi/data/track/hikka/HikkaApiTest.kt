@@ -1,40 +1,51 @@
 package eu.kanade.tachiyomi.data.track.hikka
 
 import android.net.Uri
-import eu.kanade.tachiyomi.KIRITIMATI
 import eu.kanade.tachiyomi.data.track.FakeTrackerServer
 import eu.kanade.tachiyomi.data.track.mockUri
-import eu.kanade.tachiyomi.data.track.timeZoneContext
 import eu.kanade.tachiyomi.data.track.trackedEntry
 import eu.kanade.tachiyomi.data.track.trackerJson
 import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import tachiyomi.domain.track.model.TrackDate
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import kotlin.time.Instant
 
 class HikkaApiTest {
 
     private val startDate = TrackDate.Moment(Instant.parse("2026-12-20T20:43:07Z"))
     private val finishDate = TrackDate.Moment(Instant.parse("2026-12-24T09:05:00Z"))
+    private lateinit var previousInjekt: InjektScope
 
     @BeforeEach
-    fun setUp() = mockUri()
+    fun setUp() {
+        mockUri()
+        previousInjekt = Injekt
+        Injekt = InjektScope(DefaultRegistrar()).apply { addSingleton<Json>(trackerJson) }
+    }
 
     @AfterEach
-    fun tearDown() = unmockkStatic(Uri::class)
+    fun tearDown() {
+        Injekt = previousInjekt
+        unmockkStatic(Uri::class)
+    }
 
     @Test
     fun `sends reading dates with their time`() = runTest {
         val server = FakeTrackerServer { read() }
 
-        val _ = api(server).updateUserManga(entry(startDate, finishDate))
+        api(server).updateUserManga(entry(startDate, finishDate))
 
         server.lastJson["start_date"] shouldBe JsonPrimitive(startDate.instant.epochSeconds)
         server.lastJson["end_date"] shouldBe JsonPrimitive(finishDate.instant.epochSeconds)
@@ -44,7 +55,7 @@ class HikkaApiTest {
     fun `sends missing reading dates as null, which removes them`() = runTest {
         val server = FakeTrackerServer { read() }
 
-        val _ = api(server).updateUserManga(entry())
+        api(server).updateUserManga(entry())
 
         server.lastJson["start_date"] shouldBe JsonNull
         server.lastJson["end_date"] shouldBe JsonNull
@@ -63,7 +74,7 @@ class HikkaApiTest {
     }
 
     private fun api(server: FakeTrackerServer): HikkaApi {
-        return HikkaApi(10, server.client, mockk(), trackerJson, timeZoneContext(KIRITIMATI))
+        return HikkaApi(10, server.client, mockk())
     }
 
     private fun entry(startDate: TrackDate? = null, finishDate: TrackDate? = null) =

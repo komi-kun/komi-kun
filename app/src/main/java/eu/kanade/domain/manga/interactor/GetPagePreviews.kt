@@ -79,19 +79,19 @@ class GetPagePreviews(
                         .getMainSource<PagePreviewSource>() ?: return@mapNotNull null
                     val chapters = entryChapters.sortedByDescending { it.sourceOrder }
                     val chapterIds = chapters.map { it.id }
-                    val cached = if (refresh) null else pagePreviewCache.getPageList(entryManga, chapterIds, page)
+                    val cached = if (refresh) null else runCatching { pagePreviewCache.getPageListFromCache(entryManga, chapterIds, page) }.getOrNull()
                     // The total page count belongs to the gallery, not to a page, so a cached page
                     // can rule the entry out of later pages without fetching them
                     val pageCount = cached?.pagePreviewPages
                         ?: if (page > 1) {
-                            pagePreviewCache.getPageList(entryManga, chapterIds, 1)?.pagePreviewPages
+                            runCatching { pagePreviewCache.getPageListFromCache(entryManga, chapterIds, 1) }.getOrNull()?.pagePreviewPages
                         } else {
                             null
                         }
                     if (pageCount != null && page > pageCount) return@mapNotNull null
                     val pagePreviews = cached
                         ?: previewSource.getPagePreviewList(entryManga.toSManga(), chapters.map { it.toSChapter() }, page)
-                            .also { pagePreviewCache.putPageList(entryManga, chapterIds, it) }
+                            .also { pagePreviewCache.putPageListToCache(entryManga, chapterIds, it) }
                     EntryPreviews(previewSource.id, pagePreviews, chapters.minByOrNull { it.sourceOrder }?.url)
                 }
             if (entries.isEmpty()) return Result.Unused

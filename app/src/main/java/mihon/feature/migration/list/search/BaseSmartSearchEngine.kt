@@ -42,18 +42,22 @@ abstract class BaseSmartSearchEngine<T>(
             queries
                 .map {
                     async {
-                        runCatching {
-                            searchAction(
-                                "$it ${extraSearchParams.orEmpty()}".trim()
-                                    // KMK -->
-                                    .sanitize(),
-                                // KMK <--
-                            )
-                        }
+                        // KUN -->
+                        // Let Error and CancellationException propagate so SmartSearchViewModel and
+                        // MigrationListViewModel can log Errors, show failure, and preserve cancellation.
+                        searchAction(
+                            "$it ${extraSearchParams.orEmpty()}".trim()
+                                // KMK -->
+                                .sanitize(),
+                            // KMK <--
+                        )
+                        // KUN <--
                     }
                 }
                 .awaitAll()
-                .flatMap { it.getOrDefault(emptyList()) }
+                // KUN -->
+                .flatten()
+            // KUN <--
         }
         if (queries.size == 1 && results.size == 1) return results.first()
 

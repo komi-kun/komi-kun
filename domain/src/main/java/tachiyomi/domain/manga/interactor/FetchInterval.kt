@@ -17,6 +17,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import kotlin.math.abs
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 @Inject
 class FetchInterval(
