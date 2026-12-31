@@ -518,6 +518,22 @@ setup_device() {
         [ "$state" = "device" ] || fatal "device $SERIAL is not online (adb get-state: $state)"
         wait_booted 120 || fatal "device $SERIAL did not report boot_completed within 120s"
     else
+        # Start the adb server (and create/load the host ADB key) BEFORE booting the emulator:
+        # the emulator injects ~/.android/adbkey.pub into the guest via androidboot.qemu.adb.pubkey.
+        # If the emulator and the adb client race to create the key, the guest ends up
+        # "unauthorized" for the whole boot.
+        "$ADB" start-server >/dev/null 2>&1 || true
+        local i key adbkey_ready=0
+        for i in $(seq 1 30); do
+            for key in "${ANDROID_USER_HOME:-$HOME/.android}/adbkey.pub" "$HOME/.android/adbkey.pub"; do
+                if [ -s "$key" ]; then
+                    adbkey_ready=1
+                    break 2
+                fi
+            done
+            sleep 0.5
+        done
+        [ "$adbkey_ready" = 1 ] || log "warning: adbkey.pub not found before emulator boot; device may report unauthorized"
         EMU_PORT="$(choose_emulator_port)"
         [ -n "$EMU_PORT" ] || fatal "no free emulator port in 5584..5680"
         AVD_NAME="vpn-e2e-$(date +%s)-$$-$RANDOM"
