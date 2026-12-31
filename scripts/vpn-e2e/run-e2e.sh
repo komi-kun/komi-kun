@@ -447,7 +447,7 @@ start_lab() {
 wait_booted() {
     local timeout="$1"
     local start=$SECONDS
-    local out boot pm
+    local out boot pm ce unlocked storage
     out="$(timeout "$timeout" "$ADB" -s "$SERIAL" wait-for-device 2>&1)" || {
         log "adb wait-for-device failed/timed out: $out"
         return 1
@@ -463,7 +463,24 @@ wait_booted() {
         if [ "$boot" = "1" ]; then
             pm="$("$ADB" -s "$SERIAL" shell pm path android 2>/dev/null | tr -d '\r')"
             if [ -n "$pm" ]; then
-                return 0
+                # sys.boot_completed can be 1 before user 0 is unlocked and user storage is
+                # mounted (observed on a slow CI emulator: apps are filtered out and
+                # /sdcard is unavailable until the unlock completes). Wait for both.
+                ce="$("$ADB" -s "$SERIAL" shell getprop sys.user.0.ce_available 2>/dev/null | tr -d '\r ')"
+                unlocked=0
+                if [ "$ce" = "true" ]; then
+                    unlocked=1
+                elif "$ADB" -s "$SERIAL" shell dumpsys user 2>/dev/null | tr -d '\r' \
+                        | grep -q 'State: RUNNING_UNLOCKED'; then
+                    unlocked=1
+                fi
+                storage=0
+                if "$ADB" -s "$SERIAL" shell '[ -d /sdcard/Download ]' >/dev/null 2>&1; then
+                    storage=1
+                fi
+                if [ "$unlocked" = 1 ] && [ "$storage" = 1 ]; then
+                    return 0
+                fi
             fi
         fi
         sleep 2
@@ -725,10 +742,15 @@ cold_launch_check() {
     "$ADB" -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
     "$ADB" -s "$SERIAL" shell am start -W -n app.komikun.dev/eu.kanade.tachiyomi.ui.main.MainActivity \
         > "$LOGS_DIR/cold-launch-start.txt" 2>&1 || true
-    sleep 4
+    local pid i
+    pid=""
+    for i in $(seq 1 30); do
+        pid="$("$ADB" -s "$SERIAL" shell pidof app.komikun.dev 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+        [ -n "$pid" ] && break
+        sleep 1
+    done
+    sleep 2
     "$ADB" -s "$SERIAL" logcat -d -v brief > "$LOGS_DIR/cold-launch-logcat.txt" 2>&1 || true
-    local pid
-    pid="$("$ADB" -s "$SERIAL" shell pidof app.komikun.dev 2>/dev/null | tr -d '\r' | awk '{print $1}')"
     printf '%s\n' "$pid" > "$LOGS_DIR/cold-launch-pid.txt"
     if [ -n "$pid" ]; then
         "$ADB" -s "$SERIAL" shell run-as app.komikun.dev cat "/proc/$pid/maps" \
