@@ -182,6 +182,13 @@ resolve_tools() {
         export ANDROID_HOME="$SDK_DIR"
         export ANDROID_SDK_ROOT="$SDK_DIR"
     fi
+    # Pin the AVD home so avdmanager, the emulator and cleanup agree on one path: newer
+    # cmdline-tools default ANDROID_USER_HOME to $XDG_CONFIG_HOME/.android (~/.config/.android
+    # on CI), while the emulator and this script use ~/.android/avd. Setting both explicitly
+    # keeps AVD creation/finding/deletion consistent on GitHub-hosted runners.
+    export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$HOME/.android}"
+    export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$ANDROID_USER_HOME/avd}"
+    mkdir -p "$ANDROID_AVD_HOME" 2>/dev/null || true
     if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/platform-tools/adb" ]; then
         ADB="$SDK_DIR/platform-tools/adb"
     else
@@ -298,7 +305,9 @@ cleanup() {
             if [ -n "${AVDMANAGER:-}" ] && [ -x "$AVDMANAGER" ]; then
                 "$AVDMANAGER" delete avd -n "$AVD_NAME" >/dev/null 2>&1 || true
             fi
-            rm -rf "$HOME/.android/avd/${AVD_NAME}.avd" "$HOME/.android/avd/${AVD_NAME}.ini" 2>/dev/null || true
+            rm -rf "${ANDROID_AVD_HOME:-$HOME/.android/avd}/${AVD_NAME}.avd" \
+                "${ANDROID_AVD_HOME:-$HOME/.android/avd}/${AVD_NAME}.ini" \
+                "$HOME/.android/avd/${AVD_NAME}.avd" "$HOME/.android/avd/${AVD_NAME}.ini" 2>/dev/null || true
         fi
     fi
     if [ "${LAB_UP:-0}" = "1" ] && [ -n "${STATE_DIR:-}" ]; then
@@ -520,7 +529,11 @@ setup_device() {
                 fatal "avdmanager create avd failed; see $LOGS_DIR/avd-create.log"
             fi
         fi
-        [ -f "$HOME/.android/avd/${AVD_NAME}.ini" ] || fatal "AVD $AVD_NAME was not created"
+        local avd_ini=""
+        for avd_ini in "$ANDROID_AVD_HOME/${AVD_NAME}.ini" "$HOME/.android/avd/${AVD_NAME}.ini"; do
+            [ -f "$avd_ini" ] && break
+        done
+        [ -f "$avd_ini" ] || fatal "AVD $AVD_NAME was not created (looked in $ANDROID_AVD_HOME and $HOME/.android/avd)"
         local -a emu_prefix=()
         if [ -n "${VPN_E2E_LAB_DNS_REDIRECT_PORT:-}" ] && [ "$VPN_E2E_LAB_DNS_REDIRECT_PORT" != "0" ]; then
             local shim_src="$SCRIPT_DIR/lib/dns-port-redirect.c"

@@ -122,7 +122,11 @@ jobs:
           sudo apt-get update
           # gcc/libc6-dev only matter if Docker were rootless (the runner-compiled
           # LD_PRELOAD DNS shim); harmless on the rootful runner image.
-          sudo apt-get install -y --no-install-recommends wireguard-tools gcc libc6-dev
+          # libpulse0/libnss3/libgbm1/libasound2t64 are runtime deps of the Android
+          # emulator binaries; libpulse0 is absent from the runner image and makes
+          # qemu-system-x86_64 fail to start ("libpulse.so.0: cannot open shared object").
+          sudo apt-get install -y --no-install-recommends wireguard-tools gcc libc6-dev \
+            libpulse0 libnss3 libgbm1 libasound2t64
           docker --version
           wg --version
           python3 --version
