@@ -152,6 +152,18 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
+          # ubuntu-24.04 ships cmdline-tools 12.0, which writes `target=android-0` into the
+          # AVD ini for Major.Minor images (android-37.0). The emulator then skips the API 37
+          # graphics setup and SurfaceFlinger crash-loops on
+          # `!rcEnc->featureInfo()->hasReadColorBufferDma`. Install latest cmdline-tools
+          # (>= 20.0 parses Major.Minor correctly); sdkmanager installs beside the existing
+          # dir as latest-2, so move it into place.
+          yes | "$SDKMANAGER" --install "cmdline-tools;latest" > /dev/null || true
+          if [ -d "$ANDROID_HOME/cmdline-tools/latest-2" ]; then
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            mv "$ANDROID_HOME/cmdline-tools/latest-2" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          grep Pkg.Revision "$ANDROID_HOME/cmdline-tools/latest/source.properties"
           "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-37.0;google_apis_playstore_ps16k;x86_64" "build-tools;35.0.0"
           for dir in "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator"; do
             echo "$dir" >> "$GITHUB_PATH"

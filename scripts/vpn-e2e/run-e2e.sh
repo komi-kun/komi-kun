@@ -567,6 +567,18 @@ setup_device() {
             [ -f "$avd_ini" ] && break
         done
         [ -f "$avd_ini" ] || fatal "AVD $AVD_NAME was not created (looked in $ANDROID_AVD_HOME and $HOME/.android/avd)"
+        # Old cmdline-tools (e.g. 12.0 on ubuntu-24.04 runners) write `target=android-0` for
+        # Major.Minor system images like android-37.0. The emulator then skips the API 37
+        # graphics feature setup (Vulkan/GLDirectMem) and SurfaceFlinger crash-loops with
+        # "Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma". Repair the ini.
+        local avd_ini_target avd_image_target
+        avd_ini_target="$(sed -n 's/^target=//p' "$avd_ini" | head -1 | tr -d '\r')"
+        avd_image_target="$(printf '%s' "$AVD_IMAGE" | awk -F';' '{print $2}')"
+        log "AVD ini $avd_ini: target=${avd_ini_target:-<none>} (image $AVD_IMAGE)"
+        if [ "$avd_ini_target" = "android-0" ] && [ -n "$avd_image_target" ]; then
+            log "WARNING: avdmanager wrote target=android-0 for $AVD_IMAGE (old cmdline-tools); rewriting to target=$avd_image_target"
+            sed -i "s/^target=android-0$/target=${avd_image_target}/" "$avd_ini"
+        fi
         local -a emu_prefix=()
         if [ -n "${VPN_E2E_LAB_DNS_REDIRECT_PORT:-}" ] && [ "$VPN_E2E_LAB_DNS_REDIRECT_PORT" != "0" ]; then
             local shim_src="$SCRIPT_DIR/lib/dns-port-redirect.c"
