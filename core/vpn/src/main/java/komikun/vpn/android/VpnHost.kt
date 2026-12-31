@@ -53,8 +53,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import tachiyomi.core.common.preference.PreferenceStore
-import java.util.Collections
-import java.util.WeakHashMap
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -117,8 +116,14 @@ class VpnHost(
     private val generationCounter = AtomicLong(0L)
 
     private val poolLock = Any()
-    private val directPools: MutableSet<ConnectionPool> = Collections.newSetFromMap(WeakHashMap())
-    private val tunnelPools: MutableSet<ConnectionPool> = Collections.newSetFromMap(WeakHashMap())
+
+    // Connection pools are tracked weakly so a live client's pool can still be evicted on a route
+    // change without pinning old pools forever. WeakHashMap-backed sets are avoided: their
+    // iterator is not safe to use while GC clears referents (a WeakHashMap-backed set with a
+    // single entry can throw NoSuchElementException from toList() when the entry is collected
+    // between size() and next()). Every access runs under poolLock and prunes cleared entries.
+    private val directPools = mutableListOf<WeakReference<ConnectionPool>>()
+    private val tunnelPools = mutableListOf<WeakReference<ConnectionPool>>()
 
     private val directCallsLock = Any()
     private val directCalls = mutableSetOf<DirectCallHandle>()
@@ -566,21 +571,30 @@ class VpnHost(
         action: KunRouteAction,
     ) {
         synchronized(poolLock) {
-            when (action) {
-                KunRouteAction.DIRECT -> directPools += pool
-                KunRouteAction.PROXY, KunRouteAction.FAIL -> tunnelPools += pool
+            val pools = when (action) {
+                KunRouteAction.DIRECT -> directPools
+                KunRouteAction.PROXY, KunRouteAction.FAIL -> tunnelPools
             }
+            pools.removeAll { it.get() == null }
+            pools += WeakReference(pool)
         }
     }
 
-    private fun evictDirectPoolsInternal() {
-        val snapshot = synchronized(poolLock) { directPools.toList() }
+    private fun evictPoolsInternal(pools: MutableList<WeakReference<ConnectionPool>>) {
+        val snapshot = synchronized(poolLock) {
+            val live = pools.mapNotNull { it.get() }
+            pools.removeAll { it.get() == null }
+            live
+        }
         snapshot.forEach { runCatching { it.evictAll() } }
     }
 
+    private fun evictDirectPoolsInternal() {
+        evictPoolsInternal(directPools)
+    }
+
     private fun evictTunnelPoolsInternal() {
-        val snapshot = synchronized(poolLock) { tunnelPools.toList() }
-        snapshot.forEach { runCatching { it.evictAll() } }
+        evictPoolsInternal(tunnelPools)
     }
 
     private fun onPortGenerationChanged() {

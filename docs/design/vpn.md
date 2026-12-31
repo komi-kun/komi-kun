@@ -308,8 +308,10 @@ reads the current endpoint on every `407` challenge:
 - Endpoint `portGeneration` change: bumps both generations, evicts tunnel pools only.
 - A new live tunnel generation (UP/STARTING/DRAINING) or leaving live: evicts tunnel pools only;
   no source regeneration, no direct-call cancellation, no generation bump.
-- `VpnHost` keeps weak sets of created direct/tunnel `ConnectionPool`s; `network-changed` and
-  `close` paths are idempotent.
+- `VpnHost` keeps created direct/tunnel `ConnectionPool`s in
+  `MutableList<WeakReference<ConnectionPool>>` lists (formerly `WeakHashMap`-backed sets) pruned
+  under `poolLock`; `network-changed` and `close` paths are idempotent. The weak-list form avoids
+  both pinning old pools and the GC race in `WeakHashMap`'s iterator (see §16.1).
 
 ## 6. Source regeneration and cached clients
 
@@ -1026,6 +1028,14 @@ overrides, idle/min-hold, system-VPN policy, user-disconnect latch, WebView tunn
 | `KunNetworkRoutingTest`, `KunScopedClientCacheTest` | `core/common/src/test/kotlin/komikun/network/` | seam install/uninstall/identity/no-op default, token-keyed cache rebuild/invalidate. |
 | `NetworkEgressWiringTest`, `VpnAppWiringTest`, `VpnTargetsAndClientsWiringTest`, `VpnBackupExclusionTest`, `VpnUiWiringTest`, `VpnWebRtcMitigationTest`, `VpnLocalNetworkWiringTest` | `app/src/test/java/komikun/vpn/` | every egress site uses the seam/scopes, forbidden TUN-era APIs absent, only the driver and upstream direct-flow `WebViewProxy` touch `ProxyController` (`http://` relay rule, `removeImplicitRules()`, no `addDirect()`, upstream proxy skipped while the VPN session uses the proxy), install order/main process, manifest removals/permissions (explicit `ACCESS_LOCAL_NETWORK`, `targetSdk=37`, no `USE_LOOPBACK_INTERFACE`), controller API (global/per-source mitigation methods, LNP state/refresh without prompting), route generations, target/client wiring and `ClientBoundApi`, ExtensionManager force reload, reader/downloader leases, tracked handles, backup/restore prefix exclusion (including mitigation keys), UI/search/nav registration, failure mapping, import cap, only four toggles + disabled Drive, per-source `USE_VPN`/`DIRECT` and mitigation tri-state, WebView gates/hidden Cloudflare, document-start WebRTC/WebTransport mitigation script/helper/wiring (global/per-source setting, proxy-only, before load, direct untouched, disabled skips injection, JS enabled), app-specific LNP wiring (manifest/`targetSdk=37`, no app-side re-classification, no background/interceptor prompt, controller state/forwarding + best-effort refresh, `SettingsVpnScreen` always-visible group, status/Request/Settings-link/launcher, `rememberSaveable` pending-Connect single replay, user-initiated only — overlapping core call-site invariants are deduped to `LocalNetworkProtectionWiringTest`), notification/string/parity checks. |
 
+**Committed device E2E suite (2026-12-31).** The committed instrumented classes
+(`app/src/androidTestDebug/java/komikun/vpn/e2e/`, 32 tests) plus host-side checks are run against
+a Docker WireGuard lab and a disposable API 37 16 KB emulator by `scripts/vpn-e2e/run-e2e.sh`
+locally and by `.github/workflows/vpn_e2e.yml` (advisory). Currently **32 instrumentation tests /
+62 checks PASS** on two consecutive fresh runs on API 37 / 16 KB (evidence
+`/tmp/opencode/vpn-e2e-validation/fix-run1.txt`, `fix-run2.txt`); see §16.1 for the
+components, coverage per §16 item, and remaining gaps.
+
 Host JVM gates on this branch (the suites above cover the pure layers and wiring guards; re-run
 `./gradlew spotlessApply spotlessCheck assembleDebug testDebugUnitTest verifyGplFree verifyJniSymbols`
 after edits). Final host-gate run evidence is separate from the device logs:
@@ -1276,7 +1286,9 @@ pass/partial/not-tested boundaries.
 ## 16. Device validation matrix (merge blockers)
 
 Each item must be run on a real device/emulator (arm64 + x86_64 as available) before this feature
-is claimed device-verified; record the outcome per build:
+is claimed device-verified; record the outcome per build. The **committed E2E harness** in §16.1
+automates a subset of these items (runnable locally and in CI); the rest stay manual/physical —
+its per-item coverage matrix says which is which:
 
 1. **DNS leak / Private DNS**: strict Private DNS on and off; profile with numeric DNS, numeric
    override, and app DoH provider (Cloudflare/Google/Control D); verify tunnel traffic resolves
@@ -1667,6 +1679,180 @@ full sync/background runs; Android 14/16 FGS restrictions/DND; secondary process
 not driven by the device harness (underlying seams validated); actual WebTransport traffic not
 exercised beyond constructor probing; STUN/QUIC/UDP capture observations remain from the first
 run (not re-measured in later runs).
+
+### Committed E2E harness (2026-12-31)
+
+A committed, reproducible real-device harness now replaces the temporary uncommitted harnesses
+above. Local dev and CI drive the same code; the coverage matrix at the end of this section is
+the current truth for which §16 items are automated vs still manual/physical.
+
+**Lab (`scripts/vpn-e2e/lab.sh` + `scripts/vpn-e2e/lab/{Dockerfile,entrypoint.sh,server.py}`).**
+Isolated Docker WireGuard server on a per-run user-defined bridge chosen from a free subnet
+(`172.30.N.0/24` or `172.31.N.0/24`, scanning existing Docker networks; container static IP `.2`):
+tunnel `10.88.0.0/24`, server `10.88.0.1`, tunnel DNS `10.88.0.53`, HTTP/HTTPS
+sentinel `10.88.0.81`, system DNS on the chosen container IP (passed to `server.py` as
+`VPN_E2E_SYSTEM_DNS_IP`), direct HTTP sentinel
+published on `127.0.0.1:<ephemeral>`, control `/health` + `/wg`. Fresh WireGuard keys/configs are
+generated per run: labA `10.88.0.2`, labB `10.88.0.3`, labNoDns `10.88.0.4` (no DNS),
+labLocalEndpoint `10.88.0.5` (`peer.local`), labPublicEndpoint `10.88.0.6` (`192.0.2.1`), plus a
+fresh test CA and server cert, all into the ephemeral state dir (never committed; key files
+0600). No host iptables/sysctl/route changes. `lab.sh up|down|status --state-dir <dir>` (`down`
+removes only that state dir's recorded container/network — no label-wide sweep); the
+entrypoint uses kernel WireGuard with a `wireguard-go` fallback, and the Dockerfile copies `wg`
+to `/usr/local/bin/wg` to avoid the host AppArmor profile.
+
+**CA helper (`scripts/vpn-e2e/install-ca.sh <serial> <ca.crt>` + `lib/install-ca.py`).**
+Installs the per-run lab CA as a **user CA** through automated Settings UI on the non-root API 37
+Play Store image (direct CertInstaller install is blocked there) and verifies it by SHA-256 in
+Trusted credentials; idempotent (~52 s fresh, ~15 s rerun). No test CA is committed and trust is
+never weakened — only the ephemeral user-CA slot is used. The CA private key is ephemeral.
+
+**Runner (`scripts/vpn-e2e/run-e2e.sh` + `lib/e2e_checks.py` + `lib/dns-port-redirect.c`).**
+Same script for local dev and CI. Flags: `--apk`, `--test-apk`, `--serial`, `--logs-dir`
+(default `build/vpn-e2e-logs`), `--state-dir`, `--avd-image` (default
+`system-images;android-37.0;google_apis_playstore_ps16k;x86_64`), `--keep-avd`, `--keep-state`,
+`--skip-16kb-check`, `--build`. It starts the lab, creates/boots a disposable AVD (never modifies
+existing AVDs), installs the debug + androidTest APK fresh, verifies `ACCESS_LOCAL_NETWORK` is
+initially ungranted, runs static 16 KB checks (`zipalign -c -P 16 -v 4`, APK contains stored
+`lib/x86_64/libam-go.so`, device `PAGE_SIZE=16384`), the cold-launch check (no FATAL/linker
+errors, `libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset via `run-as`), installs
+the CA, runs phases A–G via `am instrument -w -r` with base64 config args and host-side
+sentinel/DNS/WG assertions, prints a PASS/FAIL checklist + `summary.txt`, and exits non-zero on
+any failure. It cleans the lab/container/network/AVD/state on EXIT/INT/TERM; the logs dir is
+kept. Helper hardening: `run_checks_py` records a FAIL and returns non-zero if `e2e_checks.py`
+crashes (even with output), the expected instrumentation test count is enforced per class
+(`OK (8 tests)`, etc.), `--skip-16kb-check` records SKIP (not PASS) for the 16 KB gates, and
+assertion messages/logs never include raw `/wg` output or keys. `--serial` uses an
+already-running emulator that must have been booted with the lab DNS address; its cleanup
+uninstalls the app/test APK and removes the pushed `/sdcard/Download/vpn-e2e-ca.crt`, but the
+user-installed lab CA remains in Settings on that external device unless removed manually.
+
+DNS plumbing: the lab selects a free bridge subnet per run (see above) and passes its chosen
+container IP to `server.py` as the system DNS listener; on rootful Docker the runner boots the
+emulator with `-dns-server` set to that dynamic container IP (no shim); on rootless Docker
+(container IP unreachable, unprivileged port 53 unbindable) it uses
+the published loopback UDP DNS port plus an `LD_PRELOAD` shim compiled by `cc` from
+`lib/dns-port-redirect.c` and applied **only** to the emulator/qemu process (no host changes or
+preferences). The runner self-checks the system DNS (`direct.test -> 10.0.2.2`) before booting.
+
+Local prerequisites: Linux, Docker (rootful or rootless), KVM, Android SDK with the API 37 16 KB
+image (`google_apis_playstore_ps16k;x86_64`), `wg`/`openssl`/`python3`/`adb`/`emulator`,
+`zipalign`; `cc` (+ libc headers) only for the rootless DNS shim. Build the APKs first with
+submodules initialized (`./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`, or pass
+`--build`), then `scripts/vpn-e2e/run-e2e.sh`. Wall time is ~2.5 min of E2E after the APK builds.
+Logs land in `build/vpn-e2e-logs` (`summary.txt`, per-phase instrumentation logs, host check
+outputs, fetched logcat). Lab keys/CA live only in the ephemeral state dir and are never printed;
+`wg.txt` redacts the interface private key, configs cross as base64 instrumentation arguments
+never echoed, and the test CA private key is ephemeral.
+
+**Instrumented suite (`app/src/androidTestDebug/java/komikun/vpn/e2e/`).** Moved to the
+`androidTestDebug` source set so non-debug androidTest variants do not compile against the
+debug-only `VpnE2eWebViewActivity`; `OcrBakeArchiveTest` remains in `app/src/androidTest`.
+`VpnE2eSupport.kt` plus
+`VpnE2eUngrantedTest` (8 tests), `VpnE2eTunnelTest` (12), `VpnE2eWebViewTest` (8),
+`VpnE2eOnDemandTest` (1), `VpnE2eRevokeHoldTest` (1), `VpnE2eAfterRevokeTest` (1),
+`VpnE2eRegrantTest` (1) = **32 tests**. The real-WebView host is the debug-only, non-exported
+`app/src/debug/java/komikun/vpn/e2e/VpnE2eWebViewActivity.kt` (declared in
+`app/src/debug/AndroidManifest.xml` inside `<!-- KUN -->` markers); it uses
+`KunNetworkRouting.acquireWebViewSession` and `applyVpnWebRtcMitigation` and adds no
+main/nightly surface.
+
+**Phases A–G (runner).** A = `VpnE2eUngrantedTest` (LNP ungranted fail-closed: manual, on-demand,
+routed OkHttp, WebView acquire, `.local` pre-DNS, loopback OK, public TEST-NET not gated, and the
+platform blocking ungranted direct local TCP to `10.0.2.2` while DNS resolves — asserted as
+resolved + blocked + no sentinel hit). B = `VpnE2eTunnelTest` (tunnel UP/handshake, routed
+HTTP/HTTPS hostname/IP-literal, direct sentinel, stale-client fail-closed, proxy 407/auth +
+credential rotation, source/master/target route toggles, profile import/encrypt/select/switch/
+abort/delete, `NO_DNS` fail-closed + override, direct hostnames via system DNS; the suite also
+asserts an in-flight slow request did not succeed, with the host check
+`B-host-profile-switch-inflight-reached-lab` requiring exactly one `/tt/slow` sentinel entry with
+`cid=profile-switch-inflight` — the test waits 1200 ms before switching so the request reaches
+the lab before the profile switch aborts it, with no replay). C =
+`VpnE2eWebViewTest` (HTTP/HTTPS hostname + IP-literal through relay, relay shell-UID exposure
+while a session is alive and closed after, mitigation ON/OFF + per-source tri-state, direct
+WebView never injected, dead-tunnel fail-closed) with host-side concurrent sentinel/DNS checks.
+D = `VpnE2eOnDemandTest` (on-demand start via lease, user-disconnect latch blocks typed, explicit
+connect, on-demand-disabled gate, idle timeout clamp + 15 s idle close). E =
+`VpnE2eRevokeHoldTest` + host `pm revoke ACCESS_LOCAL_NETWORK` (process death / fail-closed, no
+leak). F = `VpnE2eAfterRevokeTest` (fresh process after real `pm revoke`: IDLE/no auto-resume,
+profiles persist, connect fails typed `LOCAL_NETWORK_PERMISSION_REQUIRED`; emits `AWAITING_GRANT`,
+the host runner runs/validates `pm grant` while the process stays alive; `refreshLocalNetworkPermission()`
+clears `ERROR`→`IDLE`/null; retry UP; traffic `/tt/regrant` remote `10.88.0.2`; disconnect → DOWN).
+G = `VpnE2eRegrantTest` (`grantedProcessRefreshIsNonDisruptive`; fresh process after the host
+grant: IDLE/no failure, tunnel UP traffic `/tt/regrant-fresh`, refresh with granted permission is
+non-disruptive (`/tt/regrant-after-refresh`), disconnect → DOWN). Every phase also runs
+`lib/e2e_checks.py` host
+assertions over the lab's sentinel/DNS/WG logs.
+
+**Real bug found and fixed by the device suite.** `core/vpn/src/main/java/komikun/vpn/android/VpnHost.kt`
+tracked created connection pools in `Collections.newSetFromMap(WeakHashMap())`; GC clearing the
+single entry between `size()` and iteration made `.toList()` throw `NoSuchElementException`
+during pool eviction (crashed E2E phases; also a latent production bug). `VpnHost` now keeps
+`MutableList<WeakReference<ConnectionPool>>` lists pruned under `poolLock`, which also avoids
+pinning pools.
+
+**Local validation.** `scripts/vpn-e2e/run-e2e.sh` passed twice consecutively against a fresh
+rootless Docker lab + fresh disposable API 37 16 KB AVD: **62 PASS / 0 FAIL / 0 SKIP** checks
+each (32 instrumentation tests + host/static/CA/cold-launch/revoke checks, including
+`B-host-profile-switch-inflight-reached-lab`), 151 s and 156 s. Evidence
+summaries `/tmp/opencode/vpn-e2e-validation/fix-run1.txt`, `fix-run2.txt` (temporary, not committed).
+Each run used fresh WG keys/CA/ports; cleanup confirmed no leftover AVD/container/network/state.
+
+**CI (`.github/workflows/vpn_e2e.yml`).** Advisory (not a required status). Triggers:
+`pull_request` to `master` path-filtered on `core/vpn`, the `core/common` komikun + network
+seams, `core/dictionary`, `core/ocr`, `source-api`, `app`, `buildSrc`, `gradle`,
+`settings.gradle.kts`, `scripts/vpn-e2e`, the workflow itself, `LICENSES`/`NOTICE`; a
+path-filtered `push` to `master`; and `workflow_dispatch`. Jobs: `build` (`Build debug and test
+APKs`, ubuntu-24.04, NDK/CMake provisioning like the PR build, `./gradlew :app:assembleDebug
+:app:assembleDebugAndroidTest`, uploads `vpn-e2e-apks` x86_64 debug + androidTest APK); `e2e`
+(`VPN E2E (API 37 16 KB emulator)`, needs build, ubuntu-24.04) downloads the artifacts, frees
+disk, installs `wireguard-tools` (+ `gcc`/`libc6-dev` for the rootless fallback), provisions
+Android SDK `platform-tools`, `emulator`,
+`system-images;android-37.0;google_apis_playstore_ps16k;x86_64`, `build-tools;35.0.0`, enables
+KVM, ensures the kernel WireGuard module (advisory: `modprobe wireguard` with
+`linux-modules-extra-$(uname -r)` fallback and an `ip link add wg-probe type wireguard` probe),
+runs `scripts/vpn-e2e/run-e2e.sh --apk ...
+--test-apk ... --logs-dir build/vpn-e2e-logs`, uploads logs `if: always()`
+(`vpn-e2e-logs-<run_id>-<attempt>`, 14 days) and cleans up `if: always()`. No AVD caching (cold
+boot); the runner boots its own disposable AVD so it controls `-dns-server`. The workflow's
+rootful-Docker path has not been validated locally (local validation used rootless Docker + the
+DNS shim).
+
+**Coverage matrix for §16 (committed harness, 2026-12-31):**
+
+| §16 item | Harness coverage | What is missing / manual |
+|---|---|---|
+| 1 DNS / Private DNS / DoH | **PARTIAL** — tunnel hostname resolution via profile DNS (`10.88.0.53`), explicit numeric DNS override priority over missing profile DNS, `NO_DNS` fail-closed typed, direct traffic uses system DNS. | Strict Private DNS on/off, app DoH providers, DoQ, multiple resolvers. |
+| 2 Cloudflare POST/XHR/cookie | **NOT COVERED** | Real Cloudflare; hidden WebView flow not driven. |
+| 3 Wi-Fi↔cellular handover / hostname endpoint | **NOT COVERED** | — |
+| 4 DNS/MTU edit or profile switch with keep-alive | **PARTIAL** — profile switch aborts an in-flight slow request (test waits 1.2 s; host check `B-host-profile-switch-inflight-reached-lab` proves exactly one `/tt/slow` `cid=profile-switch-inflight` entry reached the lab, request did not succeed and is not replayed) and changes egress IP `10.88.0.2`→`0.3`; credentials rotate. | HTTP/2 keep-alive, request-lease invalidation, pool-eviction specifics, DNS/MTU-edit live restart. |
+| 5 External app / relay / HTTP port | **PARTIAL** — host shell UID 2000 reaches the live relay unauthenticated and loads the tunnel marker while a WebView session is alive; relay closed/refused after the last session. | Separate external app, third-party WG HTTP credential checks (407/auth covered directly on the loopback proxy in item 8), no SOCKS listener check. |
+| 6 WebRTC/WebTransport/QUIC/SW leaks | **PARTIAL** — mitigation ON shadows `RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/`WebTransport` (undefined, non-writable/non-configurable) in main frame and iframe on strict-TLS HTTPS while fetch/XHR/WebSocket stay functions and fetch still tunnels; OFF restores functions while proxying; per-source tri-state override both directions; direct-route WebView never injected; documented worker/SW gap. | ServiceWorker HTTPS registration, actual WebTransport/QUIC/UDP traffic, MediaStream/getUserMedia, old sockets. |
+| 7 Single tunnel / on-demand / notification / FGS / port-probe | **PARTIAL** — on-demand start via session lease, user-disconnect latch blocks routed requests typed, explicit connect, on-demand-disabled gate, idle timeout clamp + 15 s idle close, FGS notification not asserted (only tunnel works), real revoke. | Background/swiped on-demand, notification permission/DND, Android 14/15/16 FGS restrictions, port conflict/probe rotation. |
+| 8 Profile switch & credential rotation | **PARTIAL/COVERED core** — profile import/encrypted blob/list/select/delete, active profile switch while live restarts and changes tunnel source IP (`10.88.0.2`↔`0.3`), stale in-flight request aborted, unauthenticated proxy 407 + Basic challenge, authenticated 200, credentials rotate on restart and old creds get 407. | Port perturbation/rotation/probe failure. |
+| 9 Source/global Direct↔tunnel regeneration / cached clients | **PARTIAL** — master switch off→DIRECT + generation bumps/on→no auto-start/explicit connect; source `USE_VPN`→`DIRECT`→`USE_VPN` with `sourceRouteGeneration` bumps, hostname leak-trap, per-target defaults/toggles (SyncYomi direct, ExtensionUpdates proxy, GoogleDrive inert), stale client built before enabling fails closed `ROUTE_CHANGED` (no leak) and fresh client tunnels. | Every egress site (trackers/paging/Coil/audio/OCR/installer/EHConfigurator), extension map reload. |
+| 10 Sync targets fail closed / background | **NOT COVERED** | Only target route policy/defaults in item 9. |
+| 11 Google Drive direct | **NOT COVERED** beyond the route-policy/UI-inert check. | — |
+| 12 System VPN coexistence / double tunnel | **NOT COVERED** | — |
+| 13 `http://` WebView ProxyController / hostname + IP literal | **PARTIAL/COVERED runtime** — real WebView loads HTTP/HTTPS hostname and IP-literal through the loopback relay (server observes `10.88.0.2`), stale/dead relay fails closed, `USER_DISCONNECTED` after disconnect. | Old-WebView unsupported-feature fallback (`WEBVIEW_PROXY_UNAVAILABLE`/`FAILED`), process-wide override clear/direct-conflict flows. |
+| 14 16 KB page loading | **PARTIAL/COVERED x86_64** — `zipalign -c -P 16 -v 4` passes, `lib/x86_64/libam-go.so` stored/uncompressed, device `PAGE_SIZE=16384` on API 37 ps16k, cold launch has no FATAL/linker errors and `libam-go.so` mapped from `base.apk` at a 16 KB-aligned offset. | arm64/physical device; runtime mapping of `libam.so`/`libam-quick.so`/`libhev-socks5-tunnel.so` (not mapped in proxy mode). |
+| 15 Profile import/paste/encryption/undecryptable | **PARTIAL** — import valid configs, encrypted blobs contain no `[Interface]`/`PrivateKey`/raw key, list/select/delete/active, persistence across process death. | SAF/paste/256 KiB cap, malformed/warning matrix, rename/keystore-loss undecryptable, backup/SyncYomi exclusion (JVM tests cover some). |
+| 16 Process death | **COVERED** — real `pm revoke` kills the app process; fresh process IDLE, no auto-resume, profiles persist, no FATAL (explicit force-stop not separately tested). F = `VpnE2eAfterRevokeTest`: fresh process after revoke → typed permission failure, emits `AWAITING_GRANT`, host `pm grant`, refresh clears `ERROR`→`IDLE` → retry UP → `/tt/regrant` traffic; explicit disconnect latches DOWN. G = `VpnE2eRegrantTest`: fresh process after the grant → IDLE, UP `/tt/regrant-fresh`, non-disruptive refresh `/tt/regrant-after-refresh`, DOWN. | Explicit `am force-stop` not separately tested. |
+| 17 Notification permission / FGS Android 14/15/16 | **NOT COVERED** | Disconnect broadcast action not driven either (disconnect via controller covered). |
+| 18 Secondary process caveat | **NOT COVERED** | — |
+| 19 WebView relay + local/private ranges + override lifecycle | **PARTIAL** — loopback relay reachable only while a tunneled session is alive (shell UID), closed/refused after the last session, dead relay/disconnect fails closed with no direct load; WebView hostname + IP-literal HTTP/HTTPS through the relay; direct WebView uses the direct sentinel (not injected). | Pre-existing sockets, override-clear-after-last-proxy details, localhost/private-range destination matrix. |
+| 20 API 37 LNP | **COVERED core** — enforced + ungranted fresh install; manual connect, on-demand lease, routed OkHttp and WebView acquire all fail typed `LOCAL_NETWORK_PERMISSION_REQUIRED` with the static message and no direct/tunnel traffic; `.local` fails pre-DNS (no `peer.local` DNS query); loopback `ServerSocket` works ungranted; public TEST-NET endpoint fails `TUNNEL_ERROR`/`ENGINE_START_TIMEOUT` not permission; ungranted app direct local-network TCP (`10.0.2.2`) blocked by the platform (DNS resolves, no sentinel hit); granted tunnel UP + traffic + handshake; real `pm revoke` kills process / fail-closed no leak; regrant + refresh + retry UP. | Granted `.local` end-to-end (resolver timing blocker), OS permission dialog/Settings UI flows, Play Console declaration (out-of-repo, deadline August 2027), physical arm64. |
+
+**Remaining manual / physical gaps (not covered by the committed harness):** system-VPN
+coexistence/double tunnel (item 12), real Cloudflare challenge + real extension flows (items 2,
+9), Android 14/15/16 FGS/DND/notification permission/Disconnect-broadcast (item 17), actual
+WebTransport/QUIC/STUN/UDP traffic and ServiceWorker HTTPS registration (item 6), physical
+arm64/16 KB and non-emulator devices (item 14), granted `.local` endpoint (item 20), the real
+`SettingsVpnScreen` Compose UI and OS permission dialog/Settings-link flows (item 20; source
+wiring tests only in the harness), the Play Console Local Network declaration (out-of-repo,
+deadline August 2027), the secondary process caveat (item 18), backup/SyncYomi exclusions (partly
+JVM-only), port rotation on API 37 (item 7/8), and the workflow's rootful-Docker path (local runs
+used rootless Docker).
 
 ## 17. Threat and leak model (honest)
 

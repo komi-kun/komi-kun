@@ -9,6 +9,14 @@
                 <action android:name="${applicationId}.TRIGGER_SYNC" />
             </intent-filter>
         </receiver>
+
+        <!-- KUN -->
+        <!-- Debug-only non-exported WebView host for the komikun.vpn.e2e instrumentation suite. -->
+        <activity
+            android:name="komikun.vpn.e2e.VpnE2eWebViewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- KUN -->
     </application>
 
 </manifest>

@@ -42,7 +42,7 @@ three.
 | `src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager` (single-tunnel state machine, leases, backoff/circuit/idle, LNP pre-start/refresh/revocation), `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpoint`/`ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
 | `src/main/java/komikun/vpn/routing/` | Pure routing layer: `KunRoutingGateway`, `KunRoutedClientFactory`, `ClientRouteSnapshotPolicy`, `KunTunnelLeaseInterceptor`, `KunDirectRouteGuardInterceptor`, `LoopbackProxyAuthenticator`, `RoutingTokenPolicy`, `RequestRouteTag`, `ResponseBodyRelease`, `EndpointNetworkRestartPolicy`, `WebViewProxySessionManager` (owns the relay lifecycle). |
 | `src/main/java/komikun/vpn/relay/` | `LoopbackHttpRelay`: app-owned loopback-only HTTP relay for tunneled WebViews (`WebViewProxyRelay`): ephemeral `127.0.0.1` bind, strips caller proxy auth/injects tunnel Basic credentials, forwards CONNECT and absolute-form HTTP with streaming/Upgrade splice, fails closed 502. |
-| `src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + process-wide `KunNetworkRoutingProvider`, owns `LoopbackHttpRelay`), `WgTunnelRuntime` (`TunnelRuntime` over `com.wgtunnel.backend.Backend`/`TunnelBackend`, HTTP-only `ProxyConfig`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidLocalNetworkPermission` (`ACCESS_LOCAL_NETWORK` probe; API/target < 37 never gated; probe exception fail-closed), `AndroidKeyStoreProfileCipher`, `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver` (the only `ProxyController` caller), `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
+| `src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + process-wide `KunNetworkRoutingProvider`, owns `LoopbackHttpRelay`, tracks created `ConnectionPool`s as `MutableList<WeakReference<ConnectionPool>>` pruned under `poolLock` — not a `WeakHashMap`-backed set, whose iterator throws `NoSuchElementException` when GC clears an entry during eviction), `WgTunnelRuntime` (`TunnelRuntime` over `com.wgtunnel.backend.Backend`/`TunnelBackend`, HTTP-only `ProxyConfig`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidLocalNetworkPermission` (`ACCESS_LOCAL_NETWORK` probe; API/target < 37 never gated; probe exception fail-closed), `AndroidKeyStoreProfileCipher`, `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver` (the only `ProxyController` caller), `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
 | `src/test/kotlin/komikun/vpn/**` | JVM unit tests for the pure layers plus LNP policy/probe/wiring guards. |
 
 The only bridge to the rest of the app is `komikun.network.KunNetworkRouting` in `:core:common`
@@ -573,6 +573,62 @@ constructor probing, STUN/QUIC/UDP captures beyond the first run, port rotation 
 `docs/design/vpn.md` §16). The unit tests are JVM-only and never load the Android-ABI `.so`s or
 run a real WebView/engine on their own; the v1 matrix remains the merge checklist, not a full
 device pass.
+
+## End-to-end device harness
+
+A committed, reproducible real-device E2E harness lives outside this module (same runner locally
+and in CI; per-§16-item coverage matrix and remaining manual/physical gaps in
+`docs/design/vpn.md` §16.1):
+
+- **`scripts/vpn-e2e/`** — `lab.sh` + `lab/{Dockerfile,entrypoint.sh,server.py}` (isolated Docker
+  WireGuard server on a per-run free user-defined bridge subnet (`172.30.N.0/24` or
+  `172.31.N.0/24`, container static `.2`; the chosen container IP is passed to `server.py` as
+  `VPN_E2E_SYSTEM_DNS_IP`; `lab.sh down` removes only that state dir's recorded container/network),
+  tunnel `10.88.0.0/24`, server
+  `10.88.0.1`, tunnel DNS `10.88.0.53`, HTTP/HTTPS sentinel `10.88.0.81`, direct sentinel on
+  `127.0.0.1:<ephemeral>`, control `/health` + `/wg`; fresh WG keys/configs/CA per run,
+  never committed, ephemeral state dir), `install-ca.sh` + `lib/install-ca.py` (installs the
+  lab CA as a user CA via Settings UI automation on the non-root API 37 Play Store image and
+  verifies it by SHA-256), and `run-e2e.sh` + `lib/e2e_checks.py` + `lib/dns-port-redirect.c`
+  (runner + host assertions; rootful Docker uses the dynamic lab container IP for DNS, rootless
+  Docker uses a loopback UDP port plus an `LD_PRELOAD` shim applied only to the emulator process;
+  the runner enforces expected per-class test counts and fails on a helper crash, and
+  `--skip-16kb-check` records SKIP rather than PASS).
+- **`app/src/androidTestDebug/java/komikun/vpn/e2e/`** — debug-only source set (non-debug
+  androidTest builds stay clear of the debug-only `VpnE2eWebViewActivity`; `OcrBakeArchiveTest`
+  remains in `app/src/androidTest`). `VpnE2eSupport.kt` plus 32 instrumentation
+  tests across `VpnE2eUngrantedTest` (8), `VpnE2eTunnelTest` (12), `VpnE2eWebViewTest` (8),
+  `VpnE2eOnDemandTest` (1), `VpnE2eRevokeHoldTest` (1), `VpnE2eAfterRevokeTest` (1),
+  `VpnE2eRegrantTest` (1); the real-WebView host is the debug-only non-exported
+  `app/src/debug/java/komikun/vpn/e2e/VpnE2eWebViewActivity.kt`.
+- **Run:** build the APKs first with submodules initialized
+  (`./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`, or pass `--build`), then
+  `scripts/vpn-e2e/run-e2e.sh` (`--apk`, `--test-apk`, `--serial`, `--logs-dir` default
+  `build/vpn-e2e-logs`, `--state-dir`, `--avd-image` default
+  `system-images;android-37.0;google_apis_playstore_ps16k;x86_64`, `--keep-avd`, `--keep-state`,
+  `--skip-16kb-check`, `--build`). It boots a fresh disposable AVD, installs the APKs, verifies
+  the ungranted `ACCESS_LOCAL_NETWORK` state and static 16 KB checks, installs the CA, runs
+  phases A–G + host sentinel/DNS/WG assertions, prints PASS/FAIL + `summary.txt`, exits non-zero
+  on failure and cleans up (logs kept). ~2.5 min E2E after the APK builds. `--serial` cleanup
+  uninstalls the app/test APK and removes the pushed `/sdcard/Download/vpn-e2e-ca.crt`; the
+  user-installed lab CA remains in Settings on that external device unless removed manually.
+- **Prerequisites:** Linux, Docker (rootful or rootless), KVM, Android SDK with the API 37 16 KB
+  Play Store x86_64 image, `wg`/`openssl`/`python3`/`adb`/`emulator`/`zipalign` (`cc` only for
+  the rootless DNS shim).
+- **CI:** `.github/workflows/vpn_e2e.yml` (advisory; path-filtered PRs/pushes + dispatch) runs
+  the same `run-e2e.sh` in a second job after building the APKs (the workflow also has an
+  advisory kernel WireGuard module step and installs `gcc`/`libc6-dev` for the rootless DNS
+  shim). Locally verified twice at 62/62 checks on API 37 / 16 KB (temporary evidence
+  `/tmp/opencode/vpn-e2e-validation/fix-run1.txt`, `fix-run2.txt`; phase F is
+  `VpnE2eAfterRevokeTest`, which emits `AWAITING_GRANT` for the host's `pm grant` and then
+  refreshes `ERROR`→`IDLE` and retries; phase G is `VpnE2eRegrantTest`, the fresh granted
+  process). It covers the core tunnel/route/credential/profile/relay/
+  WebView-mitigation/LNP/revoke paths; the remaining manual/physical gaps are listed in §16.1
+  (e.g. system VPN coexistence, real Cloudflare, Android 14–16 FGS/DND, physical arm64, granted
+  `.local`).
+- Lab WireGuard keys, configs and the test CA/cert are generated per run into the ephemeral
+  state dir and never committed; key material is not printed (`wg.txt` redacts the interface
+  private key, configs pass as base64 instrumentation args) and the CA private key is ephemeral.
 
 ## Licensing & provenance
 
