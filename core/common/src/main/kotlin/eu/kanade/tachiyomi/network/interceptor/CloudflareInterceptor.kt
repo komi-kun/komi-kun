@@ -212,34 +212,36 @@ class CloudflareInterceptor(
             cookieManager.remove(request.url, COOKIE_NAMES, 0)
             // KMK -->
             // The clearance only works from the address it was earned from, so the WebView has to use OkHttp's.
-            // Released after the WebView, which is destroyed on the main thread too.
-            WebViewProxy.acquireBlocking().use {
-                val host = sourceRequest.url.host
-                val userAgents = if (MangaDexUserAgentInterceptor.isMangaDexHost(request.url.host)) {
-                    listOf(request.header("User-Agent"))
-                } else {
-                    challengeUserAgents(
-                        source = sourceRequest.header("User-Agent"),
-                        sent = request.header("User-Agent"),
-                        android = androidUserAgentProvider(),
-                        isSourceRefused = host in androidUserAgentHosts,
-                    )
-                }
-                val hasFallback = userAgents.size > 1
-                try {
-                    // KMK <--
-                    resolveWithWebView(
-                        request/* KMK --> */.withUserAgent(userAgents.first())/* KMK <-- */,
-                        clearance,
-                        /* KMK --> */ hasFallback, /* KMK <-- */
-                    )
-                    // KMK -->
-                } catch (e: CloudflareBypassException) {
-                    androidUserAgentHosts.remove(host)
-                    if (!e.isRejected || !hasFallback) throw e
-                    resolveWithWebView(request.withUserAgent(userAgents.last()), clearance, hasFallback = false)
-                    androidUserAgentHosts.add(host)
-                }
+            // KUN -->
+            // The WebView proxy override is acquired in resolveWithWebView once the VPN WebView session is
+            // known: a tunneled session already holds the VPN's process-wide loopback relay override, which
+            // must not be replaced by this direct-flow proxy.
+            // KUN <--
+            val host = sourceRequest.url.host
+            val userAgents = if (MangaDexUserAgentInterceptor.isMangaDexHost(request.url.host)) {
+                listOf(request.header("User-Agent"))
+            } else {
+                challengeUserAgents(
+                    source = sourceRequest.header("User-Agent"),
+                    sent = request.header("User-Agent"),
+                    android = androidUserAgentProvider(),
+                    isSourceRefused = host in androidUserAgentHosts,
+                )
+            }
+            val hasFallback = userAgents.size > 1
+            try {
+                // KMK <--
+                resolveWithWebView(
+                    request/* KMK --> */.withUserAgent(userAgents.first())/* KMK <-- */,
+                    clearance,
+                    /* KMK --> */ hasFallback, /* KMK <-- */
+                )
+                // KMK -->
+            } catch (e: CloudflareBypassException) {
+                androidUserAgentHosts.remove(host)
+                if (!e.isRejected || !hasFallback) throw e
+                resolveWithWebView(request.withUserAgent(userAgents.last()), clearance, hasFallback = false)
+                androidUserAgentHosts.add(host)
             }
             // KMK <--
         }
@@ -288,6 +290,22 @@ class CloudflareInterceptor(
             KunNetworkRouting.isWebRtcMitigationEnabled(
                 originalRequest.tag(KunRequestRouteTag::class.java)?.sourceId,
             )
+        // KUN <--
+
+        // KUN -->
+        // The upstream Cloudflare WebView proxy aligns the WebView's address with OkHttp's while
+        // direct. When the VPN session uses the proxy, the VPN's process-wide loopback relay already
+        // carries the WebView through the tunnel with the same exit as OkHttp, so leave it alone.
+        val cloudflareProxy = if (routeSession.usesProxy) {
+            null
+        } else {
+            try {
+                WebViewProxy.acquireBlocking()
+            } catch (t: Throwable) {
+                closeRouteSessionOnce()
+                throw t
+            }
+        }
         // KUN <--
 
         // We need to lock this thread until the WebView finds the challenge solution url, because
@@ -552,6 +570,11 @@ class CloudflareInterceptor(
                 if (!posted) closeRouteSessionOnce()
             }
             throw t
+        } finally {
+            // KUN -->
+            // Released after the WebView, which is destroyed on the main thread too.
+            cloudflareProxy?.close()
+            // KUN <--
         }
         // KUN <--
     }

@@ -169,10 +169,21 @@ fun WebViewScreenContent(
     // KMK -->
     // A Cloudflare clearance only works from the address it was earned from, so the WebView has to use OkHttp's
     var isProxyReady by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) {
-        val proxy = WebViewProxy.acquire { isProxyReady = true }
-        onDispose { proxy.close() }
+    // KUN -->
+    // Only acquire the upstream proxy for a direct VPN WebView session: a tunneled WebView already
+    // uses the VPN's process-wide loopback HTTP relay (and cannot stack a second override), while
+    // loading/blocked panes mount no WebView and need no wait.
+    DisposableEffect(webViewSession) {
+        val proxy = if (webViewSession?.usesProxy == false) {
+            isProxyReady = false
+            WebViewProxy.acquire { isProxyReady = true }
+        } else {
+            isProxyReady = true
+            null
+        }
+        onDispose { proxy?.close() }
     }
+    // KUN <--
     // KMK <--
 
     // KUN -->

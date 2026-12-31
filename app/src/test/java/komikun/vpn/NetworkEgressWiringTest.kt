@@ -186,24 +186,35 @@ class NetworkEgressWiringTest {
     }
 
     @Test
-    fun `only the core VPN WebView proxy driver touches ProxyController`() {
-        val allowedFile = "core/vpn/src/main/java/komikun/vpn/android/AndroidWebViewProxyDriver.kt"
+    fun `only the core VPN WebView proxy driver and upstream direct-flow WebViewProxy touch ProxyController`() {
+        // Upstream's WebViewProxy aligns the WebView's address with OkHttp's for a direct route;
+        // the VPN relay driver owns the override for a tunneled WebView. The two call sites gate
+        // each other so they never install conflicting process-wide overrides.
+        val allowedFiles = setOf(
+            "core/vpn/src/main/java/komikun/vpn/android/AndroidWebViewProxyDriver.kt",
+            "core/common/src/main/kotlin/eu/kanade/tachiyomi/network/WebViewProxy.kt",
+        )
         val proxyControllerUse = Regex(
             """ProxyController\s*\.|import\s+androidx\.webkit\.ProxyController""",
         )
-        var allowedHits = 0
+        val allowedHits = mutableSetOf<String>()
         for (file in productionSources()) {
             if (!proxyControllerUse.containsMatchIn(file.readText())) continue
             val path = file.invariantSeparatorsPath
-            if (path.endsWith(allowedFile)) {
-                allowedHits++
+            val allowed = allowedFiles.firstOrNull { path.endsWith(it) }
+            if (allowed != null) {
+                allowedHits += allowed
             } else {
-                fail("${file.path} uses ProxyController; only $allowedFile may")
+                fail("${file.path} uses ProxyController; only $allowedFiles may")
             }
         }
-        check(allowedHits == 1) {
-            "expected the WebView proxy driver to use ProxyController exactly once as a file"
+        check(allowedHits == allowedFiles) {
+            "expected the VPN driver and upstream WebViewProxy to use ProxyController once each as files, got $allowedHits"
         }
+        coreCommon("eu/kanade/tachiyomi/network/interceptor/CloudflareInterceptor.kt") shouldContainSource
+            """val\s+cloudflareProxy\s*=\s*if\s*\(routeSession\.usesProxy\)\s*\{\s*null\s*\}"""
+        app("eu/kanade/presentation/webview/WebViewScreenContent.kt") shouldContainSource
+            """if\s*\(webViewSession\?\.usesProxy\s*==\s*false\)\s*\{"""
     }
 
     private fun functionBody(source: String, signature: String): String {

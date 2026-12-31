@@ -281,7 +281,9 @@ class VpnTargetsAndClientsWiringTest {
             File("../core/dictionary/src/main/java/mihon/core/dictionary/audio"),
             File("../core/ocr/src/main/java/mihon/core/ocr"),
         )
-        val banned = Regex("""bindProcessToNetwork|ProxySelector""")
+        // Upstream's direct-flow WebViewProxy reads the system ProxySelector (getDefault only);
+        // mutating the process-wide default remains forbidden, as does any binding call.
+        val banned = Regex("""bindProcessToNetwork|ProxySelector\s*\.\s*setDefault""")
         for (root in roots) {
             check(root.exists()) { "missing egress root: ${root.path}" }
             val files = if (root.isDirectory) {
