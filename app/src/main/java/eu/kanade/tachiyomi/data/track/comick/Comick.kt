@@ -12,7 +12,6 @@ import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import kotlinx.serialization.json.Json
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.injectLazy
-import kotlin.time.Clock
 import tachiyomi.domain.track.model.Track as DomainTrack
 
 class Comick(id: Long) : BaseTracker(id, "Comick"), DeletableTracker {
@@ -61,9 +60,6 @@ class Comick(id: Long) : BaseTracker(id, "Comick"), DeletableTracker {
     ): Track {
         if (track.status != COMPLETED && track.status != READING && didReadChapter) {
             track.status = READING
-            if (track.last_chapter_read == 1.0) {
-                track.started_reading_date = Clock.System.now().toEpochMilliseconds()
-            }
         }
 
         return api.updateLibManga(track)

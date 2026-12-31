@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
+import tachiyomi.domain.track.model.TrackDate
+import kotlin.time.Instant
 import tachiyomi.domain.track.model.Track as DomainTrack
 
 interface Tracker {
@@ -22,6 +24,10 @@ interface Tracker {
 
     // Application and remote support for reading dates
     val supportsReadingDates: Boolean
+
+    val keepsTimeOfReadingDates: Boolean
+
+    fun toTrackDate(instant: Instant): TrackDate
 
     val supportsPrivateTracking: Boolean
 
@@ -89,9 +95,9 @@ interface Tracker {
 
     suspend fun setRemoteScore(track: Track, scoreString: String)
 
-    suspend fun setRemoteStartDate(track: Track, epochMillis: Long)
+    suspend fun setRemoteStartDate(track: Track, date: TrackDate?)
 
-    suspend fun setRemoteFinishDate(track: Track, epochMillis: Long)
+    suspend fun setRemoteFinishDate(track: Track, date: TrackDate?)
 
     suspend fun setRemotePrivate(track: Track, private: Boolean)
 

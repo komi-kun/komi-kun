@@ -46,6 +46,7 @@ import com.kevinnzou.web.WebViewState
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.WarningBanner
+import eu.kanade.tachiyomi.network.WebViewProxy
 import eu.kanade.tachiyomi.util.system.getHtml
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
@@ -165,6 +166,15 @@ fun WebViewScreenContent(
     }
     // KUN <--
 
+    // KMK -->
+    // A Cloudflare clearance only works from the address it was earned from, so the WebView has to use OkHttp's
+    var isProxyReady by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val proxy = WebViewProxy.acquire { isProxyReady = true }
+        onDispose { proxy.close() }
+    }
+    // KMK <--
+
     // KUN -->
     // Option C: the client is keyed to the held session and swallows navigation when it is
     // absent or no longer valid.
@@ -231,6 +241,10 @@ fun WebViewScreenContent(
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // KMK -->
+                // The WebView outlives the screen, and navigating up then would close the screen the user is on now
+                if (!isActive) return true
+                // KMK <--
                 // KMK -->
                 // The WebViews of popup windows stay alive with this client and share the renderer, so each one
                 // reports its death; close the screen only once
@@ -414,6 +428,11 @@ fun WebViewScreenContent(
             }
         },
     ) { contentPadding ->
+        // KMK -->
+        // The first page has to load through the proxy too
+        if (!isProxyReady) return@Scaffold
+        // KMK <--
+
         // KUN -->
         // In-app VPN Option C: no WebView composable is created while the session is loading or
         // blocked; the retained WebViews were swept/destroyed above, and navigation is also

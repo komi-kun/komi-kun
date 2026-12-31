@@ -35,6 +35,7 @@ import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.PruneCategoryReferences
@@ -134,37 +135,41 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
 
         return try {
             // KUN -->
-            val outcome = SyncManager(
-                context = context,
-                syncRepository = syncRepository,
-                chapterRepository = chapterRepository,
-                historyRepository = historyRepository,
-                categoryRepository = categoryRepository,
-                // KUN -->
-                mangaRepository = mangaRepository,
-                // KUN <--
-                syncPreferences = syncPreferences,
-                getCategories = getCategories,
-                // KUN -->
-                pruneCategoryReferences = pruneCategoryReferences,
-                downloadManager = downloadManager,
-                sourceManager = sourceManager,
-                savedSearchRepository = savedSearchRepository,
-                sourceCategoryRepository = sourceCategoryRepository,
-                pendingTombstones = pendingTombstones,
-                chapterActions = chapterActions,
-                // KUN <--
-                backupCreatorFactory = backupCreatorFactory,
-                notifier = notifier,
-                restorer = mangaRestorer,
-                json = graph.json,
-            ).syncData(
-                // KUN -->
-                forceFull = inputData.forceFullRequested(),
-                forcePush = inputData.forcePushRequested(),
-                // KUN <--
-            )
-            // KUN -->
+            // A CoroutineWorker runs doWork on Dispatchers.Default, but a full-library sync stages
+            // hundreds of megabytes through disk-backed files: the sync itself runs on the IO
+            // dispatcher, so its file I/O does not block the CPU pool.
+            val outcome = withIOContext {
+                SyncManager(
+                    context = context,
+                    syncRepository = syncRepository,
+                    chapterRepository = chapterRepository,
+                    historyRepository = historyRepository,
+                    categoryRepository = categoryRepository,
+                    // KUN -->
+                    mangaRepository = mangaRepository,
+                    // KUN <--
+                    syncPreferences = syncPreferences,
+                    getCategories = getCategories,
+                    // KUN -->
+                    pruneCategoryReferences = pruneCategoryReferences,
+                    downloadManager = downloadManager,
+                    sourceManager = sourceManager,
+                    savedSearchRepository = savedSearchRepository,
+                    sourceCategoryRepository = sourceCategoryRepository,
+                    pendingTombstones = pendingTombstones,
+                    chapterActions = chapterActions,
+                    // KUN <--
+                    backupCreatorFactory = backupCreatorFactory,
+                    notifier = notifier,
+                    restorer = mangaRestorer,
+                    json = graph.json,
+                ).syncData(
+                    // KUN -->
+                    forceFull = inputData.forceFullRequested(),
+                    forcePush = inputData.forcePushRequested(),
+                    // KUN <--
+                )
+            }
             // A connectivity failure is retried by WorkManager (bounded); anything else is left for
             // the next scheduled run, as before.
             resultOf(outcome, automatic)

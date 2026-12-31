@@ -42,6 +42,17 @@ data class Download(
     @Transient
     @Volatile
     var postProcessing: Boolean = false
+
+    /**
+     * The order this download was persisted with by [DownloadStore][eu.kanade.tachiyomi.data.download.DownloadStore]
+     * (`addAll`/`restore`). Restored entries keep the previous process's order, so merging them into
+     * the live queue sorts by this instead of blindly appending, keeping live and persisted order
+     * identical after a concurrent `queueChapters`. [Int.MAX_VALUE] when unknown (stable sort puts
+     * it at the end).
+     */
+    @Transient
+    @Volatile
+    internal var persistedOrder: Int = Int.MAX_VALUE
     // KUN <--
 
     @Transient

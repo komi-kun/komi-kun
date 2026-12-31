@@ -2,8 +2,11 @@ package tachiyomi.data
 
 import app.cash.sqldelight.ColumnAdapter
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import mihon.core.common.extensions.JsonObjectEmpty
+import mihon.core.common.extensions.JsonObjectEmptyBytes
 import mihon.core.common.extensions.toByteArray
 import mihon.core.common.extensions.toJsonObject
 import tachiyomi.domain.chapter.model.ChapterStats
@@ -15,6 +18,7 @@ import tachiyomi.domain.manga.model.MangaRating
 import tachiyomi.domain.manga.model.MangaStats
 import tachiyomi.domain.manga.model.MangaStatus
 import tachiyomi.domain.manga.model.MangaTracker
+import tachiyomi.domain.track.model.TrackDate
 import kotlin.time.Instant
 
 private val json = Json { ignoreUnknownKeys = true }
@@ -24,8 +28,21 @@ object InstantColumnAdapter : ColumnAdapter<Instant, Long> {
     override fun encode(value: Instant): Long = value.toEpochMilliseconds()
 }
 
+object LocalDateColumnAdapter : ColumnAdapter<LocalDate, Long> {
+    override fun decode(databaseValue: Long): LocalDate = LocalDate.fromEpochDays(databaseValue)
+    override fun encode(value: LocalDate): Long = value.toEpochDays()
+}
+
+object TrackDateColumnAdapter : ColumnAdapter<TrackDate, String> {
+    override fun decode(databaseValue: String): TrackDate = TrackDate.parse(databaseValue)
+    override fun encode(value: TrackDate): String = value.toString()
+}
+
 object StringListColumnAdapter : ColumnAdapter<List<String>, String> {
-    override fun decode(databaseValue: String): List<String> = if (databaseValue.isEmpty()) {
+    // KUN -->
+    // Empty lists are the overwhelmingly common value and their JSON is fixed, so skip the parse.
+    // KUN <--
+    override fun decode(databaseValue: String): List<String> = if (databaseValue.isEmpty() || databaseValue == "[]") {
         emptyList()
     } else {
         json.decodeFromString(databaseValue)
@@ -53,31 +70,61 @@ object MangaStatusColumnAdapter : ColumnAdapter<MangaStatus, Long> {
 }
 
 object ExternalLinksColumnAdapter : ColumnAdapter<List<ExternalLink>, String> {
-    override fun decode(databaseValue: String): List<ExternalLink> = json.decodeFromString(databaseValue)
+    // KUN -->
+    override fun decode(databaseValue: String): List<ExternalLink> = if (databaseValue == "[]") {
+        emptyList()
+    } else {
+        json.decodeFromString(databaseValue)
+    }
+    // KUN <--
     override fun encode(value: List<ExternalLink>): String = json.encodeToString(value)
 }
 
 object ExtraInfoColumnAdapter : ColumnAdapter<List<ExtraInfo>, String> {
-    override fun decode(databaseValue: String): List<ExtraInfo> = json.decodeFromString(databaseValue)
+    // KUN -->
+    override fun decode(databaseValue: String): List<ExtraInfo> = if (databaseValue == "[]") {
+        emptyList()
+    } else {
+        json.decodeFromString(databaseValue)
+    }
+    // KUN <--
     override fun encode(value: List<ExtraInfo>): String = json.encodeToString(value)
 }
 
 object MangaTrackersColumnAdapter : ColumnAdapter<Map<MangaTracker, String>, String> {
+    // KUN -->
     override fun decode(databaseValue: String): Map<MangaTracker, String> =
-        json.decodeFromString<Map<String, String>>(databaseValue)
-            .mapNotNull { (key, id) -> MangaTracker.fromKey(key)?.let { it to id } }
-            .toMap()
+        if (databaseValue == "{}") {
+            emptyMap()
+        } else {
+            json.decodeFromString<Map<String, String>>(databaseValue)
+                .mapNotNull { (key, id) -> MangaTracker.fromKey(key)?.let { it to id } }
+                .toMap()
+        }
+    // KUN <--
 
     override fun encode(value: Map<MangaTracker, String>): String = json.encodeToString(value.mapKeys { it.key.key })
 }
 
 object MangaStatsColumnAdapter : ColumnAdapter<MangaStats, String> {
-    override fun decode(databaseValue: String): MangaStats = json.decodeFromString(databaseValue)
+    // KUN -->
+    override fun decode(databaseValue: String): MangaStats = if (databaseValue == "{}") {
+        MangaStats()
+    } else {
+        json.decodeFromString(databaseValue)
+    }
+    // KUN <--
     override fun encode(value: MangaStats): String = json.encodeToString(value)
 }
 
 object ChapterStatsColumnAdapter : ColumnAdapter<ChapterStats, String> {
-    override fun decode(databaseValue: String): ChapterStats = json.decodeFromString(databaseValue)
+    // KUN -->
+    override fun decode(databaseValue: String): ChapterStats = if (databaseValue == "{}") {
+        ChapterStats()
+    } else {
+        json.decodeFromString(databaseValue)
+    }
+    // KUN <--
     override fun encode(value: ChapterStats): String = json.encodeToString(value)
 }
 
@@ -92,7 +139,13 @@ object ChapterThumbnailColumnAdapter : ColumnAdapter<ChapterThumbnail, String> {
 }
 
 object MemoColumnAdapter : ColumnAdapter<JsonObject, ByteArray> {
-    override fun decode(databaseValue: ByteArray): JsonObject = databaseValue.toJsonObject()
+    // KUN -->
+    override fun decode(databaseValue: ByteArray): JsonObject = if (databaseValue.contentEquals(JsonObjectEmptyBytes)) {
+        JsonObjectEmpty
+    } else {
+        databaseValue.toJsonObject()
+    }
+    // KUN <--
     override fun encode(value: JsonObject): ByteArray = value.toByteArray()
 }
 

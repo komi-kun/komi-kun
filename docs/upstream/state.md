@@ -6,14 +6,14 @@ history: update it when the position or the outstanding item changes, and keep
 
 ## 1. Position
 
-Verified against the remotes on **2026-12-17** (each head recorded as of that date):
+Verified against the remotes on **2026-12-30** (each head recorded as of that date):
 
 | Ref | Commit | Committer date |
 |---|---|---|
-| fork `master` | `2d0595bff8` (contains the 2026-11 sync `34ad08dc14` and the 2026-12 sync #120–#123) | 2026-12-09 |
-| `mihon/main` | `e432937015` | 2026-12-16 |
-| `tachiyomiSY/master` | `17fc66c7b8` | 2026-12-16 |
-| `komikku/master` | `d8119342ea` | 2026-12-11 |
+| fork `master` | `bf877d6461` (contains #120–#124, plus #125–#132) | 2026-12-24 |
+| `mihon/main` | `762f71d4db` | 2026-12-30 |
+| `tachiyomiSY/master` | `0f979d59a5` | 2026-12-18 |
+| `komikku/master` | `1c6d17b6fa` | 2026-12-28 |
 
 **The 2026-11 sync has landed.** `chore/upstream-sync-2026-11` was **squash-merged** into `master` as
 `34ad08dc14` ("chore: forward the upstream chain and port Navigation 3 (#116)", 2026-11-29), on top of
@@ -29,8 +29,11 @@ and komikku `15610e67e4` → `a4e8a62831`. Same-day follow-ups on `master` were 
 `d5a3d8585a` (immersion deps sync) and PR #123 `2d0595bff8` (SY metadata→memo `dc7fe8dedb` as `O`,
 migration `71.sqm`).
 
-The open work is the branch `chore/upstream-sync-2026-12b`, based on `master` `2d0595bff8` (§2.3).
-`cherrypick_log.md` is generated with `--target chore/upstream-sync-2026-12b` for this branch: the
+**The 2026-12b sync has landed.** `chore/upstream-sync-2026-12b` was **squash-merged** into `master` as
+`46676d973c` ("chore: upstream sync 2026-12b (#124)", 2026-12-17).
+
+The open work is the branch `chore/upstream-sync-2026-12c`, based on `master` `bf877d6461` (§2.4).
+`cherrypick_log.md` is generated with `--target chore/upstream-sync-2026-12c` for this branch: the
 window is not in `master` yet, so the script cannot see the picks against `master`, while on the branch
 its `hash of` detector sees the picks whose commits carry the `(cherry picked from commit <sha>)`
 trailer. `in history as mihon` cannot fire either way, because `mihon/main` is not an ancestor of
@@ -153,6 +156,45 @@ new row is `?` or blank, and there are no substantive deferrals.
   adapted to the fork's `MangaCoverFetcher`; the failing-extension `Throwable` handling is adapted
   across the fork ViewModels; the komikku state-based text fields / `SliderState` page preview changes
   are picked as `91f2daaccf` (with `47b79514bc`) and `20c7af75dd`.
+
+### 2.4 The 2026-12c window — `chore/upstream-sync-2026-12c`
+
+Based on `master` `bf877d6461`: **90 new upstream rows** (mihon 38, tachiyomiSY 12, komikku 40;
+1 Renovate commit `7404278940` excluded by identity filter). All new rows carry an
+`AI checked 2026-12-30` note or auto-detected `O` status:
+
+- **mihon (38):** 36 ported (including Weblate `#4408` union-resolved with 0 lost keys,
+  `kotlinx-datetime` 0.9.1 with `acd97b6d72` folded in directly via `TimeZoneContext.System.currentTimeZone()`,
+  `TrackDate` reading dates, `nextUpdate` `LocalDate`, `ComicInfo` source metadata, tracker ID lookup,
+  Hikka/MAL/MangaBaka/Kitsu/Anilist updates, migration/duplicate alt-titles, `okio` 3.19.0,
+  `kotest-assertions` 6.3.0, `activity-compose` 1.13.1, `androidx-webkit` 1.18.0, `image-decoder` 19,
+  `webgpuviewer` `ocr-accessors-4` on upstream tag `61`, and GitHub Actions v6.5.0/v3.1.1), 1 `X`
+  (`b4d94e8a09`, fork does not pin `androidx.core:core` separately), 1 `?` deferred (`ee45b2efdb`,
+  fork already has sync-aware chapter restore and the `NOT EXISTS` excluded-scanlator short-circuit
+  in `chapter.sq:118-120`, and still uses `Chapter.copyFrom`).
+- **tachiyomiSY (12):** 11 ported (FavoriteSync, `EHentaiUpdateHelper` perf, `ImageDecoder` EHentai
+  thumbnails, unclosed OkHttp response, iterative `EHentai.getPageList`, data saver rewrite + Imagor
+  + 1%–9% quality, MergedSource thumbnails & page previews, invalid EHentai cookies, custom manga info
+  migration), 1 `?` deferred (`4076cba5d4`, 62 conflict blocks across 12 MangaDex files vs already-ported
+  Komikku MangaDex delegation fixes — needs a dedicated PR).
+- **komikku (40):** 20 ported (including `GoogleDriveSyncService` name-only/modifiedTime, `WebViewProxy`
+  and Cloudflare fixes, `DiscordLoginScreen` Nav3 renderer-gone guard, non-Chrome/iOS/CrOS client hints
+  merged with Mihon `f6e7317777`, incognito merged entries, logging/export/local-source fixes, `UniFile`
+  `1f4cfeb6f2` cherry-picking `komikku-app/UniFile` #1–#3, Weblate `#2136` union-resolved with 0 lost
+  keys), 4 already present (`dfe898ffb3`, `b70e394a6e`, `3ec545b9b5`, `96011a9120`), 14 `X`
+  (`069a7e98ae`, `0429094e74` — clearing `favorite_modified_at` would break removal sync per §6 —
+  `1cda457c90`, `31dec0f68d`, `1c6d17b6fa`, and the 9 Discord commits `4ad29ead71`..`e1120b494f`
+  marked out of scope), 2 `?` deferred (`5322fabdee` — already handled by `RestoreRepositoryImpl.kt:402-409`,
+  `453f06e76f`).
+- **SQLDelight migrations:** **78** (`TrackDate` reading dates — Mihon `23.sqm` renumbered, preserving
+  the fork's 3 `KUN` version-bump triggers on `manga_track`), **79** (`state_chapter_next_update` as day —
+  Mihon `24.sqm` renumbered).
+- **Backup protobuf:** `BackupManga.nextUpdate` = `@ProtoNumber(128)` (`LocalDate?`; legacy `113`
+  commented out); `BackupTracking.startDate`/`finishDate` = `@ProtoNumber(101)`/`(102)` (`TrackDate?`).
+- **Dependency forks:** `komi-kun/UniFile` `main` updated to `1f4cfeb6f2` (`komikku-app/UniFile` #1–#3 + AGP 9 proguard fix);
+  `komi-kun/webgpuviewer` tagged `ocr-accessors-4` (`29f5435250`, upstream tag `61`) and vendored in
+  `maven/`; `komi-kun/hoshidicts` left at `067ca9d` (upstream's 2 new GCC 16 include commits are
+  already covered by our guard commit).
 
 ## 3. PR #80 — `chore/upstream-port-2026-10` (landed)
 

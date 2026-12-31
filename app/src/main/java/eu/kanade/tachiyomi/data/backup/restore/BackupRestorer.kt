@@ -27,7 +27,10 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.createFileInCacheDir
 import komikun.hitomi.HitomiIdentity
+import komikun.hitomi.HitomiIdentityFingerprint
+import komikun.hitomi.canonicalizeHitomiBackupManga
 import komikun.hitomi.coalesceHitomiBackupMangas
+import komikun.hitomi.hitomiIdentityFingerprint
 import komikun.titlefilter.TitleFilterPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,6 +43,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.format
+import kotlinx.datetime.format.char
+import kotlinx.datetime.toLocalDateTime
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
@@ -49,14 +58,14 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.sy.SYMR
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.BitSet
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalAtomicApi::class)
 @AssistedInject
@@ -76,7 +85,6 @@ class BackupRestorer(
     // KMK -->
     private val sourceManager: SourceManager,
     private val stubSourceRepository: StubSourceRepository,
-    // KMK <--
     // SY -->
     private val savedSearchRestorer: SavedSearchRestorer,
     private val feedRestorer: FeedRestorer,
@@ -96,7 +104,7 @@ class BackupRestorer(
 
     private var restoreAmount = 0
     private val restoreProgress = AtomicInt(0)
-    private val errors = CopyOnWriteArrayList<Pair<Date, String>>()
+    private val errors = CopyOnWriteArrayList<Pair<Instant, String>>()
 
     init {
         // SY -->
@@ -135,7 +143,7 @@ class BackupRestorer(
         this.replacesMangaCategories = restoreReplacesMangaCategories(isSync, options, replacesMangaCategories)
         this.savedSearchOrderComplete = savedSearchOrderComplete
         // KUN <--
-        val startTime = System.currentTimeMillis()
+        val startTime = TimeSource.Monotonic.markNow()
 
         restoreFromFile(uri, options)
 
@@ -148,12 +156,12 @@ class BackupRestorer(
             }
         }
 
-        val time = System.currentTimeMillis() - startTime
+        val duration = startTime.elapsedNow()
 
         val logFile = writeErrorLog()
 
         notifier.showRestoreComplete(
-            time,
+            duration,
             errors.size,
             logFile.parent,
             logFile.name,
@@ -254,6 +262,12 @@ class BackupRestorer(
                     restoreHistory = options.history,
                     restoreCustomInfo = options.customInfo,
                     categoriesRestoreJob = categoriesRestoreJob,
+                    duplicateHitomiFingerprints = metadata.hitomiDuplicateFingerprints,
+                    // Tests/older decoders that only provide the duplicate count still coalesce by
+                    // falling back to buffering every Hitomi entry; the real decoder always names
+                    // the duplicate identities so unique entries stream.
+                    bufferAllHitomi = metadata.hitomiDuplicates > 0 &&
+                        metadata.hitomiDuplicateFingerprints.isEmpty(),
                 )
                 // KUN <--
                 // SY <--
@@ -348,6 +362,8 @@ class BackupRestorer(
         restoreTracking: Boolean,
         restoreHistory: Boolean,
         restoreCustomInfo: Boolean,
+        duplicateHitomiFingerprints: Set<HitomiIdentityFingerprint>,
+        bufferAllHitomi: Boolean,
         // KUN <--
         // SY -->
         categoriesRestoreJob: Job? = null,
@@ -359,24 +375,32 @@ class BackupRestorer(
 
         // New entries go first, and a merged entry goes last because it resolves its references
         // KUN -->
-        // against entries that must already be in the database. Only Hitomi entries need cross-chunk
-        // coalescing, so only those are buffered; every other entry streams through the original
-        // three-pass order without materializing the whole library in memory. A canonical/legacy
-        // Hitomi duplicate split across chunks is merged before chunking, and the complete chapter
-        // list flag ensures a stale duplicate cannot resurrect a tombstoned chapter.
+        // against entries that must already be in the database. Only Hitomi entries whose
+        // identity actually has duplicates are buffered for cross-chunk coalescing; every other
+        // entry (including unique Hitomi entries, canonicalized immediately) streams through the
+        // original three-pass order without materializing the whole library in memory. A
+        // canonical/legacy Hitomi duplicate split across chunks is merged before chunking, and the
+        // complete chapter list flag ensures a stale duplicate cannot resurrect a tombstoned chapter.
         // KUN <--
         val isExisting = mangaRestorer.getExistingMatcher()
         val existingIndices = BitSet()
         val deferredIndices = BitSet()
         // KUN -->
         val completeChapterList = removeMissingChaptersBefore != null
-        val hitomiEntries = mutableListOf<BackupManga>()
+        val duplicateHitomiEntries = mutableListOf<BackupManga>()
         val backupMangas = flow {
             suspend fun emitHitomiOrStream(manga: BackupManga) {
-                if (HitomiIdentity.isHitomiSourceId(manga.source)) {
-                    hitomiEntries += manga
-                } else {
+                if (!HitomiIdentity.isHitomiSourceId(manga.source)) {
                     emit(manga)
+                    return
+                }
+                val needsCoalescing = bufferAllHitomi ||
+                    hitomiIdentityFingerprint(manga.source, manga.url) in duplicateHitomiFingerprints
+                if (needsCoalescing) {
+                    duplicateHitomiEntries += manga
+                } else {
+                    // Unique identity: canonicalize via the singleton fast path and emit now.
+                    emit(canonicalizeHitomiBackupManga(manga))
                 }
             }
             backupDecoder.decodeEntries(uri).withIndex().collect { (index, manga) ->
@@ -391,14 +415,15 @@ class BackupRestorer(
             backupDecoder.decodeEntries(uri, existingIndices::get).collect { manga ->
                 emitHitomiOrStream(manga)
             }
-            if (hitomiEntries.isNotEmpty()) {
+            if (duplicateHitomiEntries.isNotEmpty()) {
                 val coalesced = coalesceHitomiBackupMangas(
-                    hitomiEntries,
+                    duplicateHitomiEntries,
                     completeChapterList = completeChapterList,
                 )
                 // The duplicate count was already applied to `restoreAmount` from the metadata
                 // pass, so the denominator is correct before this chunk is emitted.
                 coalesced.forEach { emit(it) }
+                duplicateHitomiEntries.clear()
             }
             backupDecoder.decodeEntries(uri, deferredIndices::get).collect { emit(it) }
         }
@@ -450,7 +475,7 @@ class BackupRestorer(
                         } catch (e: Exception) {
                             ensureActive()
                             val sourceName = sourceMapping[it.source] ?: it.source.toString()
-                            errors.add(Date() to "${it.title} [$sourceName]: ${e.message}")
+                            errors.add(Clock.System.now() to "${it.title} [$sourceName]: ${e.message}")
                         }
 
                         restoreProgress.incrementAndFetch()
@@ -538,7 +563,7 @@ class BackupRestorer(
                     try {
                         extensionStoreRestorer(it)
                     } catch (e: Exception) {
-                        errors.add(Date() to "Error adding extension store: ${it.name} : ${e.message}")
+                        errors.add(Clock.System.now() to "Error adding extension store: ${it.name} : ${e.message}")
                     }
 
                     restoreProgress.incrementAndFetch()
@@ -561,11 +586,12 @@ class BackupRestorer(
         try {
             if (errors.isNotEmpty()) {
                 val file = context.createFileInCacheDir("komikku_restore_error.txt")
-                val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+                val timeZone = TimeZoneContext.System.currentTimeZone()
 
                 file.bufferedWriter().use { out ->
-                    errors.forEach { (date, message) ->
-                        out.write("[${sdf.format(date)}] $message\n")
+                    errors.forEach { (time, message) ->
+                        val date = time.toLocalDateTime(timeZone).format(ERROR_DATE_FORMAT)
+                        out.write("[$date] $message\n")
                     }
                 }
                 return file
@@ -581,3 +607,15 @@ class BackupRestorer(
 internal fun restoreReplacesMangaCategories(isSync: Boolean, options: RestoreOptions, requested: Boolean): Boolean =
     isSync && options.categories && requested
 // KUN <--
+
+private val ERROR_DATE_FORMAT = LocalDateTime.Format {
+    date(LocalDate.Formats.ISO)
+    char(' ')
+    hour()
+    char(':')
+    minute()
+    char(':')
+    second()
+    char('.')
+    secondFraction(3)
+}

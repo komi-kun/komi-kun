@@ -118,11 +118,11 @@ import exh.eh.EHentaiUpdateWorker
 import exh.log.DebugModeOverlay
 import exh.source.ExhPreferences
 import komikun.download.FilteredDownloadCleanupWorker
+import komikun.migration.AppMigrationGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -137,7 +137,6 @@ import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
-import mihon.core.migration.Migrator
 import mihon.core.migration.Migrator.scope
 import mihon.core.navigation.AssistContentManager
 import mihon.core.navigation.BrowseSourceRoute
@@ -192,6 +191,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.time.TimeSource
@@ -227,12 +227,12 @@ class MainActivity : BaseActivity() {
 
     @Inject private lateinit var databaseRepository: DatabaseRepository
 
-    private val isAppMigrating = MutableStateFlow(Migrator.isRunning)
-
     // KUN -->
-    // Komikku reads the migration result for the "What's new" dialog; it is written by the migration
-    // coroutine below before `isAppMigrating` flips so the gated composition always sees the final value.
-    private var didMigration = false
+    // Komikku reads the migration result for the "What's new" dialog; the gate writes it before
+    // `isMigrating` flips so the gated composition always sees the final value, and always clears
+    // the flag even when the await fails or the Activity is recreated.
+    private val appMigrationGate = AppMigrationGate()
+    private val isAppMigrating = appMigrationGate.isMigrating
     // KUN <--
 
     @Inject private lateinit var getIncognitoState: GetIncognitoState
@@ -297,15 +297,21 @@ class MainActivity : BaseActivity() {
         lifecycleScope.launch {
             // KUN -->
             // Keep the migration result while letting the app draw the migrating screen instead of
-            // blocking the main thread; set it before releasing the screen below.
-            didMigration = if (isLaunch) Migrator.awaitAndRelease() else false
+            // blocking the main thread. The gate awaits the app-scoped migration result (releasing
+            // it once this Activity saw it), logs failures and always resets the migrating flag;
+            // a recreated Activity awaits the same in-flight result instead of dropping the screen.
+            appMigrationGate.await(isLaunch)
             // KUN <--
-            isAppMigrating.value = false
         }
 
+        // KUN -->
         // Uncaught on purpose: a failed database migration otherwise leaves the migrating screen up for good,
-        // while the crash screen tells what went wrong and lets the logs be shared
+        // while the crash screen tells what went wrong and lets the logs be shared. The open itself runs on
+        // the app scope in DatabaseRepositoryImpl, so a recreated Activity awaits the same attempt and a
+        // failure clears the migrating flag before surfacing here; there is no automatic retry — a later
+        // awaitOpen() call starts a new attempt.
         lifecycleScope.launch { databaseRepository.awaitOpen() }
+        // KUN <--
 
         // Do not let the launcher create a new activity http://stackoverflow.com/questions/16283079
         if (!isTaskRoot) {
@@ -568,8 +574,10 @@ class MainActivity : BaseActivity() {
             var showChangelog by remember {
                 mutableStateOf(
                     // KMK -->
-                    (isReleaseBuildType && didMigration) ||
+                    // KUN -->
+                    (isReleaseBuildType && appMigrationGate.didMigration) ||
                         (isNightlyBuildType && previewCurrentVersion > previewLastVersion.get()),
+                    // KUN <--
                     // KMK <--
                 )
             }
@@ -614,9 +622,9 @@ class MainActivity : BaseActivity() {
             // SY <--
         }
 
-        val startTime = System.currentTimeMillis()
+        val startTime = TimeSource.Monotonic.markNow()
         splashScreen?.setKeepOnScreenCondition {
-            val elapsed = System.currentTimeMillis() - startTime
+            val elapsed = startTime.elapsedNow()
             elapsed <= SPLASH_MIN_DURATION || (!ready && elapsed <= SPLASH_MAX_DURATION)
         }
         setSplashScreenExitAnimation(splashScreen)
@@ -633,6 +641,19 @@ class MainActivity : BaseActivity() {
     }
     // KMK <--
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Setting the attributes again after the window is added clears
+        // PRIVATE_FLAG_APP_PROGRESS_GENERATION_ALLOWED. Android sets it on every activity window to
+        // tell SystemUI that the app works out back gesture progress from its own touches, so
+        // SystemUI sends none.
+        //
+        // On ColorOS 17 the app can't do that. ColorOS keeps touches at the screen edges for its
+        // own gesture detection, so neither side produces any progress and the predictive back
+        // animation doesn't follow the finger. With the flag gone, SystemUI tracks the finger and
+        // sends the progress itself.
+        window.attributes = window.attributes
+    }
     override fun onProvideAssistContent(outContent: AssistContent) {
         super.onProvideAssistContent(outContent)
         val navigator = navigator ?: return
@@ -1074,8 +1095,8 @@ class MainActivity : BaseActivity() {
 }
 
 // Splash screen
-private const val SPLASH_MIN_DURATION = 500 // ms
-private const val SPLASH_MAX_DURATION = 5000 // ms
+private val SPLASH_MIN_DURATION = 500.milliseconds
+private val SPLASH_MAX_DURATION = 5.seconds
 private const val SPLASH_EXIT_ANIM_DURATION = 400L // ms
 
 // KUN -->

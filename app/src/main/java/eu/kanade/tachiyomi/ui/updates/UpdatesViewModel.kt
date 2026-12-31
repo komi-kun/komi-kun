@@ -33,7 +33,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -48,7 +47,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.datetime.DateTimeUnit
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
@@ -186,7 +185,7 @@ class UpdatesViewModel(
             .flatMapLatest {
                 getUpdates.subscribe(
                     // Set date limit for recent chapters
-                    Clock.System.now().minus(3, DateTimeUnit.MONTH, TimeZone.currentSystemDefault()),
+                    Clock.System.now().minus(3, DateTimeUnit.MONTH, TimeZoneContext.System.currentTimeZone()),
                     unread = it.filterUnread.toBooleanOrNull(),
                     started = it.filterStarted.toBooleanOrNull(),
                     bookmarked = it.filterBookmarked.toBooleanOrNull(),
@@ -223,7 +222,12 @@ class UpdatesViewModel(
             _events.send(Event.InternalError)
         }
         .flowOn(Dispatchers.IO)
-        .stateIn(viewModelScope + subscriberGate, SharingStarted.Eagerly, null)
+        // KUN -->
+        // Stop the updates queries after the outer `state` gate's 5s grace period; this inner gate
+        // stops immediately once the outer state lets go so the timeout is not paid twice. The last
+        // list stays replayed for instant tab return.
+        .stateIn(viewModelScope + subscriberGate, subscriberGate.whileSubscribed(0.seconds), null)
+    // KUN <--
 
     val state: StateFlow<State> = combine(
         combine(
@@ -470,7 +474,7 @@ class UpdatesViewModel(
         // KMK -->
         if (isGroup && !isExpanded) {
             val selectedItemDate = item.update.dateFetch.toLocalDate()
-            val zone = TimeZone.currentSystemDefault()
+            val zone = TimeZoneContext.System.currentTimeZone()
             val dayStart = selectedItemDate.atStartOfDayIn(zone)
             val dayEnd = selectedItemDate.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone)
 

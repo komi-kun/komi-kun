@@ -131,6 +131,8 @@ class EHConfigurator(
             slot.toString(),
             1,
         )
+        val setCookies = response.headers.toMultimap()["Set-Cookie"].orEmpty()
+        response.close()
 
         // Build new profile
         val form = EhUConfigBuilder(exhPreferences).build(hathPerks)
@@ -141,18 +143,18 @@ class EHConfigurator(
                 .url(source.uconfigUrl)
                 .post(form)
                 .build(),
-        ).awaitSuccess()
+        ).awaitSuccess().close()
 
         // Persist slot + sk
         source.spPref().set(slot)
 
-        val keyCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val keyCookie = setCookies.find {
             it.startsWith("sk=")
         }?.removePrefix("sk=")?.substringBefore(';')
-        val sessionCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val sessionCookie = setCookies.find {
             it.startsWith("s=")
         }?.removePrefix("s=")?.substringBefore(';')
-        val hathPerksCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val hathPerksCookie = setCookies.find {
             it.startsWith("hath_perks=")
         }?.removePrefix("hath_perks=")?.substringBefore(';')
 

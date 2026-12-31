@@ -55,8 +55,10 @@ import tachiyomi.domain.storage.service.StorageManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * Cache where we dump the downloads directory from the filesystem. This class is needed because
@@ -78,25 +80,26 @@ class DownloadCache(
     // KMK <--
 ) {
 
-    private val _changes: Channel<Unit> = Channel(Channel.UNLIMITED)
-    val changes = _changes.receiveAsFlow()
-        .onStart { emit(Unit) }
-        .shareIn(scope, SharingStarted.Lazily, 1)
+    // KUN -->
+    // Coalesce download notifications: awaiters are level-triggered (each recomputes the current index),
+    // so one pending invalidation is enough even when notifications arrive faster than recomputes finish.
+    private val invalidations = DownloadCacheInvalidations(scope)
+    val changes = invalidations.changes
+    // KUN <--
 
     /**
      * The interval after which this cache should be invalidated. 1 hour shouldn't cause major
      * issues, as the cache is only used for UI feedback.
      */
-    private val renewInterval // = 1.hours.inWholeMilliseconds
+    private val renewInterval // = 1.hours
         // KMK -->
-        get() = downloadPreferences.downloadCacheRenewInterval.get()
-            .hours.inWholeMilliseconds
+        get() = downloadPreferences.downloadCacheRenewInterval.get().hours
     // KMK <--
 
     /**
-     * The last time the cache was refreshed.
+     * The last time the cache was refreshed, or null when it has to be.
      */
-    private var lastRenew = 0L
+    private var lastRenew: Instant? = null
     private var renewalJob: Job? = null
     private val initJob: Job
 
@@ -156,7 +159,7 @@ class DownloadCache(
                         }
                         // KMK <--
                         rootDownloadsDir = diskCache
-                        lastRenew = System.currentTimeMillis()
+                        lastRenew = Clock.System.now()
                         // KUN -->
                         // Loaded from disk, so the lookups above have real data from here on.
                         indexBuilt = true
@@ -498,11 +501,11 @@ class DownloadCache(
     }
 
     fun invalidateCache() {
-        lastRenew = 0L
+        lastRenew = null
         renewalJob?.cancel()
         renewCache(
             // KMK -->
-            renewInterval = 0L,
+            renewInterval = 0.hours,
             // KMK <--
             deleteDiskCache = true,
         )
@@ -510,11 +513,11 @@ class DownloadCache(
 
     // KMK -->
     fun cleanInvalidDownloads() {
-        lastRenew = 0L
+        lastRenew = null
         renewalJob?.cancel()
         renewCache(
             // KMK -->
-            renewInterval = 0L,
+            renewInterval = 0.hours,
             // KMK <--
             deleteDiskCache = true,
         )
@@ -526,14 +529,15 @@ class DownloadCache(
      */
     private fun renewCache(
         // KMK -->
-        renewInterval: Long = this.renewInterval,
+        renewInterval: kotlin.time.Duration = this.renewInterval,
         // KMK <--
         deleteDiskCache: Boolean = false,
     ) {
         // Avoid renewing cache if in the process nor too often
-        if (lastRenew + renewInterval >= System.currentTimeMillis() ||
+        val isRecent = lastRenew?.let { it + renewInterval >= Clock.System.now() } ?: false
+        if (isRecent ||
             // KMK -->
-            renewInterval < 0L ||
+            renewInterval.isNegative() ||
             // KMK <--
             renewalJob?.isActive == true
         ) {
@@ -545,7 +549,7 @@ class DownloadCache(
             initJob.join()
             if (deleteDiskCache) diskCacheFile.delete()
 
-            if (lastRenew == 0L) {
+            if (lastRenew == null) {
                 _isInitializing.emit(true)
             }
 
@@ -613,7 +617,7 @@ class DownloadCache(
                     logcat(LogPriority.ERROR, exception) { "DownloadCache: failed to create cache" }
                 }
                 // A cancelled renewal (e.g. from invalidateCache) must not hold off the one replacing it
-                if (exception !is CancellationException) lastRenew = System.currentTimeMillis()
+                if (exception !is CancellationException) lastRenew = Clock.System.now()
                 notifyChanges()
             }
         }
@@ -629,7 +633,9 @@ class DownloadCache(
     }
 
     private fun notifyChanges() {
-        _changes.trySend(Unit)
+        // KUN -->
+        invalidations.notifyChanges()
+        // KUN <--
         updateDiskCache()
     }
 
@@ -654,6 +660,28 @@ class DownloadCache(
         }
     }
 }
+
+// KUN -->
+/**
+ * Coalescing invalidation signal behind [DownloadCache.changes].
+ *
+ * The single conflated slot holds at most one pending invalidation: consumers only need to know that the
+ * index changed since their last read, so notifications arriving while a recompute is still running
+ * collapse into one and a burst can never grow an unbounded buffer. [changes] replays the latest
+ * invalidation (or the initial one) to late subscribers.
+ */
+internal class DownloadCacheInvalidations(scope: CoroutineScope) {
+    private val _changes = Channel<Unit>(Channel.CONFLATED)
+
+    val changes = _changes.receiveAsFlow()
+        .onStart { emit(Unit) }
+        .shareIn(scope, SharingStarted.Lazily, 1)
+
+    fun notifyChanges() {
+        _changes.trySend(Unit)
+    }
+}
+// KUN <--
 
 /**
  * Class to store the files under the root downloads directory.

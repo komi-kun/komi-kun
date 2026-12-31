@@ -14,20 +14,40 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import komikun.backup.copyForMutation
 import komikun.hitomi.coalesceHitomiBackupMangas
+import komikun.sync.BackupLimits
+import komikun.sync.StagedBackup
 import komikun.vpn.prefs.VpnPreferences
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+// KUN -->
 @Serializable
-data class SyncData(
+internal data class SyncData(
     val deviceId: String = "",
     val backup: Backup? = null,
+    /**
+     * The payload as a staged file (entries streamed one at a time), the streaming-shaped
+     * alternative to [backup]. A sync path that carries one never materializes the library: the
+     * file is read entry by entry, written back streaming and uploaded as raw bytes.
+     */
+    @Transient
+    val stagedBackup: StagedBackup? = null,
 )
+// KUN <--
 
 /**
  * Outcome of [SyncService.doSync].
@@ -36,7 +56,9 @@ data class SyncData(
  * @property changed false when the remote had nothing new for us and the restore can be skipped.
  * @property protocolV2 true when the server merged for us (SyncYomi protocol v2).
  */
-data class SyncResult(
+// KUN -->
+// internal so the internal StagedBackup can appear in these signatures
+internal data class SyncResult(
     val backup: Backup?,
     val changed: Boolean,
     val protocolV2: Boolean,
@@ -56,14 +78,29 @@ data class SyncResult(
      * may get past from one that will not (see [eu.kanade.tachiyomi.data.sync.SyncOutcome]).
      */
     val failure: Throwable? = null,
+    /**
+     * The payload as a staged file (entries streamed one at a time), the streaming-shaped
+     * alternative to [backup]: a success path returns either this or [backup], never an empty
+     * staged payload as "unchanged".
+     */
+    val stagedBackup: StagedBackup? = null,
+    /**
+     * True when there was no remote payload and this run only pushed the local one back, so the
+     * caller can skip the restore: nothing arrived from the remote to apply.
+     */
+    val localEcho: Boolean = false,
     // KUN <--
 )
+// KUN <--
 
-abstract class SyncService(
+// KUN -->
+// internal so the internal StagedBackup can appear in these signatures
+internal abstract class SyncService(
     val context: Context,
     val json: Json,
     val syncPreferences: SyncPreferences,
 ) {
+// KUN <--
     /**
      * @param full true when [syncData] carries the complete library rather than a delta.
      * @param itemsMode true when the server lists the client-defined items capability, so a source
@@ -212,6 +249,150 @@ abstract class SyncService(
         )
     }
 
+    // KUN -->
+    /** A fresh destination file in the system temp directory for a staged payload of this run. */
+    protected fun newStagedFile(prefix: String): File = File.createTempFile(prefix, ".proto")
+
+    /**
+     * The staged payload of [syncData]: its staged file when it carries one, else its in-memory
+     * [SyncData.backup] staged into a fresh temp file. Throws when it carries neither. A payload
+     * staged here is owned by the caller, which cleans it up when it is no longer needed.
+     */
+    protected fun stagedPayloadOf(syncData: SyncData): StagedBackup {
+        syncData.stagedBackup?.let { return it }
+        val backup = syncData.backup ?: throw IllegalStateException("Sync data carries no payload")
+        return StagedBackup.stageBackup(backup, newStagedFile("sync-staged"), ProtoBuf)
+    }
+
+    /**
+     * The streaming-shaped merge for the legacy local-merge services (SyncYomi v1, Google Drive,
+     * WebDAV): the same semantics as [mergeSyncData], but the local and remote manga entries are
+     * coalesced, indexed on disk and merged one entry at a time, so neither side's library is ever
+     * held in memory. The merged payload is staged at [destination]. A settings-only sync (neither
+     * library nor read entries) takes the remote list as-is without coalescing or indexing, so it
+     * does no full-library disk pass.
+     *
+     * The metadata lists go through [mergeSyncData] on metadata-only backups, so every metadata
+     * decision is the exact list-based one. The manga entries reproduce [mergeMangaLists]: each
+     * side is coalesced with [coalesceHitomiBackupMangas] semantics first, duplicate non-Hitomi
+     * keys keep the last value at the first occurrence's position (associateBy), and the output
+     * order is the local keys in their order followed by the remote-only keys in remote order.
+     *
+     * When the merge fails, [destination] is deleted — as is every temp file the merge created:
+     * the caller only uses a destination on success.
+     */
+    protected suspend fun mergeStagedSyncData(
+        localSyncData: SyncData,
+        remoteSyncData: SyncData,
+        destination: File,
+    ): SyncData {
+        // Every file this merge creates is tracked in a nullable var and released in the finally,
+        // so a failure at any step — including an OutOfMemoryError — leaks nothing. A tracker
+        // stays null for a caller-owned staged input, which the merge does not close.
+        var ownedLocalStaged: StagedBackup? = null
+        var ownedRemoteStaged: StagedBackup? = null
+        var ownedLocalCoalesced: StagedBackup? = null
+        var ownedRemoteCoalesced: StagedBackup? = null
+        var ownedLocalIndex: EntryIndex? = null
+        var ownedRemoteIndex: EntryIndex? = null
+        try {
+            val local = localSyncData.stagedBackup
+                ?: stagedPayloadOf(localSyncData).also { ownedLocalStaged = it }
+            val remote = remoteSyncData.stagedBackup
+                ?: stagedPayloadOf(remoteSyncData).also { ownedRemoteStaged = it }
+
+            val syncSettings = syncPreferences.getSyncSettings()
+
+            // Metadata: the exact list-based merge, on backups that carry no entries. StagedBackup
+            // metadata never carries manga entries, so the merged result's entry list is empty too.
+            val mergedMetadata = mergeSyncData(
+                SyncData(backup = local.metadata),
+                SyncData(backup = remote.metadata),
+            ).backup!!
+
+            val parent = destination.absoluteFile.parentFile
+                ?: throw IOException("Merge destination has no parent directory: $destination")
+            parent.mkdirs()
+            val entries: Flow<BackupManga> = if (!syncSettings.libraryEntries && !syncSettings.readEntries) {
+                // A settings-only sync manages neither side's entries: the remote list rides through
+                // untouched (no coalescing, no dedupe, remote order). Deciding this before the
+                // coalesce means neither side is read to disk for entries, so a settings-only sync
+                // does no full-library disk pass.
+                remote.entries()
+            } else {
+                val localCoalesced = local.coalesceTo(
+                    File.createTempFile("sync-merge-local", ".proto", parent),
+                    ProtoBuf,
+                    completeChapterList = false,
+                )
+                ownedLocalCoalesced = localCoalesced
+                val remoteCoalesced = remote.coalesceTo(
+                    File.createTempFile("sync-merge-remote", ".proto", parent),
+                    ProtoBuf,
+                    completeChapterList = false,
+                )
+                ownedRemoteCoalesced = remoteCoalesced
+                val localIndex = EntryIndex.build(localCoalesced)
+                ownedLocalIndex = localIndex
+                val remoteIndex = EntryIndex.build(remoteCoalesced)
+                ownedRemoteIndex = remoteIndex
+                flow {
+                    val lastSyncTime = syncPreferences.lastSyncTimestamp.get().milliseconds.inWholeSeconds
+                    val syncingChapters = syncPreferences.getSyncSettings().chapters
+                    val localCategoriesMapByOrder = local.metadata.backupCategories.associateBy { it.order }
+                    val remoteCategoriesMapByOrder = remote.metadata.backupCategories.associateBy { it.order }
+                    val mergedCategoriesMapByName = mergedMetadata.backupCategories.associateBy { it.name }
+
+                    // The list path's key order: local keys in their order, then remote-only keys in
+                    // remote order, distinct — the same order a LinkedHashSet union keeps.
+                    val keys = LinkedHashSet(localIndex.keys)
+                    keys += remoteIndex.keys
+                    for (key in keys) {
+                        val merged = mergeMangaPair(
+                            local = localIndex.read(key),
+                            remote = remoteIndex.read(key),
+                            lastSyncTime = lastSyncTime,
+                            syncingChapters = syncingChapters,
+                            localCategoriesMapByOrder = localCategoriesMapByOrder,
+                            remoteCategoriesMapByOrder = remoteCategoriesMapByOrder,
+                            mergedCategoriesMapByName = mergedCategoriesMapByName,
+                        )
+                        if (merged != null) emit(merged)
+                    }
+                }
+            }
+            val staged = StagedBackup.stageLocal(
+                destination = destination,
+                protoBuf = ProtoBuf,
+                entries = entries,
+                since = null,
+                coalesceHitomi = false,
+                metadataFor = { _, _ -> mergedMetadata },
+            )
+            return SyncData(
+                deviceId = syncPreferences.uniqueDeviceID(),
+                stagedBackup = staged,
+            )
+        } catch (e: Throwable) {
+            // The merge failed: whatever the destination holds (the empty file the caller created,
+            // or a partially staged payload) belongs to this run — the caller only uses a
+            // destination on success. Throwable, not Exception: an OutOfMemoryError must not
+            // leave it behind either.
+            destination.delete()
+            throw e
+        } finally {
+            ownedLocalIndex?.close()
+            ownedRemoteIndex?.close()
+            ownedLocalCoalesced?.close()
+            ownedRemoteCoalesced?.close()
+            // A payload staged here from an in-memory backup is ours to clean up; a staged input
+            // belongs to the caller (its tracker stays null).
+            ownedLocalStaged?.close()
+            ownedRemoteStaged?.close()
+        }
+    }
+    // KUN <--
+
     /**
      * Merges two lists of BackupManga objects, selecting the most recent manga based on the lastModifiedAt value.
      * If lastModifiedAt is null for a manga, it treats that manga as the oldest possible for comparison purposes.
@@ -220,6 +401,11 @@ abstract class SyncService(
      * @param localMangaList The list of local BackupManga objects or null.
      * @param remoteMangaList The list of remote BackupManga objects or null.
      * @return A list of BackupManga objects, each representing the most recent version of the manga from either local or remote sources.
+     *
+     * KUN -->
+     * The input lists, entries and child chapters/categories are never mutated: coalescing,
+     * chapter merging and category remapping return new entries (see `copyForMutation`).
+     * KUN <--
      */
     private fun mergeMangaLists(
         localMangaList: List<BackupManga>?,
@@ -255,99 +441,44 @@ abstract class SyncService(
         val remoteCategoriesMapByOrder = remoteCategories.associateBy { it.order }
         val mergedCategoriesMapByName = mergedCategories.associateBy { it.name }
 
-        fun updateCategories(theManga: BackupManga, theMap: Map<Long, BackupCategory>) {
-            theManga.categories = theManga.categories.mapNotNull {
-                theMap[it]?.let { category ->
-                    mergedCategoriesMapByName[category.name]?.order
-                }
+        // KUN -->
+        fun updatedCategories(
+            categories: List<Long>,
+            theMap: Map<Long, BackupCategory>,
+        ): List<Long> = categories.mapNotNull {
+            theMap[it]?.let { category ->
+                mergedCategoriesMapByName[category.name]?.order
             }
         }
+
+        fun updateCategories(theManga: BackupManga, theMap: Map<Long, BackupCategory>) {
+            theManga.categories = updatedCategories(theManga.categories, theMap)
+        }
+        // KUN <--
 
         logcat(LogPriority.DEBUG, logTag) {
             "Starting merge. Local list size: ${localMangaListSafe.size}, Remote list size: ${remoteMangaListSafe.size}"
         }
 
+        // KUN -->
+        // Read the merge inputs once for the whole list: neither the last-sync timestamp nor the
+        // chapter setting changes mid-merge, and the streaming merge reads them the same way.
+        val lastSyncTime = syncPreferences.lastSyncTimestamp.get().milliseconds.inWholeSeconds
+        val syncingChapters = syncPreferences.getSyncSettings().chapters
+        // KUN <--
+
         val mergedList = (localMangaMap.keys + remoteMangaMap.keys).distinct().mapNotNull { compositeKey ->
-            val local = localMangaMap[compositeKey]
-            val remote = remoteMangaMap[compositeKey]
-
-            // SY -->
-            // Timestamp-based tombstones: an entry missing from one side whose lastModifiedAt is older
-            // than the last sync was deleted there (or removed by the source), so drop it instead of
-            // resurrecting it as a "ghost".
-            val lastSyncTime = syncPreferences.lastSyncTimestamp.get().milliseconds.inWholeSeconds
-            val syncingChapters = syncPreferences.getSyncSettings().chapters
-            // SY <--
-
-            // New version comparison logic
-            when {
-                local != null && remote == null -> {
-                    // SY -->
-                    // KUN -->
-                    if (lastSyncTime == 0L || local.lastModifiedAt == 0L || local.lastModifiedAt > lastSyncTime) {
-                        // KUN <--
-                        updateCategories(local, localCategoriesMapByOrder)
-                        local
-                    } else {
-                        logcat(LogPriority.DEBUG, logTag) { "Dropping local manga deleted on remote: ${local.title}." }
-                        null
-                    }
-                    // SY <--
-                }
-                local == null && remote != null -> {
-                    // SY -->
-                    // KUN -->
-                    if (lastSyncTime == 0L || remote.lastModifiedAt == 0L || remote.lastModifiedAt > lastSyncTime) {
-                        // KUN <--
-                        updateCategories(remote, remoteCategoriesMapByOrder)
-                        remote
-                    } else {
-                        logcat(LogPriority.DEBUG, logTag) { "Dropping deleted remote manga: ${remote.title}." }
-                        null
-                    }
-                    // SY <--
-                }
-                local != null && remote != null -> {
-                    // Compare versions to decide which manga to keep
-                    /* KMK --> */ val merged = /* KMK <-- */ if (local.version >= remote.version) {
-                        logcat(LogPriority.DEBUG, logTag) {
-                            "Keeping local version of ${local.title} with merged chapters."
-                        }
-                        local.chapters = mergeChapters(local.chapters, remote.chapters, lastSyncTime, syncingChapters)
-                        updateCategories(local, localCategoriesMapByOrder)
-                        local
-                    } else {
-                        logcat(LogPriority.DEBUG, logTag) {
-                            "Keeping remote version of ${remote.title} with merged chapters."
-                        }
-                        remote.chapters = mergeChapters(local.chapters, remote.chapters, lastSyncTime, syncingChapters)
-                        updateCategories(remote, remoteCategoriesMapByOrder)
-                        remote
-                    }
-                    // KMK -->
-                    // A library update bumps the version of an entry without touching its library state, so the
-                    // version alone can undo an add or a removal made later on the other device. Take the
-                    // library state from the side that changed it last.
-                    val (other, otherCategoriesMap) = if (merged === local) {
-                        remote to remoteCategoriesMapByOrder
-                    } else {
-                        local to localCategoriesMapByOrder
-                    }
-                    if ((other.favoriteModifiedAt ?: 0L) > (merged.favoriteModifiedAt ?: 0L)) {
-                        logcat(LogPriority.DEBUG, logTag) {
-                            "Taking the library state of ${merged.title} from the side that changed it last."
-                        }
-                        merged.favorite = other.favorite
-                        merged.favoriteModifiedAt = other.favoriteModifiedAt
-                        merged.dateAdded = other.dateAdded
-                        updateCategories(other, otherCategoriesMap)
-                        merged.categories = other.categories
-                    }
-                    merged
-                    // KMK <--
-                }
-                else -> null // No manga found for key
-            }
+            // KUN -->
+            mergeMangaPair(
+                local = localMangaMap[compositeKey],
+                remote = remoteMangaMap[compositeKey],
+                lastSyncTime = lastSyncTime,
+                syncingChapters = syncingChapters,
+                localCategoriesMapByOrder = localCategoriesMapByOrder,
+                remoteCategoriesMapByOrder = remoteCategoriesMapByOrder,
+                mergedCategoriesMapByName = mergedCategoriesMapByName,
+            )
+            // KUN <--
         }
 
         // Counting favorites and non-favorites
@@ -360,6 +491,114 @@ abstract class SyncService(
 
         return mergedList
     }
+
+    // KUN -->
+    /**
+     * The per-entry merge [mergeMangaLists] applies to one composite key, shared with the streaming
+     * merge ([mergeStagedSyncData]) so both paths keep the exact same semantics: timestamp-gated
+     * drops of entries missing from one side, the version-based winner with merged chapters,
+     * category remapping onto the merged categories, and the library-state override.
+     */
+    private fun mergeMangaPair(
+        local: BackupManga?,
+        remote: BackupManga?,
+        lastSyncTime: Long,
+        syncingChapters: Boolean,
+        localCategoriesMapByOrder: Map<Long, BackupCategory>,
+        remoteCategoriesMapByOrder: Map<Long, BackupCategory>,
+        mergedCategoriesMapByName: Map<String, BackupCategory>,
+    ): BackupManga? {
+        val logTag = "MergeMangaLists"
+
+        fun updatedCategories(
+            categories: List<Long>,
+            theMap: Map<Long, BackupCategory>,
+        ): List<Long> = categories.mapNotNull {
+            theMap[it]?.let { category ->
+                mergedCategoriesMapByName[category.name]?.order
+            }
+        }
+
+        fun updateCategories(theManga: BackupManga, theMap: Map<Long, BackupCategory>) {
+            theManga.categories = updatedCategories(theManga.categories, theMap)
+        }
+
+        // New version comparison logic
+        return when {
+            local != null && remote == null -> {
+                // SY -->
+                // KUN -->
+                if (lastSyncTime == 0L || local.lastModifiedAt == 0L || local.lastModifiedAt > lastSyncTime) {
+                    // KUN <--
+                    // KUN -->
+                    val merged = local.copyForMutation()
+                    updateCategories(merged, localCategoriesMapByOrder)
+                    merged
+                    // KUN <--
+                } else {
+                    logcat(LogPriority.DEBUG, logTag) { "Dropping local manga deleted on remote: ${local.title}." }
+                    null
+                }
+                // SY <--
+            }
+            local == null && remote != null -> {
+                // SY -->
+                // KUN -->
+                if (lastSyncTime == 0L || remote.lastModifiedAt == 0L || remote.lastModifiedAt > lastSyncTime) {
+                    // KUN <--
+                    // KUN -->
+                    val merged = remote.copyForMutation()
+                    updateCategories(merged, remoteCategoriesMapByOrder)
+                    merged
+                    // KUN <--
+                } else {
+                    logcat(LogPriority.DEBUG, logTag) { "Dropping deleted remote manga: ${remote.title}." }
+                    null
+                }
+                // SY <--
+            }
+            local != null && remote != null -> {
+                // Compare versions to decide which manga to keep
+                // KUN -->
+                /* KMK --> */ val localWins = /* KMK <-- */ local.version >= remote.version
+                val merged = (if (localWins) local else remote).copyForMutation()
+                merged.chapters = mergeChapters(local.chapters, remote.chapters, lastSyncTime, syncingChapters)
+                updateCategories(
+                    merged,
+                    if (localWins) localCategoriesMapByOrder else remoteCategoriesMapByOrder,
+                )
+                if (localWins) {
+                    logcat(LogPriority.DEBUG, logTag) {
+                        "Keeping local version of ${local.title} with merged chapters."
+                    }
+                } else {
+                    logcat(LogPriority.DEBUG, logTag) {
+                        "Keeping remote version of ${remote.title} with merged chapters."
+                    }
+                }
+                // KMK -->
+                // A library update bumps the version of an entry without touching its library state, so the
+                // version alone can undo an add or a removal made later on the other device. Take the
+                // library state from the side that changed it last.
+                val other = if (localWins) remote else local
+                val otherCategoriesMap = if (localWins) remoteCategoriesMapByOrder else localCategoriesMapByOrder
+                if ((other.favoriteModifiedAt ?: 0L) > (merged.favoriteModifiedAt ?: 0L)) {
+                    logcat(LogPriority.DEBUG, logTag) {
+                        "Taking the library state of ${merged.title} from the side that changed it last."
+                    }
+                    merged.favorite = other.favorite
+                    merged.favoriteModifiedAt = other.favoriteModifiedAt
+                    merged.dateAdded = other.dateAdded
+                    merged.categories = updatedCategories(other.categories, otherCategoriesMap)
+                }
+                merged
+                // KUN <--
+                // KMK <--
+            }
+            else -> null // No manga found for key
+        }
+    }
+    // KUN <--
 
 /**
      * Merges two lists of BackupChapter objects, selecting the most recent chapter based on the lastModifiedAt value.
@@ -388,7 +627,10 @@ abstract class SyncService(
 
         // SY -->
         if (!syncingChapters) {
-            return remoteChapters // If not syncing chapters, keep remote untouched
+            // KUN -->
+            // Keep the remote chapters' values but return copies, never aliasing input children.
+            return remoteChapters.map { it.copyForMutation() }
+            // KUN <--
         }
         // SY <--
 
@@ -422,7 +664,9 @@ abstract class SyncService(
                     if (lastSyncTime == 0L || localChapter.lastModifiedAt == 0L || localChapter.lastModifiedAt > lastSyncTime) {
                         // KUN <--
                         logcat(LogPriority.DEBUG, logTag) { "Keeping local chapter: ${localChapter.name}." }
-                        localChapter
+                        // KUN -->
+                        localChapter.copyForMutation()
+                        // KUN <--
                     } else {
                         logcat(LogPriority.DEBUG, logTag) { "Dropping local chapter deleted on remote: ${localChapter.name}." }
                         null
@@ -435,7 +679,9 @@ abstract class SyncService(
                     if (lastSyncTime == 0L || remoteChapter.lastModifiedAt == 0L || remoteChapter.lastModifiedAt > lastSyncTime) {
                         // KUN <--
                         logcat(LogPriority.DEBUG, logTag) { "Taking remote chapter: ${remoteChapter.name}." }
-                        remoteChapter
+                        // KUN -->
+                        remoteChapter.copyForMutation()
+                        // KUN <--
                     } else {
                         logcat(LogPriority.DEBUG, logTag) { "Dropping deleted remote chapter: ${remoteChapter.name}." }
                         null
@@ -444,21 +690,21 @@ abstract class SyncService(
                 }
                 localChapter != null && remoteChapter != null -> {
                     // Use version number to decide which chapter to keep
-                    val chosenChapter = if (localChapter.version >= remoteChapter.version) {
-                        // If there mare more chapter on remote, local sourceOrder will need to be updated to maintain correct source order.
-                        if (localChapters.size < remoteChapters.size) {
-                            localChapter.sourceOrder = remoteChapter.sourceOrder
-                        }
-                        localChapter
-                    } else {
-                        remoteChapter
+                    // KUN -->
+                    val localWins = localChapter.version >= remoteChapter.version
+                    val chosenChapter = (if (localWins) localChapter else remoteChapter).copyForMutation()
+                    if (localWins && localChapters.size < remoteChapters.size) {
+                        // If there are more chapters on remote, copy the remote sourceOrder so the
+                        // input chapter stays untouched.
+                        chosenChapter.sourceOrder = remoteChapter.sourceOrder
                     }
                     logcat(LogPriority.DEBUG, logTag) {
                         "Merging chapter: ${chosenChapter.name}. Chosen version from: ${
-                            if (localChapter.version >= remoteChapter.version) "Local" else "Remote"
+                            if (localWins) "Local" else "Remote"
                         }, Local version: ${localChapter.version}, Remote version: ${remoteChapter.version}."
                     }
                     chosenChapter
+                    // KUN <--
                 }
                 else -> {
                     logcat(LogPriority.DEBUG, logTag) {
@@ -518,11 +764,16 @@ abstract class SyncService(
                     result.add(localMatch)
                 } else {
                     logcat(LogPriority.DEBUG, logTag) { "Keeping remote category: ${remote.name} (UID: ${remote.uid})" }
-                    // Preserve Local UID if Remote was 0
-                    if (remote.uid == 0L) {
-                        remote.uid = localMatch.uid
-                    }
-                    result.add(remote)
+                    // KUN -->
+                    // Preserve Local UID if Remote was 0 without mutating the input category.
+                    result.add(
+                        if (remote.uid == 0L) {
+                            remote.copyForMutation().apply { uid = localMatch.uid }
+                        } else {
+                            remote
+                        },
+                    )
+                    // KUN <--
                 }
             } else {
                 val remoteModifiedTimeMillis = remote.lastModifiedAt.seconds.inWholeMilliseconds
@@ -928,3 +1179,56 @@ abstract class SyncService(
     }
     // KUN <--
 }
+
+// KUN -->
+/**
+ * A disk-backed index of one side's manga entries for [SyncService.mergeStagedSyncData]: the
+ * entries are rewritten in order into a temp data file and only a key -> (offset, length) map is
+ * kept in memory, so a single entry is decoded on demand instead of the whole side being retained.
+ * Duplicate keys follow [associateBy]: the last value wins, at the first occurrence's position.
+ */
+private class EntryIndex : Closeable {
+    private val dataFile = File.createTempFile("sync-merge-index", ".data")
+    private val file = RandomAccessFile(dataFile, "rw")
+    private val locations = LinkedHashMap<String, LongArray>()
+
+    companion object {
+        /** Rewrites [staged]'s entries, in order, into the index data file. */
+        fun build(staged: StagedBackup): EntryIndex {
+            val index = EntryIndex()
+            try {
+                staged.readEntries { entry ->
+                    val key = "${entry.source}|${entry.url}"
+                    val bytes = ProtoBuf.encodeToByteArray(BackupManga.serializer(), entry)
+                    val offset = index.dataFile.length()
+                    index.file.seek(offset)
+                    index.file.write(bytes)
+                    // associateBy: a duplicate key keeps its first position but the last value.
+                    index.locations[key] = longArrayOf(offset, bytes.size.toLong())
+                }
+            } catch (e: Throwable) {
+                // A failed build leaves the index data file behind: release it.
+                index.close()
+                throw e
+            }
+            return index
+        }
+    }
+
+    fun read(key: String): BackupManga? {
+        val location = locations[key] ?: return null
+        val (offset, length) = location
+        file.seek(offset)
+        val bytes = ByteArray(length.toInt())
+        file.readFully(bytes)
+        return ProtoBuf.decodeFromByteArray(BackupManga.serializer(), bytes)
+    }
+
+    val keys: Set<String> get() = locations.keys
+
+    override fun close() {
+        runCatching { file.close() }
+        dataFile.delete()
+    }
+}
+// KUN <--

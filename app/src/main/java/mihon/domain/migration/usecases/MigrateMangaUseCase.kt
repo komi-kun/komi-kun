@@ -3,13 +3,15 @@ package mihon.domain.migration.usecases
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.manga.model.hasCustomCover
+import eu.kanade.domain.manga.model.hasCustomInfo
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import mihon.core.metro.AppCoroutineScope
 import mihon.domain.migration.models.MigrationFlag
@@ -22,6 +24,7 @@ import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.history.interactor.UpsertHistory
 import tachiyomi.domain.history.model.HistoryUpdate
+import tachiyomi.domain.manga.interactor.SetMangaUserInfo
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.source.service.SourceManager
@@ -44,6 +47,9 @@ class MigrateMangaUseCase(
     private val getTracks: GetTracks,
     private val upsertTrack: UpsertTrack,
     private val coverCache: CoverCache,
+    // SY -->
+    private val setMangaUserInfo: SetMangaUserInfo,
+    // SY <--
     private val updateMangaFromRemote: UpdateMangaFromRemote,
     // KMK -->
     private val getHistory: GetHistory,
@@ -169,12 +175,28 @@ class MigrateMangaUseCase(
                 scope.launch { downloadManager.deleteManga(current, currentSource) }
             }
 
-            // Update custom cover (recheck if custom cover exists)
-            if (MigrationFlag.CUSTOM_COVER in flags && current.hasCustomCover()) {
-                coverCache.getCustomCoverFile(current.id).inputStream().use {
-                    coverCache.setCustomCoverToCache(target, it)
+            // SY -->
+            // Update custom cover and custom manga info (recheck if they exist)
+            if (MigrationFlag.CUSTOM_MANGA_INFO in flags) {
+                if (current.hasCustomCover()) {
+                    coverCache.getCustomCoverFile(current.id).inputStream().use {
+                        coverCache.setCustomCoverToCache(target, it)
+                    }
+                }
+                if (current.hasCustomInfo()) {
+                    setMangaUserInfo.set(
+                        mangaId = target.id,
+                        title = current.userTitle,
+                        author = current.userAuthor,
+                        artist = current.userArtist,
+                        thumbnailUrl = current.userThumbnailUrl,
+                        description = current.userDescription,
+                        genre = current.userGenre,
+                        status = current.userStatus,
+                    )
                 }
             }
+            // SY <--
 
             val currentMangaUpdate = MangaUpdate(current.id) {
                 favorite = false
@@ -197,9 +219,11 @@ class MigrateMangaUseCase(
 
             updateManga.awaitAll(listOfNotNull(currentMangaUpdate, targetMangaUpdate))
         } catch (e: Throwable) {
-            if (e is CancellationException) {
-                throw e
-            }
+            // KUN -->
+            // Only the caller's own cancellation propagates; a CancellationException an extension throws
+            // while this coroutine is still active is swallowed like any other failure here.
+            currentCoroutineContext().ensureActive()
+            // KUN <--
         }
     }
 }
