@@ -590,28 +590,59 @@ permission_state() {
     esac
 }
 
+wait_package_manager() {
+    # A fresh Play Store system image keeps booting/optimizing right after sys.boot_completed;
+    # the package service can be briefly unavailable (adb install then fails with "Broken
+    # pipe" or "device offline"). Wait until it answers and has settled a little.
+    local i st
+    for i in $(seq 1 120); do
+        if [ "$("$ADB" -s "$SERIAL" get-state 2>/dev/null | tr -d '\r')" = "device" ] \
+            && "$ADB" -s "$SERIAL" shell pm path android 2>/dev/null | tr -d '\r' | grep -q '^package:'; then
+            sleep 5
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+# Installs one APK, retrying transient adb/package-service failures (e.g. "Failure calling
+# service package: Broken pipe (32)" / "device offline" right after first boot on CI).
+install_apk_retry() {
+    local path="$1" logname="$2" label="$3" attempt out rc
+    for attempt in 1 2 3 4 5; do
+        "$ADB" -s "$SERIAL" wait-for-device >/dev/null 2>&1 || true
+        out="$("$ADB" -s "$SERIAL" install -r -t "$path" 2>&1)"
+        rc=$?
+        printf '=== attempt %d rc=%d ===\n%s\n' "$attempt" "$rc" "$out" >> "$LOGS_DIR/$logname"
+        if [ "$rc" -eq 0 ]; then
+            record_check PASS "$label" "$(printf '%s' "$out" | tail -1)"
+            return 0
+        fi
+        log "$label attempt $attempt failed (rc=$rc): $(printf '%s' "$out" | tail -1)"
+        # Let the device/service settle and re-establish a wedged transport before retrying.
+        "$ADB" -s "$SERIAL" reconnect >/dev/null 2>&1 || true
+        wait_package_manager || true
+        sleep 5
+    done
+    "$ADB" -s "$SERIAL" logcat -d -v brief > "$LOGS_DIR/${label}-failure-logcat.txt" 2>&1 || true
+    "$ADB" devices -l > "$LOGS_DIR/${label}-failure-devices.txt" 2>&1 || true
+    record_check FAIL "$label" "5 attempts failed (rc=$rc; see $logname / ${label}-failure-logcat.txt): $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+    return 1
+}
+
 install_apks() {
     "$ADB" -s "$SERIAL" uninstall app.komikun.dev >/dev/null 2>&1 || true
     "$ADB" -s "$SERIAL" uninstall app.komikun.dev.test >/dev/null 2>&1 || true
-    local out rc
-    out="$("$ADB" -s "$SERIAL" install -r -t "$APK" 2>&1)"
-    rc=$?
-    printf '%s\n' "$out" > "$LOGS_DIR/install-apk.log"
-    if [ "$rc" -eq 0 ]; then
-        record_check PASS "install-apk" "$(printf '%s' "$out" | tail -1)"
-    else
-        record_check FAIL "install-apk" "$(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+    : > "$LOGS_DIR/install-apk.log"
+    : > "$LOGS_DIR/install-test-apk.log"
+    if ! wait_package_manager; then
+        "$ADB" -s "$SERIAL" logcat -d -v brief > "$LOGS_DIR/package-manager-not-ready-logcat.txt" 2>&1 || true
+        record_check FAIL "package-manager-ready" "pm path android did not answer within 120s"
         return 1
     fi
-    out="$("$ADB" -s "$SERIAL" install -r -t "$TEST_APK" 2>&1)"
-    rc=$?
-    printf '%s\n' "$out" > "$LOGS_DIR/install-test-apk.log"
-    if [ "$rc" -eq 0 ]; then
-        record_check PASS "install-test-apk" "$(printf '%s' "$out" | tail -1)"
-    else
-        record_check FAIL "install-test-apk" "$(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
-        return 1
-    fi
+    install_apk_retry "$APK" install-apk.log "install-apk" || return 1
+    install_apk_retry "$TEST_APK" install-test-apk.log "install-test-apk" || return 1
     local inst
     inst="$("$ADB" -s "$SERIAL" shell pm list instrumentation 2>/dev/null | tr -d '\r' | grep -F 'app.komikun.dev.test' | head -1)"
     record_check "$([ -n "$inst" ] && echo PASS || echo FAIL)" "instrumentation-registered" "${inst:-missing}"
