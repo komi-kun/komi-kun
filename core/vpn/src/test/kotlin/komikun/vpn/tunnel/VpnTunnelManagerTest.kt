@@ -18,12 +18,16 @@ import komikun.vpn.profile.VpnProfileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -48,11 +52,15 @@ class VpnTunnelManagerTest {
         var startCalls = 0
         var startError: Exception? = null
         var startGate: CompletableDeferred<Unit>? = null
+
+        /** When true, `startGate` is awaited inside NonCancellable (a non-cooperative start). */
+        var startGateIgnoresCancellation = false
         var stopStarted: CompletableDeferred<Unit>? = null
         var stopGate: CompletableDeferred<Unit>? = null
         val startedSpecs = mutableListOf<PreparedTunnelSpec>()
         val startedGenerations = mutableListOf<Long>()
         val stops = mutableListOf<Long>()
+        val events = mutableListOf<String>()
         val notifications = mutableListOf<VpnTunnelState>()
 
         /** Exact generations for which [requiresLocalNetwork] reports true. */
@@ -72,7 +80,15 @@ class VpnTunnelManagerTest {
 
         override suspend fun start(spec: PreparedTunnelSpec, generation: Long) {
             startCalls++
-            startGate?.await()
+            events += "start:$generation"
+            val gate = startGate
+            if (gate != null) {
+                if (startGateIgnoresCancellation) {
+                    withContext(NonCancellable) { gate.await() }
+                } else {
+                    gate.await()
+                }
+            }
             startError?.let { throw it }
             startedSpecs += spec
             startedGenerations += generation
@@ -80,6 +96,7 @@ class VpnTunnelManagerTest {
         }
 
         override suspend fun stop(generation: Long) {
+            events += "stop:$generation"
             stops += generation
             stopStarted?.complete(Unit)
             stopGate?.await()
@@ -155,6 +172,14 @@ class VpnTunnelManagerTest {
             scope: CoroutineScope,
             waitTimeoutMillis: Long = 30_000,
             dohProviderId: () -> Int = { -1 },
+            loadPreparedConfig: suspend (
+                profileId: String,
+                dnsOverride: String,
+                mtuOverride: Int,
+                dohProviderId: Int,
+            ) -> PreparedTunnelSpec = { profileId, dnsOverride, mtuOverride, providerId ->
+                repository.loadPreparedConfig(profileId, dnsOverride, mtuOverride, providerId)
+            },
         ) = VpnTunnelManager(
             scope = scope,
             prefs = prefs,
@@ -164,6 +189,7 @@ class VpnTunnelManagerTest {
             clock = { now },
             waitTimeoutMillis = waitTimeoutMillis,
             dohProviderId = dohProviderId,
+            loadPreparedConfig = loadPreparedConfig,
         )
     }
 
@@ -1580,5 +1606,354 @@ class VpnTunnelManagerTest {
         assertNull(manager.state.value.lastFailureCode)
         assertNull(manager.state.value.lastFailureMessage)
         assertEquals(0, f.runtime.startCalls)
+    }
+
+    // --- Supersede / control-intent invariants ------------------------------------------------
+
+    /** Starts an acquire whose `runtime.start` is suspended on `startGate` (phase STARTING). */
+    private suspend fun TestScope.suspendedStart(
+        f: Fixture,
+        manager: VpnTunnelManager,
+    ): Deferred<Result<KunLease>> {
+        f.runtime.startGate = CompletableDeferred()
+        val start = async { runCatching { manager.acquireTunnelLease() } }
+        runCurrent()
+        assertEquals(TunnelPhase.STARTING, manager.state.value.phase)
+        assertEquals(1, f.runtime.startCalls)
+        return start
+    }
+
+    @Test
+    fun `disconnect during a slow start cancels it, stops the engine and settles DOWN without publishing UP`() = runTest {
+        val f = Fixture().apply { armedProfile() }
+        val manager = f.manager(backgroundScope)
+        val keepAlive = manager.acquireKeepAliveLease(KunSessionLeaseType.OTHER)
+        assertTrue(keepAlive !== KunLease.Noop)
+        val start = suspendedStart(f, manager)
+
+        val disconnect = async { manager.disconnect() }
+        runCurrent()
+        disconnect.await()
+
+        val error = start.await().exceptionOrNull()
+        assertTrue(error is VpnRouteException, "expected VpnRouteException, got $error")
+        assertEquals(VpnFailure.USER_DISCONNECTED, (error as VpnRouteException).failure)
+        assertEquals(TunnelPhase.DOWN, manager.state.value.phase)
+        assertTrue(f.prefs.isUserDisconnectedLatched())
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.startedGenerations.isEmpty())
+        assertTrue(
+            f.runtime.notifications.none { it.phase == TunnelPhase.UP },
+            "a superseded start must never publish UP: ${f.runtime.notifications.map { it.phase }}",
+        )
+
+        // The keep-alive lease was released by the settle: a fresh explicit connect starts a
+        // new generation that idle-closes on its own (no leaked lease pinning it open).
+        f.runtime.startGate = null
+        manager.connect()
+        assertEquals(2L, manager.state.value.generation)
+        advanceTimeBy(90_000)
+        runCurrent()
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(listOf(1L, 2L), f.runtime.stops)
+    }
+
+    @Test
+    fun `feature disable during a slow start cancels it and settles IDLE with the engine stopped`() = runTest {
+        val f = Fixture().apply { armedProfile() }
+        val manager = f.manager(backgroundScope)
+        val start = suspendedStart(f, manager)
+
+        f.prefs.setEnabled(false)
+        val disable = async { manager.onFeatureDisabled() }
+        runCurrent()
+        disable.await()
+
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.FEATURE_DISABLED, error.failure)
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.startedGenerations.isEmpty())
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `system vpn block during a slow start cancels it and settles IDLE SYSTEM_VPN_ACTIVE`() = runTest {
+        val f = Fixture().apply { armedProfile() }
+        val manager = f.manager(backgroundScope)
+        val start = suspendedStart(f, manager)
+
+        f.prefs.setSystemVpnPolicy(SystemVpnPolicy.BLOCK_WHEN_VPN_ACTIVE)
+        f.environment.systemVpn = true
+        val block = async { manager.onSystemVpnChanged(systemVpnActive = true) }
+        runCurrent()
+        block.await()
+
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.SYSTEM_VPN_ACTIVE, error.failure)
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(VpnFailure.SYSTEM_VPN_ACTIVE.name, manager.state.value.lastFailureCode)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.startedGenerations.isEmpty())
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `LNP revocation during a slow start cancels it and settles ERROR permission required`() = runTest {
+        val f = Fixture().apply {
+            armedProfile(endpoint = "192.168.1.5:51820")
+            environment.localNetworkPermission = granted(enforced = true, granted = true)
+        }
+        val manager = f.manager(backgroundScope)
+        val start = suspendedStart(f, manager)
+
+        f.environment.localNetworkPermission = granted(enforced = true, granted = false)
+        val refresh = async { manager.refreshLocalNetworkPermission() }
+        runCurrent()
+        refresh.await()
+
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED, error.failure)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(
+            VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+            manager.state.value.lastFailureCode,
+        )
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.startedGenerations.isEmpty())
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `profile switch during a pre-STARTING config load still restarts the new profile once`() = runTest {
+        val f = Fixture().apply {
+            armedProfile("A")
+            importProfile("B")
+        }
+        val oldA = f.prefs.activeProfileId.get()
+        val profileB = f.repository.list().first { it.name == "B" }.id
+        val loadStarted = CompletableDeferred<Unit>()
+        val releaseLoad = CompletableDeferred<Unit>()
+        val manager = f.manager(backgroundScope) { profileId, dnsOverride, mtuOverride, providerId ->
+            if (profileId == oldA) {
+                loadStarted.complete(Unit)
+                releaseLoad.await()
+            }
+            f.repository.loadPreparedConfig(profileId, dnsOverride, mtuOverride, providerId)
+        }
+
+        val start = async { runCatching { manager.acquireTunnelLease() } }
+        loadStarted.await()
+        // The old start is inside the repository load: STARTING/inFlightStart do not exist yet.
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(0, f.runtime.startCalls)
+
+        f.repository.setActive(profileB)
+        val switch = async { manager.onActiveProfileChanged(oldProfileId = oldA, newProfileId = profileB) }
+        runCurrent()
+        releaseLoad.complete(Unit)
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.ROUTE_CHANGED, error.failure)
+        switch.await()
+
+        // The old generation never published UP, and the new profile was started exactly once.
+        assertEquals(listOf(1L, 2L), f.runtime.startedGenerations)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(profileB, manager.state.value.activeProfileId)
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP && it.activeProfileId == oldA })
+        assertEquals(2, f.runtime.startCalls)
+    }
+
+    @Test
+    fun `profile switch during a slow start aborts the old generation and starts the new profile after it stops`() = runTest {
+        val f = Fixture().apply {
+            armedProfile("A")
+            importProfile("B")
+        }
+        val manager = f.manager(backgroundScope)
+        val start = suspendedStart(f, manager) // generation 1, profile A
+        val oldA = f.prefs.activeProfileId.get()
+        val profileB = f.repository.list().first { it.name == "B" }.id
+        f.runtime.startGate = null // the new profile's start runs immediately
+
+        f.repository.setActive(profileB)
+        val switch = async { manager.onActiveProfileChanged(oldProfileId = oldA, newProfileId = profileB) }
+        runCurrent()
+        switch.await()
+
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.ROUTE_CHANGED, error.failure)
+        // Old generation never UP and stopped before the new generation started.
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(listOf(2L), f.runtime.startedGenerations)
+        assertTrue(
+            f.runtime.events.indexOf("stop:1") < f.runtime.events.indexOf("start:2"),
+            "new generation must start only after the old one stopped: ${f.runtime.events}",
+        )
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(profileB, manager.state.value.activeProfileId)
+        assertTrue(f.runtime.notifications.none { it.generation == 1L && it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `network change during a slow start aborts the old generation and restarts once`() = runTest {
+        val f = Fixture().apply { armedProfile() }
+        val manager = f.manager(backgroundScope)
+        val start = suspendedStart(f, manager)
+        f.runtime.startGate = null
+
+        val change = async { manager.onNetworkChanged() }
+        runCurrent()
+        change.await()
+
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.ROUTE_CHANGED, error.failure)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(listOf(2L), f.runtime.startedGenerations)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(2L, manager.state.value.generation)
+        assertTrue(f.runtime.notifications.none { it.generation == 1L && it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `a control op timing out on a non-cooperative start is not dropped and the start later settles DOWN`() = runTest {
+        val f = Fixture().apply { armedProfile() }
+        f.runtime.startGateIgnoresCancellation = true
+        val manager = f.manager(backgroundScope, waitTimeoutMillis = 5_000)
+        val start = suspendedStart(f, manager)
+
+        val disconnect = async { manager.disconnect() }
+        runCurrent()
+        advanceTimeBy(6_000)
+        // The control op does not fail with TUNNEL_SWITCHING: the latch/intent are already
+        // recorded and will be applied when the start completes.
+        disconnect.await()
+        assertTrue(f.prefs.isUserDisconnectedLatched())
+        assertEquals(TunnelPhase.STARTING, manager.state.value.phase)
+
+        f.runtime.startGate!!.complete(Unit)
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.USER_DISCONNECTED, error.failure)
+        assertEquals(TunnelPhase.DOWN, manager.state.value.phase)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP })
+    }
+
+    @Test
+    fun `profile switch timing out on a non-cooperative start never publishes UP and next acquire converges`() = runTest {
+        val f = Fixture().apply {
+            armedProfile("A")
+            importProfile("B")
+        }
+        f.runtime.startGateIgnoresCancellation = true
+        val manager = f.manager(backgroundScope, waitTimeoutMillis = 5_000)
+        val start = suspendedStart(f, manager)
+        val oldA = f.prefs.activeProfileId.get()
+        val profileB = f.repository.list().first { it.name == "B" }.id
+        f.repository.setActive(profileB)
+
+        val switch = async { manager.onActiveProfileChanged(oldProfileId = oldA, newProfileId = profileB) }
+        runCurrent()
+        advanceTimeBy(6_000)
+        switch.await() // no TUNNEL_SWITCHING; the switch intent is recorded on the attempt
+        assertEquals(TunnelPhase.STARTING, manager.state.value.phase)
+
+        f.runtime.startGate!!.complete(Unit)
+        val error = start.await().exceptionOrNull() as VpnRouteException
+        assertEquals(VpnFailure.ROUTE_CHANGED, error.failure)
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertTrue(f.runtime.notifications.none { it.phase == TunnelPhase.UP })
+
+        // Pref is on B and no old tunnel is live: the next acquire converges on B.
+        f.runtime.startGate = null
+        f.runtime.startGateIgnoresCancellation = false
+        val lease = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(profileB, manager.state.value.activeProfileId)
+        lease.close()
+    }
+
+    @Test
+    fun `a live tunnel of another profile is fully retired before a new generation starts`() = runTest {
+        val f = Fixture().apply {
+            armedProfile("A")
+            importProfile("B")
+        }
+        val manager = f.manager(backgroundScope)
+        val oldLease = manager.acquireTunnelLease() // generation 1, profile A
+        var handleCancelled = 0
+        manager.registerTrackedHandle(1L) { handleCancelled++ }
+        val profileB = f.repository.list().first { it.name == "B" }.id
+
+        // Simulate a profile switch that updated the stored active profile but whose manager
+        // control call never ran (refused switch): the next request must retire the old live
+        // generation, not replace it in place.
+        f.repository.setActive(profileB)
+        val newLease = manager.acquireTunnelLease()
+
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(1, handleCancelled)
+        assertEquals(listOf(1L, 2L), f.runtime.startedGenerations)
+        assertTrue(
+            f.runtime.events.indexOf("stop:1") < f.runtime.events.indexOf("start:2"),
+            "new generation must start only after the old one stopped: ${f.runtime.events}",
+        )
+        assertEquals(2L, manager.state.value.generation)
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(profileB, manager.state.value.activeProfileId)
+
+        // The stale REQUEST lease was invalidated by the retire: closing it changes nothing and
+        // the new generation idle-closes once its own lease closes (no leaked old lease).
+        oldLease.close()
+        newLease.close()
+        advanceTimeBy(90_000)
+        runCurrent()
+        assertEquals(TunnelPhase.IDLE, manager.state.value.phase)
+        assertEquals(listOf(1L, 2L), f.runtime.stops)
+    }
+
+    @Test
+    fun `a failed profile switch retires the old tunnel and the next acquire converges on the new profile`() = runTest {
+        val f = Fixture().apply {
+            armedProfile("A")
+            importProfile("B")
+        }
+        val manager = f.manager(backgroundScope)
+        val oldLease = manager.acquireTunnelLease() // generation 1, profile A
+        var handleCancelled = 0
+        manager.registerTrackedHandle(1L) { handleCancelled++ }
+        val oldA = f.prefs.activeProfileId.get()
+        val profileB = f.repository.list().first { it.name == "B" }.id
+        f.repository.setActive(profileB)
+        f.runtime.startError = VpnRouteException(VpnFailure.TUNNEL_ERROR, "bind failed")
+
+        val e = expectThrow<VpnRouteException> {
+            manager.onActiveProfileChanged(oldProfileId = oldA, newProfileId = profileB)
+        }
+        assertEquals(VpnFailure.TUNNEL_ERROR, e.failure)
+
+        // The old generation was fully retired before the new start failed: no live tunnel is
+        // left serving old A while the stored active profile is B.
+        assertEquals(listOf(1L), f.runtime.stops)
+        assertEquals(1, handleCancelled)
+        assertEquals(TunnelPhase.ERROR, manager.state.value.phase)
+        assertEquals(profileB, f.prefs.activeProfileId.get())
+        assertEquals(profileB, manager.state.value.activeProfileId)
+        assertEquals(2, f.runtime.startCalls)
+
+        // After the failure backoff the next acquire converges on B.
+        f.runtime.startError = null
+        f.now += 2_000
+        val retry = manager.acquireTunnelLease()
+        assertEquals(TunnelPhase.UP, manager.state.value.phase)
+        assertEquals(3L, manager.state.value.generation)
+        assertEquals(profileB, manager.state.value.activeProfileId)
+        oldLease.close()
+        retry.close()
     }
 }

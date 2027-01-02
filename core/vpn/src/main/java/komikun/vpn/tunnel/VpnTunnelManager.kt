@@ -3,6 +3,7 @@ package komikun.vpn.tunnel
 
 import komikun.network.KunLease
 import komikun.network.KunSessionLeaseType
+import komikun.vpn.config.PreparedTunnelSpec
 import komikun.vpn.model.VpnException
 import komikun.vpn.model.VpnFailure
 import komikun.vpn.model.VpnRouteException
@@ -17,10 +18,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -60,6 +65,18 @@ class VpnTunnelManager(
      * DoH setting itself; the Android layer wires the app's network preferences here.
      */
     private val dohProviderId: () -> Int = { -1 },
+    /**
+     * Loads the prepared spec for the active profile. Overridable so tests can suspend inside the
+     * pre-STARTING window (before phase becomes STARTING) and exercise a concurrent profile switch.
+     */
+    private val loadPreparedConfig: suspend (
+        profileId: String,
+        dnsOverride: String,
+        mtuOverride: Int,
+        dohProviderId: Int,
+    ) -> PreparedTunnelSpec = { profileId, dnsOverride, mtuOverride, dohProviderId ->
+        repository.loadPreparedConfig(profileId, dnsOverride, mtuOverride, dohProviderId)
+    },
 ) {
 
     companion object {
@@ -91,6 +108,19 @@ class VpnTunnelManager(
      */
     private var localNetworkRequiredGeneration = 0L
     private val trackedHandles = mutableMapOf<Long, MutableList<TrackedHandle>>()
+    /**
+     * The start attempt currently inside `runtime.start` (phase STARTING). Control operations
+     * record their intent on it under [stateLock] and cancel its [Job] so the start path sees
+     * the supersession before publishing UP, even while the transition mutex is still held.
+     */
+    private var inFlightStart: InFlightStart? = null
+    /**
+     * The profile being loaded by a start that has not published STARTING yet (the pre-STARTING
+     * window). A profile switch arriving in this window has no [inFlightStart] to attach its
+     * supersession intent to, so it reads this to know it must still restart the new profile once
+     * after the old start self-supersedes.
+     */
+    private var preparingStart: PreparingStart? = null
 
     private val leaseRegistry = LeaseRegistry(onCountChanged = ::onLeaseCountChanged)
 
@@ -205,9 +235,13 @@ class VpnTunnelManager(
     suspend fun onSystemVpnChanged(systemVpnActive: Boolean) {
         if (!systemVpnActive) return
         if (prefs.systemVpnPolicy() != komikun.vpn.policy.SystemVpnPolicy.BLOCK_WHEN_VPN_ACTIVE) return
-        withTransitionLockAndNotify {
+        val job = synchronized(stateLock) {
+            recordControlIntentLocked(SupersedeKind.SYSTEM_VPN_BLOCKED)
+        }
+        job?.cancel()
+        runControlTransition {
             val live = synchronized(stateLock) { RoutePolicy.isTunnelLive(_state.value.phase) }
-            if (!live) return@withTransitionLockAndNotify
+            if (!live) return@runControlTransition
             retireCurrentLocked(
                 targetPhase = TunnelPhase.IDLE,
                 releaseAllLeases = true,
@@ -220,20 +254,28 @@ class VpnTunnelManager(
 
     /**
      * Explicit user disconnect: latches USER_DISCONNECTED (until an explicit [connect]),
-     * releases every lease, cancels handles and stops the runtime; phase becomes DOWN.
+     * releases every lease, cancels handles and stops the runtime; phase becomes DOWN. The
+     * latch is recorded before waiting on the transition mutex, so a slow start observes it
+     * and never publishes UP.
      */
     suspend fun disconnect() {
-        withTransitionLockAndNotify {
-            synchronized(stateLock) {
-                prefs.setUserDisconnectedLatched(true)
-            }
+        val job = synchronized(stateLock) {
+            prefs.setUserDisconnectedLatched(true)
+            recordControlIntentLocked(SupersedeKind.DISCONNECTED)
+        }
+        job?.cancel()
+        runControlTransition {
             retireCurrentLocked(targetPhase = TunnelPhase.DOWN, releaseAllLeases = true, clearFailure = true)
         }
     }
 
     /** Feature master switch flipped off: retire immediately (stop, release, cancel). */
     suspend fun onFeatureDisabled() {
-        withTransitionLockAndNotify {
+        val job = synchronized(stateLock) {
+            recordControlIntentLocked(SupersedeKind.FEATURE_DISABLED)
+        }
+        job?.cancel()
+        runControlTransition {
             retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = true, clearFailure = true)
         }
     }
@@ -250,14 +292,27 @@ class VpnTunnelManager(
      * A blank new profile just retires. A profile change also resets the circuit/backoff state.
      */
     suspend fun onActiveProfileChanged(oldProfileId: String?, newProfileId: String?) {
-        withTransitionLockAndNotify {
-            synchronized(stateLock) {
-                consecutiveFailures = 0
-                backoffNotBeforeMillis = 0L
-            }
-            val phase = currentPhase()
-            if (phase == TunnelPhase.UP || phase == TunnelPhase.STARTING || phase == TunnelPhase.DRAINING) {
-                retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = false, clearFailure = false)
+        var wasLive = false
+        var preparingOldProfile = false
+        val job = synchronized(stateLock) {
+            consecutiveFailures = 0
+            backoffNotBeforeMillis = 0L
+            wasLive = RoutePolicy.isTunnelLive(_state.value.phase)
+            // A start still loading its prepared config has not published STARTING/inFlightStart
+            // yet: if it is loading a different profile, the switch must still restart the new
+            // profile after that old start self-supersedes (it never publishes UP).
+            preparingOldProfile = preparingStart?.let { it.profileId != newProfileId.orEmpty() } == true
+            recordControlIntentLocked(SupersedeKind.PROFILE_CHANGED)
+        }
+        job?.cancel()
+        runControlTransition {
+            // wasLive covers a start that the control intent just cancelled: its settle lands
+            // on IDLE before this block runs, but the switch must still start the new profile.
+            val live = RoutePolicy.isTunnelLive(currentPhase())
+            if (wasLive || preparingOldProfile || live) {
+                if (wasLive || live) {
+                    retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = false, clearFailure = false)
+                }
                 val newId = newProfileId.orEmpty()
                 val latched = synchronized(stateLock) { prefs.isUserDisconnectedLatched() }
                 if (prefs.isEnabled() && newId.isNotBlank() && !latched) {
@@ -268,8 +323,8 @@ class VpnTunnelManager(
                     )
                 }
             }
-            // Any other phase (IDLE/DOWN/ERROR): nothing live to switch; the new profile
-            // takes effect on the next request.
+            // Any other phase (IDLE/DOWN/ERROR) with no in-progress start: nothing live to
+            // switch; the new profile takes effect on the next request.
         }
     }
 
@@ -286,16 +341,7 @@ class VpnTunnelManager(
      * next start).
      */
     suspend fun onProfileConfigChanged() {
-        withTransitionLockAndNotify {
-            val phase = currentPhase()
-            if (!RoutePolicy.isTunnelLive(phase)) return@withTransitionLockAndNotify
-            synchronized(stateLock) {
-                consecutiveFailures = 0
-                backoffNotBeforeMillis = 0L
-            }
-            retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = false, clearFailure = false)
-            restartSameProfileOnceLocked()
-        }
+        liveRestartOnce(SupersedeKind.CONFIG_CHANGED)
     }
 
     /**
@@ -307,12 +353,34 @@ class VpnTunnelManager(
      * restart the same active profile once. No auto-restart loop.
      */
     suspend fun onNetworkChanged() {
-        withTransitionLockAndNotify {
-            val phase = currentPhase()
-            if (!RoutePolicy.isTunnelLive(phase)) return@withTransitionLockAndNotify
-            synchronized(stateLock) {
+        liveRestartOnce(SupersedeKind.CONFIG_CHANGED)
+    }
+
+    /**
+     * Shared live-restart control path for [onProfileConfigChanged] / [onNetworkChanged]: the
+     * intent is recorded (and a suspended start cancelled) before waiting for the transition
+     * mutex, so a slow start never drops the config/network change on timeout. When the phase
+     * was live at request time (including a start that the intent cancelled) the old generation
+     * is retired and the same active profile is restarted once.
+     */
+    private suspend fun liveRestartOnce(reason: SupersedeKind) {
+        var wasLive = false
+        val job = synchronized(stateLock) {
+            wasLive = RoutePolicy.isTunnelLive(_state.value.phase)
+            if (wasLive) {
                 consecutiveFailures = 0
                 backoffNotBeforeMillis = 0L
+            }
+            recordControlIntentLocked(reason)
+        }
+        job?.cancel()
+        runControlTransition {
+            if (!wasLive && !RoutePolicy.isTunnelLive(currentPhase())) return@runControlTransition
+            if (wasLive) {
+                synchronized(stateLock) {
+                    consecutiveFailures = 0
+                    backoffNotBeforeMillis = 0L
+                }
             }
             retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = false, clearFailure = false)
             restartSameProfileOnceLocked()
@@ -389,12 +457,24 @@ class VpnTunnelManager(
      * API/target combinations are unaffected.
      */
     suspend fun refreshLocalNetworkPermission() {
-        withTransitionLockAndNotify {
+        val permission = environment.localNetworkPermissionState()
+        val job = synchronized(stateLock) {
+            val start = inFlightStart
+            val blocked = start != null &&
+                (start.preStartRequiresLocalNetwork || localNetworkRequiredGeneration == start.generation) &&
+                LocalNetworkPolicy.isBlocked(
+                    requiresLocalNetwork = true,
+                    permission = permission,
+                )
+            if (blocked) recordControlIntentLocked(SupersedeKind.LOCAL_NETWORK_BLOCKED) else null
+        }
+        job?.cancel()
+        runControlTransition {
             val snapshot = synchronized(stateLock) { _state.value }
-            val permission = environment.localNetworkPermissionState()
+            val permissionNow = environment.localNetworkPermissionState()
             if (RoutePolicy.isTunnelLive(snapshot.phase)) {
                 val requiresLocal = requiresLocalNetworkFor(snapshot.generation)
-                if (LocalNetworkPolicy.isBlocked(requiresLocal, permission)) {
+                if (LocalNetworkPolicy.isBlocked(requiresLocal, permissionNow)) {
                     retireCurrentLocked(
                         targetPhase = TunnelPhase.ERROR,
                         releaseAllLeases = true,
@@ -402,12 +482,12 @@ class VpnTunnelManager(
                         lastFailureCode = VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
                         lastErrorMessage = LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
                     )
-                    return@withTransitionLockAndNotify
+                    return@runControlTransition
                 }
             }
             if (snapshot.phase == TunnelPhase.ERROR &&
                 snapshot.lastFailureCode == VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name &&
-                !LocalNetworkPolicy.isBlocked(requiresLocalNetwork = true, permission = permission)
+                !LocalNetworkPolicy.isBlocked(requiresLocalNetwork = true, permission = permissionNow)
             ) {
                 synchronized(stateLock) {
                     val current = _state.value
@@ -428,10 +508,24 @@ class VpnTunnelManager(
 
     /** Teardown: cancel timers, handles and leases; stop the runtime if it was live. */
     suspend fun close() {
-        withTransitionLock {
-            cancelIdleJobLocked()
-            retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = true, clearFailure = true)
+        val job = synchronized(stateLock) {
+            recordControlIntentLocked(SupersedeKind.SHUTDOWN)
         }
+        job?.cancel()
+        val acquired = withTimeoutOrNull(waitTimeoutMillis) {
+            transitionMutex.lock()
+            true
+        }
+        if (acquired == true) {
+            try {
+                cancelIdleJobLocked()
+                retireCurrentLocked(targetPhase = TunnelPhase.IDLE, releaseAllLeases = true, clearFailure = true)
+            } finally {
+                transitionMutex.unlock()
+            }
+        }
+        // If the mutex is still held by a non-cooperative start, the recorded SHUTDOWN intent
+        // makes that start stop the engine and settle to IDLE when runtime.start returns.
     }
 
     /**
@@ -503,6 +597,171 @@ class VpnTunnelManager(
     }
 
     /**
+     * Runs a control transition under [transitionMutex] with the bounded wait, but never fails
+     * with TUNNEL_SWITCHING: the caller has already recorded its intent ([recordControlIntentLocked],
+     * plus the latch/preference/active-profile write) and cancelled any in-flight start, so a
+     * still-held mutex means that start will observe the intent before publishing UP and settle
+     * to the intended state when `runtime.start` returns.
+     */
+    private suspend fun runControlTransition(block: suspend () -> Unit) {
+        try {
+            val acquired = withTimeoutOrNull(waitTimeoutMillis) {
+                transitionMutex.lock()
+                true
+            }
+            if (acquired == true) {
+                try {
+                    block()
+                } finally {
+                    transitionMutex.unlock()
+                }
+            }
+        } finally {
+            notifyState()
+        }
+    }
+
+    /**
+     * Records a control intent against the in-flight start (if one is inside `runtime.start`)
+     * and returns its job so the caller can cancel it OUTSIDE [stateLock]. The start path never
+     * publishes UP after a recorded control intent; it stops the engine and settles to the
+     * intent's target state.
+     */
+    private fun recordControlIntentLocked(reason: SupersedeKind): Job? {
+        val start = inFlightStart ?: return null
+        val current = start.cancelReason
+        start.cancelReason = if (current == null) reason else current.atLeast(reason)
+        return start.job
+    }
+
+    /**
+     * Re-evaluates every control intent after `runtime.start` returns (or fails/cancels) and
+     * before publishing UP. Authoritative sources (latch, enabled, active profile, system VPN
+     * policy/environment, LNP permission) are re-read here, combined with any intent recorded
+     * on the start attempt; the highest-priority kind wins.
+     */
+    private fun evaluateSupersedeLocked(
+        activeId: String,
+        requiresLocalNetwork: Boolean,
+        recorded: SupersedeKind? = null,
+    ): SupersedeKind {
+        var kind = recorded ?: SupersedeKind.NONE
+        if (prefs.isUserDisconnectedLatched()) kind = kind.atLeast(SupersedeKind.DISCONNECTED)
+        if (!prefs.isEnabled()) kind = kind.atLeast(SupersedeKind.FEATURE_DISABLED)
+        if (prefs.systemVpnPolicy() == komikun.vpn.policy.SystemVpnPolicy.BLOCK_WHEN_VPN_ACTIVE &&
+            environment.hasSystemVpnActive()
+        ) {
+            kind = kind.atLeast(SupersedeKind.SYSTEM_VPN_BLOCKED)
+        }
+        if (LocalNetworkPolicy.isBlocked(requiresLocalNetwork, environment.localNetworkPermissionState())) {
+            kind = kind.atLeast(SupersedeKind.LOCAL_NETWORK_BLOCKED)
+        }
+        if (prefs.activeProfileId.get() != activeId) kind = kind.atLeast(SupersedeKind.PROFILE_CHANGED)
+        return kind
+    }
+
+    /**
+     * Settles a start that a control intent superseded: cancels handles bound to the never-UP
+     * generation, applies the intent's lease action (release all for disconnect / feature-off /
+     * system-VPN / LNP; invalidate the generation for profile/config switch), stops the engine
+     * best-effort and publishes the intended final state. Returns the fail-closed exception the
+     * acquire/connect caller receives (unless the caller was itself cancelled).
+     */
+    private suspend fun settleSupersededStartLocked(
+        generation: Long,
+        kind: SupersedeKind,
+    ): VpnRouteException {
+        cancelHandlesLocked(generation)
+        cancelIdleJobLocked()
+        when (kind) {
+            SupersedeKind.CONFIG_CHANGED,
+            SupersedeKind.PROFILE_CHANGED,
+            -> leaseRegistry.invalidateGeneration(generation)
+
+            SupersedeKind.LOCAL_NETWORK_BLOCKED,
+            SupersedeKind.SYSTEM_VPN_BLOCKED,
+            SupersedeKind.FEATURE_DISABLED,
+            SupersedeKind.SHUTDOWN,
+            SupersedeKind.DISCONNECTED,
+            -> leaseRegistry.releaseAll()
+
+            SupersedeKind.NONE -> {}
+        }
+        withContext(NonCancellable) {
+            runCatching { runtime.stop(generation) }
+            synchronized(stateLock) {
+                if (localNetworkRequiredGeneration == generation) localNetworkRequiredGeneration = 0L
+                _state.value = when (kind) {
+                    SupersedeKind.DISCONNECTED -> _state.value.copy(
+                        phase = TunnelPhase.DOWN,
+                        connectedAtMillis = null,
+                        lastFailureCode = null,
+                        lastFailureMessage = null,
+                    )
+
+                    SupersedeKind.FEATURE_DISABLED,
+                    SupersedeKind.SHUTDOWN,
+                    -> _state.value.copy(
+                        phase = TunnelPhase.IDLE,
+                        connectedAtMillis = null,
+                        lastFailureCode = null,
+                        lastFailureMessage = null,
+                    )
+
+                    SupersedeKind.SYSTEM_VPN_BLOCKED -> _state.value.copy(
+                        phase = TunnelPhase.IDLE,
+                        connectedAtMillis = null,
+                        lastFailureCode = VpnFailure.SYSTEM_VPN_ACTIVE.name,
+                        lastFailureMessage = "A system VPN is active and the policy refuses to run the proxy tunnel alongside it",
+                    )
+
+                    SupersedeKind.LOCAL_NETWORK_BLOCKED -> _state.value.copy(
+                        phase = TunnelPhase.ERROR,
+                        connectedAtMillis = null,
+                        lastFailureCode = VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED.name,
+                        lastFailureMessage = LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+                    )
+
+                    SupersedeKind.CONFIG_CHANGED,
+                    SupersedeKind.PROFILE_CHANGED,
+                    -> _state.value.copy(phase = TunnelPhase.IDLE, connectedAtMillis = null)
+
+                    SupersedeKind.NONE -> _state.value
+                }
+            }
+        }
+        return when (kind) {
+            SupersedeKind.DISCONNECTED -> VpnRouteException(
+                VpnFailure.USER_DISCONNECTED,
+                "Disconnected by user; connect again to use the VPN",
+            )
+
+            SupersedeKind.FEATURE_DISABLED,
+            SupersedeKind.SHUTDOWN,
+            -> VpnRouteException(VpnFailure.FEATURE_DISABLED, "The in-app VPN feature is disabled")
+
+            SupersedeKind.SYSTEM_VPN_BLOCKED -> VpnRouteException(
+                VpnFailure.SYSTEM_VPN_ACTIVE,
+                "A system VPN is active and the policy refuses to run the proxy tunnel alongside it",
+            )
+
+            SupersedeKind.LOCAL_NETWORK_BLOCKED -> VpnRouteException(
+                VpnFailure.LOCAL_NETWORK_PERMISSION_REQUIRED,
+                LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE,
+            )
+
+            SupersedeKind.CONFIG_CHANGED,
+            SupersedeKind.PROFILE_CHANGED,
+            -> VpnRouteException(
+                VpnFailure.ROUTE_CHANGED,
+                "The tunnel route changed while the tunnel was starting",
+            )
+
+            SupersedeKind.NONE -> VpnRouteException(VpnFailure.TUNNEL_ERROR, "Tunnel start was superseded")
+        }
+    }
+
+    /**
      * The whole acquire/connect path, assumed to run under [transitionMutex]. Returns the live
      * generation plus its lease ([KunLease.Noop] when [leaseKind] is null). Throws
      * [VpnRouteException] (fail closed) for every refused start.
@@ -512,6 +771,24 @@ class VpnTunnelManager(
         explicit: Boolean,
         leaseKind: LeaseKind?,
     ): TunnelUpResult {
+        // Invariant: never start a new generation while another tunnel is live. A live tunnel
+        // whose generation belongs to a different (or cleared) active profile is stale — e.g. a
+        // profile switch whose control call could not run — so retire it fully (handles,
+        // REQUEST leases, idle timer, runtime) before any join/start decision.
+        val precheckActiveId = prefs.activeProfileId.get()
+        val staleLive = synchronized(stateLock) {
+            val snapshot = _state.value
+            RoutePolicy.isTunnelLive(snapshot.phase) &&
+                (precheckActiveId.isBlank() || snapshot.activeProfileId != precheckActiveId)
+        }
+        if (staleLive) {
+            val latched = synchronized(stateLock) { prefs.isUserDisconnectedLatched() }
+            retireCurrentLocked(
+                targetPhase = if (latched) TunnelPhase.DOWN else TunnelPhase.IDLE,
+                releaseAllLeases = false,
+                clearFailure = false,
+            )
+        }
         // Latches + profile resolution + already-up join decision: plain state reads, no
         // suspension, no registry access. The lease acquire itself runs AFTER this block so the
         // registry's count callback never runs under stateLock (lock-ordering contract).
@@ -554,16 +831,27 @@ class VpnTunnelManager(
             return TunnelUpResult(lease, joinSnapshot.generation)
         }
 
-        val activeId = prefs.activeProfileId.get()
         gatedStartChecks(explicit)
+        // Record the profile being loaded while it is still too early to publish STARTING: a
+        // concurrent profile switch in this window has no InFlightStart to attach its intent to,
+        // so it must detect this start and still restart the new profile once.
+        val activeId = synchronized(stateLock) {
+            val id = prefs.activeProfileId.get()
+            preparingStart = PreparingStart(id)
+            id
+        }
         val spec = try {
-            repository.loadPreparedConfig(
+            loadPreparedConfig(
                 activeId,
                 prefs.dnsOverride.get(),
                 prefs.mtuOverride(),
                 dohProviderId(),
             )
+        } catch (e: CancellationException) {
+            clearPreparingStart(activeId)
+            throw e
         } catch (e: Exception) {
+            clearPreparingStart(activeId)
             // A profile/config problem is not a tunnel failure: record ERROR without touching
             // the backoff/circuit counters (retrying the same broken profile must not open it).
             synchronized(stateLock) {
@@ -587,6 +875,7 @@ class VpnTunnelManager(
                 permission = environment.localNetworkPermissionState(),
             )
         ) {
+            clearPreparingStart(activeId)
             val message = LocalNetworkPolicy.PERMISSION_REQUIRED_MESSAGE
             synchronized(stateLock) {
                 _state.value = _state.value.copy(
@@ -600,6 +889,7 @@ class VpnTunnelManager(
         }
 
         val newGeneration = synchronized(stateLock) {
+            if (preparingStart?.profileId == activeId) preparingStart = null
             generation += 1
             localNetworkRequiredGeneration = 0L
             _state.value = _state.value.copy(
@@ -613,26 +903,76 @@ class VpnTunnelManager(
             )
             generation
         }
+        // Track this attempt so control operations can record an intent against it and cancel
+        // `runtime.start` even while they cannot take the transition mutex.
+        val attempt = InFlightStart(newGeneration, activeId, preStartRequiresLocalNetwork)
+        synchronized(stateLock) { inFlightStart = attempt }
+        var cancelledByControl = false
         try {
-            runtime.start(spec, newGeneration)
+            coroutineScope {
+                val startJob = async { runtime.start(spec, newGeneration) }
+                val cancelNow = synchronized(stateLock) {
+                    attempt.job = startJob
+                    attempt.cancelReason != null
+                }
+                if (cancelNow) startJob.cancel()
+                try {
+                    startJob.await()
+                } catch (e: CancellationException) {
+                    val reason = synchronized(stateLock) { attempt.cancelReason }
+                    if (reason != null && currentCoroutineContext().isActive) {
+                        cancelledByControl = true
+                    } else {
+                        throw e
+                    }
+                }
+            }
         } catch (e: CancellationException) {
-            // Cancelling the caller while `runtime.start` is suspended is not a tunnel failure:
-            // stop the engine best-effort, return to IDLE without touching the failure/backoff/
-            // circuit counters (so the next acquire can start immediately) and release nothing
-            // because no lease has been acquired yet. Cancellation itself is rethrown.
+            // Caller cancelled while `runtime.start` was suspended: not a tunnel failure. Stop
+            // the engine best-effort and release nothing (no lease acquired yet); if a control
+            // intent was recorded meanwhile, settle to its state instead of IDLE. Cancellation
+            // itself is rethrown.
             withContext(NonCancellable) {
-                runCatching { runtime.stop(newGeneration) }
                 synchronized(stateLock) {
-                    _state.value = _state.value.copy(
-                        phase = TunnelPhase.IDLE,
-                        connectedAtMillis = null,
-                        lastFailureCode = null,
-                        lastFailureMessage = null,
+                    if (inFlightStart === attempt) inFlightStart = null
+                }
+                val kind = synchronized(stateLock) {
+                    evaluateSupersedeLocked(
+                        activeId = activeId,
+                        requiresLocalNetwork = preStartRequiresLocalNetwork,
+                        recorded = attempt.cancelReason,
                     )
+                }
+                if (kind != SupersedeKind.NONE) {
+                    settleSupersededStartLocked(newGeneration, kind)
+                } else {
+                    runCatching { runtime.stop(newGeneration) }
+                    synchronized(stateLock) {
+                        _state.value = _state.value.copy(
+                            phase = TunnelPhase.IDLE,
+                            connectedAtMillis = null,
+                            lastFailureCode = null,
+                            lastFailureMessage = null,
+                        )
+                    }
                 }
             }
             throw e
         } catch (e: Exception) {
+            synchronized(stateLock) {
+                if (inFlightStart === attempt) inFlightStart = null
+            }
+            val runtimeRequiresLocal = runCatching { runtime.requiresLocalNetwork(newGeneration) }.getOrDefault(false)
+            val kind = synchronized(stateLock) {
+                evaluateSupersedeLocked(
+                    activeId = activeId,
+                    requiresLocalNetwork = preStartRequiresLocalNetwork || runtimeRequiresLocal,
+                    recorded = attempt.cancelReason,
+                )
+            }
+            if (kind != SupersedeKind.NONE) {
+                throw settleSupersededStartLocked(newGeneration, kind)
+            }
             recordStartFailure(e)
             throw when (e) {
                 is VpnRouteException -> e
@@ -644,15 +984,44 @@ class VpnTunnelManager(
                 )
             }
         }
-        val runtimeRequiresLocal = runtime.requiresLocalNetwork(newGeneration)
-        synchronized(stateLock) {
-            if (preStartRequiresLocalNetwork || runtimeRequiresLocal) {
-                localNetworkRequiredGeneration = newGeneration
+        if (cancelledByControl) {
+            synchronized(stateLock) {
+                if (inFlightStart === attempt) inFlightStart = null
             }
-            _state.value = _state.value.copy(
-                phase = TunnelPhase.UP,
-                connectedAtMillis = clock(),
+            val kind = synchronized(stateLock) {
+                evaluateSupersedeLocked(
+                    activeId = activeId,
+                    requiresLocalNetwork = preStartRequiresLocalNetwork,
+                    recorded = attempt.cancelReason,
+                )
+            }
+            throw settleSupersededStartLocked(newGeneration, kind)
+        }
+        val runtimeRequiresLocal = runtime.requiresLocalNetwork(newGeneration)
+        var supersededKind: SupersedeKind? = null
+        synchronized(stateLock) {
+            // Atomic re-check + publish: a control intent recorded before this block wins and
+            // UP is never published; one recorded after it sees a live generation and retires it.
+            val requiresLocal = preStartRequiresLocalNetwork || runtimeRequiresLocal
+            val kind = evaluateSupersedeLocked(
+                activeId = activeId,
+                requiresLocalNetwork = requiresLocal,
+                recorded = attempt.cancelReason,
             )
+            if (inFlightStart === attempt) inFlightStart = null
+            if (kind == SupersedeKind.NONE) {
+                if (requiresLocal) localNetworkRequiredGeneration = newGeneration
+                _state.value = _state.value.copy(
+                    phase = TunnelPhase.UP,
+                    connectedAtMillis = clock(),
+                )
+            } else {
+                supersededKind = kind
+            }
+        }
+        val superseded = supersededKind
+        if (superseded != null) {
+            throw settleSupersededStartLocked(newGeneration, superseded)
         }
         cancelIdleJobLocked()
         val lease =
@@ -752,6 +1121,12 @@ class VpnTunnelManager(
     private fun cancelHandlesLocked(gen: Long) {
         val handles = synchronized(stateLock) { trackedHandles.remove(gen) }
         handles?.forEach { runCatching { it.cancel() } }
+    }
+
+    private fun clearPreparingStart(profileId: String) {
+        synchronized(stateLock) {
+            if (preparingStart?.profileId == profileId) preparingStart = null
+        }
     }
 
     private fun recordStartFailure(e: Throwable) {
@@ -904,6 +1279,37 @@ class VpnTunnelManager(
     }
 
     private class TrackedHandle(val cancel: () -> Unit)
+
+    /**
+     * The control intent a start attempt was superseded by, in priority order (higher ordinal
+     * wins when several intents land on the same attempt).
+     */
+    private enum class SupersedeKind(val priority: Int) {
+        NONE(0),
+        CONFIG_CHANGED(1),
+        PROFILE_CHANGED(2),
+        LOCAL_NETWORK_BLOCKED(3),
+        SYSTEM_VPN_BLOCKED(4),
+        FEATURE_DISABLED(5),
+        SHUTDOWN(6),
+        DISCONNECTED(7),
+        ;
+
+        fun atLeast(other: SupersedeKind): SupersedeKind = if (priority >= other.priority) this else other
+    }
+
+    /** The attempt currently inside `runtime.start`, tracked for control-intent cancellation. */
+    private class InFlightStart(
+        val generation: Long,
+        val profileId: String,
+        val preStartRequiresLocalNetwork: Boolean,
+    ) {
+        var job: Job? = null
+        var cancelReason: SupersedeKind? = null
+    }
+
+    /** The profile a start is loading before it publishes STARTING. */
+    private class PreparingStart(val profileId: String)
 
     /** Internal: the live generation plus its lease from [ensureTunnelUpLocked]. */
     private class TunnelUpResult(val lease: KunLease, val generation: Long)
