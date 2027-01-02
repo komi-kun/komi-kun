@@ -1,49 +1,62 @@
 // SPDX-License-Identifier: Apache-2.0
 package komikun.vpn.e2e
 
-import android.app.Activity
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.util.Log
-import android.view.ViewGroup
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
-import komikun.network.KunNetworkRouting
-import komikun.network.KunRouteException
 import komikun.network.KunWebViewSession
 import komikun.vpn.VpnController
+import komikun.vpn.webview.VpnWebViewBlockedPane
+import komikun.vpn.webview.VpnWebViewGate
+import komikun.vpn.webview.VpnWebViewLoadingPane
+import komikun.vpn.webview.rememberVpnWebRtcMitigationEnabled
+import komikun.vpn.webview.rememberVpnWebViewGate
 import komikun.webview.applyVpnWebRtcMitigation
-import kotlinx.coroutines.runBlocking
 import mihon.app.di.appGraph
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Debug-only, non-exported WebView host used by the `komikun.vpn.e2e` instrumentation suite to
  * exercise a real WebView through the production in-app VPN seam without driving the full app UI.
  *
- * It acquires a [KunWebViewSession] on a background thread before creating/loading any WebView
- * (mirroring `VpnWebViewGate`), installs the WebRTC/WebTransport mitigation via the production
- * helper when the session uses the proxy and the resolved setting is on (mirroring
- * `WebViewScreenContent`), and exposes its state/methods to the same-process instrumentation tests.
- * It contains no production hook and lives only in the debug variant.
+ * Since the E2E harness review it hosts the PRODUCTION Compose gate
+ * (`rememberVpnWebViewGate` / `VpnWebViewGate`) and the production mitigation setting
+ * (`rememberVpnWebRtcMitigationEnabled`) inside a `ComponentActivity`:
+ *  - the session is acquired off-main by the production gate before any WebView exists;
+ *  - loading and blocked states render the production `VpnWebViewLoadingPane` /
+ *    `VpnWebViewBlockedPane` (including the production Retry action);
+ *  - a WebView is created only while the gate holds a valid session, and the production
+ *    `applyVpnWebRtcMitigation(session.usesProxy && mitigationSetting)` runs before the first
+ *    load (mirroring `WebViewScreenContent`'s factory);
+ *  - navigation is swallowed when the held session is invalid.
+ *
+ * It still exposes volatile state/methods to the same-process instrumentation tests (page
+ * completion markers, JS evaluation, teardown). It contains no production hook and lives only in
+ * the debug variant.
  */
-class VpnE2eWebViewActivity : Activity() {
+class VpnE2eWebViewActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_URL = "url"
         const val EXTRA_SOURCE_ID = "sourceId"
-        private const val TAG = "VpnE2eWebView"
     }
-
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val destroyed = AtomicBoolean(false)
 
     @Volatile var sourceId: Long? = null
 
@@ -75,6 +88,12 @@ class VpnE2eWebViewActivity : Activity() {
 
     @Volatile var loadStarted: Boolean = false
 
+    private val destroyed = AtomicBoolean(false)
+
+    private val currentGate = AtomicReference<VpnWebViewGate?>(null)
+
+    private var controllerRef: VpnController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sourceId = if (intent.hasExtra(EXTRA_SOURCE_ID)) {
@@ -89,55 +108,92 @@ class VpnE2eWebViewActivity : Activity() {
             return
         }
         lastRequestedUrl = url
-        val controller = applicationContext.appGraph.vpnController
-        Thread({
-            try {
-                val acquired = runBlocking { KunNetworkRouting.acquireWebViewSession(sourceId) }
-                if (!acquired.isValid) {
-                    runCatching { acquired.close() }
-                    mainHandler.post {
-                        acquireFailureCode = "SESSION_INVALID"
-                        acquireFailureMessage = "the acquired WebView session is not valid"
-                    }
-                    return@Thread
-                }
-                mainHandler.post { onSessionAcquired(acquired, url, controller) }
-            } catch (e: KunRouteException) {
-                Log.i(TAG, "WebView session acquire failed code=${e.code}")
-                mainHandler.post {
-                    acquireFailureCode = e.code ?: "UNKNOWN"
-                    acquireFailureMessage = e.message
-                }
-            } catch (t: Throwable) {
-                Log.i(TAG, "WebView session acquire threw ${t.javaClass.simpleName}")
-                mainHandler.post {
-                    acquireFailureCode = "ERROR"
-                    acquireFailureMessage = "${t.javaClass.simpleName}: ${t.message}"
-                }
+        controllerRef = applicationContext.appGraph.vpnController
+        val activitySourceId = sourceId
+        setContent {
+            MaterialTheme {
+                VpnE2eGateHost(activitySourceId, url)
             }
-        }, "vpn-e2e-webview-acquire").start()
+        }
     }
 
-    private fun onSessionAcquired(
-        session: KunWebViewSession,
-        url: String,
-        controller: VpnController,
-    ) {
-        if (destroyed.get()) {
-            runCatching { session.close() }
-            return
-        }
-        this.session = session
-        sessionUsesProxy = session.usesProxy
-        sessionValidAtAcquire = session.isValid
-        acquireSucceeded = true
+    @Composable
+    private fun VpnE2eGateHost(activitySourceId: Long?, url: String) {
+        // THE production gate: acquires off-main, watches session validity/route changes,
+        // handles background release and exposes Loading/Allowed/Blocked + Retry.
+        val gate = rememberVpnWebViewGate(activitySourceId)
+        // THE production mitigation setting (global + per-source tri-state, live-observable).
+        val mitigationSetting = rememberVpnWebRtcMitigationEnabled(activitySourceId)
+        val currentUrl = rememberUpdatedState(url)
 
+        SideEffect {
+            currentGate.set(gate)
+            recordGateState(gate)
+        }
+
+        val session = gate.session
+        when {
+            gate.isLoading -> VpnWebViewLoadingPane(modifier = Modifier.fillMaxSize())
+            session == null -> VpnWebViewBlockedPane(
+                failureCode = gate.failureCode,
+                onRetry = gate::retry,
+                modifier = Modifier.fillMaxSize(),
+            )
+            else -> key(session) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        createWebView(context, session, mitigationSetting, currentUrl.value)
+                    },
+                    update = { /* the WebView is driven imperatively by loadUrlAndReset/evaluateJs */ },
+                )
+            }
+        }
+    }
+
+    private fun recordGateState(gate: VpnWebViewGate) {
+        val held = gate.session
+        if (held != null) {
+            // A new session (retry/re-acquire) invalidates the previous ready signal; the
+            // AndroidView factory's createWebView() marks acquireSucceeded only after webView and
+            // mitigationApplied are assigned. The factory can run before this SideEffect (it sets
+            // `session` there too), so only clear the flag when the session actually changed.
+            if (session !== held) {
+                acquireSucceeded = false
+            }
+            acquireFailureCode = null
+            acquireFailureMessage = null
+            sessionUsesProxy = held.usesProxy
+            sessionValidAtAcquire = held.isValid
+            session = held
+        } else {
+            acquireSucceeded = false
+            session = null
+            if (gate.isLoading) {
+                acquireFailureCode = null
+                acquireFailureMessage = null
+            } else {
+                // The production gate's blocked state carries the typed route/acquire failure
+                // code when there is one (e.g. USER_DISCONNECTED); a generic blocked state is
+                // reported as BLOCKED so the instrumentation waiters can observe termination.
+                acquireFailureCode = gate.failureCode ?: "BLOCKED"
+                acquireFailureMessage = gate.failureCode
+            }
+        }
+    }
+
+    private fun createWebView(
+        context: android.content.Context,
+        session: KunWebViewSession,
+        mitigationSetting: Boolean,
+        url: String,
+    ): WebView {
         // Mirrors WebViewScreenContent/VpnWebViewGate: mitigation is installed before the first
         // loadUrl, only when the session actually proxy-routes and the resolved setting is on.
-        val tunnelRequired = session.usesProxy && controller.isWebRtcMitigationEnabled(sourceId)
-        val created = WebView(this)
+        val tunnelRequired = session.usesProxy && mitigationSetting
+        val created = WebView(context)
         created.setDefaultSettings()
-        mitigationApplied = created.applyVpnWebRtcMitigation(tunnelRequired)
+        val applied = created.applyVpnWebRtcMitigation(tunnelRequired)
         created.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 loadStarted = true
@@ -177,9 +233,30 @@ class VpnE2eWebViewActivity : Activity() {
                 handler?.cancel()
             }
         }
+        if (destroyed.get()) {
+            runCatching { created.destroy() }
+            return created
+        }
+        // Publish the session + WebView readiness fields before acquireSucceeded so waiters that
+        // observe acquireSucceeded=true can rely on webView/mitigationApplied/session metadata.
+        this.session = session
+        sessionUsesProxy = session.usesProxy
+        sessionValidAtAcquire = session.isValid
+        acquireFailureCode = null
+        acquireFailureMessage = null
+        mitigationApplied = applied
         webView = created
-        setContentView(created)
-        created.loadUrl(url)
+        lastRequestedUrl = url
+        acquireSucceeded = true
+        if (session.isValid) {
+            created.loadUrl(url)
+        }
+        return created
+    }
+
+    /** Retries a blocked production gate (the blocked pane's Retry action). Main thread only. */
+    fun retryGate() {
+        currentGate.get()?.retry()
     }
 
     /** Resets completion/error markers and loads [url]; must be called on the main thread. */
@@ -205,7 +282,10 @@ class VpnE2eWebViewActivity : Activity() {
         created.evaluateJavascript(script) { value -> onResult(value) }
     }
 
-    /** Closes the session and destroys the WebView; must be called on the main thread. */
+    /**
+     * Rejects further loads and destroys the WebView; the production gate's composition
+     * disposal closes the held session (closing it here as well is idempotent).
+     */
     fun closeSession() {
         if (!destroyed.compareAndSet(false, true)) {
             session?.let { runCatching { it.close() } }
@@ -215,14 +295,16 @@ class VpnE2eWebViewActivity : Activity() {
         val held = session
         session = null
         sessionUsesProxy = false
+        acquireSucceeded = false
         runCatching { held?.close() }
         val created = webView
         webView = null
         if (created != null) {
             runCatching { created.stopLoading() }
-            runCatching { (created.parent as? ViewGroup)?.removeView(created) }
+            runCatching { (created.parent as? android.view.ViewGroup)?.removeView(created) }
             runCatching { created.destroy() }
         }
+        currentGate.set(null)
     }
 
     override fun onDestroy() {

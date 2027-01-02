@@ -36,6 +36,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -79,16 +80,28 @@ class E2eArgs private constructor(
     val configNoDns: String,
     val configLocalEndpoint: String,
     val configPublicEndpoint: String,
-    val directPort: Int,
+    val httpPort: Int,
+    val httpsPort: Int,
     val controlPort: Int,
     val httpsEnabled: Boolean,
+    val dohProviderId: Int,
+    val appDohHost: String,
 ) {
-    val directHostBase: String get() = "http://direct.test:$directPort"
-    val directIpBase: String get() = "http://10.0.2.2:$directPort"
-    val tunnelHttpBase: String get() = "http://tunnel.test"
-    val tunnelHttpIpBase: String get() = "http://10.88.0.81"
-    val tunnelHttpsBase: String get() = "https://tunnel.test"
-    val tunnelHttpsIpBase: String get() = "https://10.88.0.81"
+    // The lab uses the SAME numeric port for the tunnel and direct sentinels on
+    // each protocol, so a leaked direct request for a tunnel hostname reaches
+    // the direct sentinel at httpPort/httpsPort and a tunnel-routed direct.test
+    // request reaches the tunnel sentinel at httpPort/httpsPort.
+    val directHostBase: String get() = "http://direct.test:$httpPort"
+    val directIpBase: String get() = "http://10.0.2.2:$httpPort"
+    val directHttpsHostBase: String get() = "https://direct.test:$httpsPort"
+    val directHttpsIpBase: String get() = "https://10.0.2.2:$httpsPort"
+    val tunnelHttpBase: String get() = "http://tunnel.test:$httpPort"
+    val tunnelHttpIpBase: String get() = "http://10.88.0.81:$httpPort"
+    val tunnelHttpsBase: String get() = "https://tunnel.test:$httpsPort"
+    val tunnelHttpsIpBase: String get() = "https://10.88.0.81:$httpsPort"
+
+    /** App-DoH test hostname: only resolvable through the selected app DoH provider endpoint. */
+    val appDohHttpBase: String get() = "http://$appDohHost:$httpPort"
 
     /** Extracts a config's `PrivateKey = ...` value without logging it. */
     fun privateKeyOf(config: String, label: String): String {
@@ -102,7 +115,8 @@ class E2eArgs private constructor(
     }
 
     override fun toString(): String =
-        "E2eArgs(directPort=$directPort, controlPort=$controlPort, httpsEnabled=$httpsEnabled, configs=<redacted>)"
+        "E2eArgs(httpPort=$httpPort, httpsPort=$httpsPort, controlPort=$controlPort, " +
+            "httpsEnabled=$httpsEnabled, configs=<redacted>)"
 
     companion object {
         fun load(): E2eArgs {
@@ -122,8 +136,11 @@ class E2eArgs private constructor(
             val noDns = required("configNoDns")
             val local = required("configLocalEndpoint")
             val public = required("configPublicEndpoint")
-            val direct = required("directPort")
+            val http = required("httpPort")
+            val https = required("httpsPort")
             val control = required("controlPort")
+            val dohProvider = required("dohProviderId")
+            val appDohHost = required("appDohHost")
             if (missing.isNotEmpty()) {
                 throw AssertionError(
                     "Missing required instrumentation argument(s): ${missing.joinToString(", ")}",
@@ -144,15 +161,23 @@ class E2eArgs private constructor(
                 return parsed
             }
 
+            val parsedDohProvider = dohProvider.trim().toIntOrNull()
+                ?: throw AssertionError(
+                    "Instrumentation argument dohProviderId must be an integer, got '$dohProvider'",
+                )
+
             return E2eArgs(
                 configA = decode("configA", a),
                 configB = decode("configB", b),
                 configNoDns = decode("configNoDns", noDns),
                 configLocalEndpoint = decode("configLocalEndpoint", local),
                 configPublicEndpoint = decode("configPublicEndpoint", public),
-                directPort = port("directPort", direct),
+                httpPort = port("httpPort", http),
+                httpsPort = port("httpsPort", https),
                 controlPort = port("controlPort", control),
                 httpsEnabled = raw.getString("httpsEnabled")?.trim()?.equals("true", ignoreCase = true) == true,
+                dohProviderId = parsedDohProvider,
+                appDohHost = appDohHost.trim(),
             )
         }
     }
@@ -172,10 +197,13 @@ fun logStep(message: String) {
 }
 
 /**
- * Emits a machine-readable event for the host runner. `sendStatus` is forwarded by
- * `am instrument -r` as `INSTRUMENTATION_STATUS: vpn_e2e_event=<event>` (and any extras as
- * `vpn_e2e_<key>=<value>`) while the test keeps running, so the runner can interject (grant the
- * permission, run a shell-UID check, revoke the permission). Also logged and printed.
+ * Emits a machine-readable event for the host runner. Two channels are written so a buffered
+ * `adb shell am instrument` stdout cannot lose the event:
+ *  1. `sendStatus` is forwarded by `am instrument -r` as `INSTRUMENTATION_STATUS:
+ *     vpn_e2e_event=<event>` (fallback channel, also logged/printed);
+ *  2. the event is appended to the app's private `filesDir/e2e_events.log`, which the host
+ *     runner polls over `adb shell run-as app.komikun.dev cat ...` (primary channel).
+ * The line format is `vpn_e2e_event=<event> <key>=<value> ...`; values never carry secrets.
  */
 fun emitE2eEvent(event: String, extras: Map<String, String> = emptyMap()) {
     val bundle = Bundle().apply {
@@ -185,7 +213,26 @@ fun emitE2eEvent(event: String, extras: Map<String, String> = emptyMap()) {
     InstrumentationRegistry.getInstrumentation().sendStatus(0, bundle)
     Log.i(VPN_E2E_TAG, "VPN_E2E_EVENT:$event")
     println("VPN_E2E_EVENT:$event")
+    try {
+        val line = buildString {
+            append("vpn_e2e_event=").append(event)
+            for ((key, value) in extras) {
+                append(' ').append(key).append('=').append(value.replace('\n', ' ').replace('\r', ' '))
+            }
+            append('\n')
+        }
+        synchronized(E2E_EVENTS_LOCK) {
+            val file = java.io.File(context.filesDir, E2E_EVENTS_FILE)
+            file.appendText(line, Charsets.UTF_8)
+        }
+    } catch (_: Throwable) {
+        // The status-bundle channel remains as fallback; never fail a test on event delivery.
+    }
 }
+
+private const val E2E_EVENTS_FILE = "e2e_events.log"
+private val E2E_EVENTS_LOCK = Any()
+private val context: Context get() = VPN_E2E_CONTEXT
 
 /**
  * Clears all feature state used by the E2E suite between tests: disconnects/retires the tunnel,
@@ -205,6 +252,7 @@ suspend fun resetVpnState(controller: VpnController) {
     runCatching { withTimeoutOrNull(10_000) { controller.setMtuOverride(0) } }
     controller.setWebViewTunneling(true)
     controller.setWebRtcMitigation(true)
+    runCatching { context.appGraph.networkPreferences.dohProvider.set(-1) }
     controller.preferences.setSystemVpnPolicy(
         komikun.vpn.policy.SystemVpnPolicy.ALLOW_WITH_WARNING,
     )
@@ -370,12 +418,29 @@ fun scopedClient(scope: KunRouteScope): OkHttpClient {
     return KunNetworkRouting.scopeClient(builder, scope).build()
 }
 
+/**
+ * A deliberately non-VPN-routed client for the direct-traffic sentinel checks (the negative
+ * control for tunnel-routing assertions). Since `App.onCreate` installs the process-default
+ * `ProxySelector` wrapper that routes bare `OkHttpClient()` traffic through the VPN, this client
+ * must explicitly opt out with `Proxy.NO_PROXY` — otherwise it would follow the extension-relay
+ * path (the bare-client test covers that path separately).
+ */
 fun rawClient(): OkHttpClient = OkHttpClient.Builder()
+    .proxy(Proxy.NO_PROXY)
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .writeTimeout(15, TimeUnit.SECONDS)
     .callTimeout(25, TimeUnit.SECONDS)
     .build()
+
+/**
+ * A genuinely extension-style client: the plain default constructor (no explicit proxy, no
+ * proxy selector, no custom timeouts or authenticators). It captures whatever
+ * `ProxySelector.getDefault()` is at construction time — which after `App.onCreate` is the
+ * feature's process-default wrapper — so it exercises the unmanaged-client path extensions use.
+ * Always create a fresh instance (fresh connection pool) per sub-phase.
+ */
+fun bareOkHttpClient(): OkHttpClient = OkHttpClient()
 
 data class HttpResult(val code: Int, val body: String)
 
@@ -427,6 +492,18 @@ fun assertDirectSentinel(body: String, context: String = "") {
     val remote = sentinelField(body, "remote")
     assertTrue(
         "$context direct sentinel must report a non-tunnel remote; remote=$remote body=${body.take(500)}",
+        remote != null && !remote.startsWith("10.88."),
+    )
+}
+
+fun assertDirectHttpsSentinel(body: String, context: String = "") {
+    assertTrue(
+        "$context direct HTTPS sentinel body must contain server=direct-https; body=${body.take(500)}",
+        body.contains("server=direct-https"),
+    )
+    val remote = sentinelField(body, "remote")
+    assertTrue(
+        "$context direct HTTPS sentinel must report a non-tunnel remote; remote=$remote body=${body.take(500)}",
         remote != null && !remote.startsWith("10.88."),
     )
 }
@@ -523,6 +600,35 @@ fun relayEndpoint(controller: VpnController): WebViewRelayEndpoint? {
     return relay.endpoint
 }
 
+/**
+ * Reads the private `extensionRelay` field of `VpnHost` (the dedicated relay behind the
+ * process-default proxy selector for extension-created clients) and returns its current endpoint.
+ */
+fun extensionRelayEndpoint(controller: VpnController): WebViewRelayEndpoint? {
+    val field = VpnHost::class.java.getDeclaredField("extensionRelay")
+    field.isAccessible = true
+    val relay = field.get(controller.host) as WebViewProxyRelay
+    return relay.endpoint
+}
+
+fun waitForExtensionRelayEndpoint(
+    controller: VpnController,
+    present: Boolean,
+    timeoutMs: Long = 10_000,
+): WebViewRelayEndpoint? {
+    val holder = AtomicReference<WebViewRelayEndpoint?>()
+    waitFor(
+        timeoutMs,
+        if (present) "extension relay endpoint present" else "extension relay endpoint cleared",
+        detail = { "endpoint=${extensionRelayEndpoint(controller)}" },
+    ) {
+        val endpoint = extensionRelayEndpoint(controller)
+        holder.set(endpoint)
+        (endpoint != null) == present
+    }
+    return holder.get()
+}
+
 fun waitForRelayEndpoint(
     controller: VpnController,
     present: Boolean,
@@ -589,14 +695,28 @@ class WebViewSessionDriver(
         try {
             waitFor(timeoutMs, "WebView session acquire to finish") {
                 val a = activity
-                a != null && (a.acquireSucceeded || a.acquireFailureCode != null)
+                a != null &&
+                    ((a.acquireSucceeded && a.webView != null) || a.acquireFailureCode != null)
             }
         } catch (e: AssertionError) {
             val a = activity
             throw AssertionError(
                 "${e.message}; acquireSucceeded=${a?.acquireSucceeded}, " +
+                    "webView=${a?.webView != null}, mitigationApplied=${a?.mitigationApplied}, " +
                     "failureCode=${a?.acquireFailureCode}, failure=${a?.acquireFailureMessage}",
             )
+        }
+        return currentActivity()
+    }
+
+    /**
+     * Waits until the production gate holds a session (retry/re-acquire path). The success
+     * signal is published only after the WebView factory assigned webView + mitigationApplied.
+     */
+    fun waitForAcquireSuccess(timeoutMs: Long = 30_000): VpnE2eWebViewActivity {
+        waitFor(timeoutMs, "WebView session acquire success") {
+            val a = activity
+            a != null && a.acquireSucceeded && a.webView != null
         }
         return currentActivity()
     }
@@ -615,6 +735,96 @@ class WebViewSessionDriver(
             throw AssertionError(
                 "${e.message}; pageFinished=${a?.pageFinished}, pageFinishedUrl=${a?.pageFinishedUrl}, " +
                     "lastRequestedUrl=${a?.lastRequestedUrl}, loadError=${a?.loadErrorDescription}",
+            )
+        }
+        return currentActivity()
+    }
+
+    fun loadUrlAndReset(url: String) {
+        scenario.onActivity { it.loadUrlAndReset(url) }
+    }
+
+    /** Clicks the production blocked pane's Retry action (via the gate). Main thread. */
+    fun retryGate() {
+        scenario.onActivity { it.retryGate() }
+    }
+
+    fun eval(script: String, timeoutMs: Long = 10_000): String? {
+        val ref = AtomicReference<String?>()
+        val latch = CountDownLatch(1)
+        scenario.onActivity { activity ->
+            activity.evaluateJs(script) { value ->
+                ref.set(value)
+                latch.countDown()
+            }
+        }
+        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            throw AssertionError("evaluateJavascript timed out after ${timeoutMs}ms")
+        }
+        return ref.get()
+    }
+
+    fun evalString(script: String, timeoutMs: Long = 10_000): String? =
+        decodeJsString(eval(script, timeoutMs))
+
+    fun evalObject(script: String, timeoutMs: Long = 10_000): JSONObject {
+        val raw = eval(script, timeoutMs)
+            ?: throw AssertionError("evaluateJavascript returned no value for object probe")
+        try {
+            return JSONObject(raw)
+        } catch (e: Exception) {
+            throw AssertionError("evaluateJavascript result is not a JSON object: ${raw.take(300)}")
+        }
+    }
+
+    override fun close() {
+        runCatching { scenario.onActivity { it.closeSession() } }
+        runCatching { scenario.close() }
+        activity = null
+    }
+}
+
+/**
+ * Drives the debug-only [VpnE2eRawWebViewActivity] (an UNMANAGED, extension-style WebView that
+ * bypasses the production gate/session/lease/mitigation): exposes its volatile state and
+ * main-thread helpers for JS evaluation and teardown.
+ */
+class RawWebViewDriver(
+    context: Context,
+    url: String,
+) : AutoCloseable {
+
+    private val scenario: ActivityScenario<VpnE2eRawWebViewActivity>
+
+    @Volatile private var activity: VpnE2eRawWebViewActivity? = null
+
+    init {
+        val intent = Intent(context, VpnE2eRawWebViewActivity::class.java)
+            .putExtra(VpnE2eRawWebViewActivity.EXTRA_URL, url)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        scenario = ActivityScenario.launch(intent)
+        scenario.onActivity { activity = it }
+    }
+
+    private fun currentActivity(): VpnE2eRawWebViewActivity =
+        activity ?: throw AssertionError("Raw WebView activity is not available")
+
+    /** Waits until the page finishes, or a main-frame error/HTTP error is recorded. */
+    fun waitForPage(expectedUrl: String? = null, timeoutMs: Long = 30_000): VpnE2eRawWebViewActivity {
+        val target = expectedUrl ?: activity?.lastRequestedUrl
+        try {
+            waitFor(timeoutMs, "raw WebView page to finish (url=$target)") {
+                val a = activity ?: return@waitFor false
+                a.loadErrorCode != null ||
+                    a.httpErrorCode != null ||
+                    (a.pageFinished && (target == null || a.pageFinishedUrl == target))
+            }
+        } catch (e: AssertionError) {
+            val a = activity
+            throw AssertionError(
+                "${e.message}; pageFinished=${a?.pageFinished}, pageFinishedUrl=${a?.pageFinishedUrl}, " +
+                    "lastRequestedUrl=${a?.lastRequestedUrl}, loadError=${a?.loadErrorDescription}, " +
+                    "httpError=${a?.httpErrorCode}",
             )
         }
         return currentActivity()
@@ -653,7 +863,7 @@ class WebViewSessionDriver(
     }
 
     override fun close() {
-        runCatching { scenario.onActivity { it.closeSession() } }
+        runCatching { scenario.onActivity { it.close() } }
         runCatching { scenario.close() }
         activity = null
     }

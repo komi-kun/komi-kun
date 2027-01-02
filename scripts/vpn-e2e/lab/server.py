@@ -2,19 +2,35 @@
 # SPDX-License-Identifier: Apache-2.0
 """In-container server for the komi-kun VPN E2E lab (Python 3 stdlib only).
 
-Runs four HTTP servers plus two UDP DNS listeners:
-  * tunnel-http  0.0.0.0:80    (reached through the WireGuard tunnel)
-  * tunnel-https 0.0.0.0:443   (TLS with /certs/server.crt + /certs/server.key)
-  * direct-http  0.0.0.0:8080  (direct-path sentinel, leak trap)
-  * control      0.0.0.0:8090  (/health, /wg)
+Runs five HTTP servers plus two UDP DNS listeners, optional in-tunnel DoH and
+an underlay-independent app-DoH endpoint:
+  * tunnel-http  $VPN_E2E_TUNNEL_BIND_IP:$VPN_E2E_HTTP_PORT    (through the tunnel)
+  * tunnel-https $VPN_E2E_TUNNEL_BIND_IP:$VPN_E2E_HTTPS_PORT   (TLS with /certs/server.crt + /certs/server.key)
+  * direct-http  $VPN_E2E_DIRECT_BIND_IP:$VPN_E2E_HTTP_PORT    (direct-path sentinel, leak trap)
+  * direct-https $VPN_E2E_DIRECT_BIND_IP:$VPN_E2E_HTTPS_PORT   (TLS direct-path sentinel, leak trap)
+  * control      0.0.0.0:$VPN_E2E_CONTROL_PORT                 (/health, /wg)
   * system DNS   $VPN_E2E_SYSTEM_DNS_IP:53/udp  (emulator slirp DNS; the per-run
                  container IP is passed by lab.sh via -e VPN_E2E_SYSTEM_DNS_IP)
   * tunnel DNS   10.88.0.53:53/udp    (tunnel-side DNS)
+  * DoH          $VPN_E2E_DOH_BIND_IPS:443/tcp (TLS, application/dns-message) —
+                 the lab binds a chosen app DoH provider's literal bootstrap IPs
+                 on lo (entrypoint.sh), answers A for `appdoh.test` with the tunnel
+                 sentinel IP and AAAA NODATA, and logs every TLS connection
+                 (`doh_conns.jsonl`: remote, tls ok/error type only — never certs or
+                 keys) and every query (`doh.jsonl`: name/qtype/method/remote)
+
+The tunnel and direct sentinels share the SAME numeric HTTP port (and the same
+numeric HTTPS port) on different bind addresses: the tunnel address 10.88.0.81
+(tunnel zone) and the container bridge address published on host 127.0.0.1
+(system zone -> emulator 10.0.2.2). A request that leaks from one route to the
+other therefore reaches the OTHER sentinel on the same port and is recorded as
+a crossed `/tt/` or `/dt/` path.
 
 Sentinels append one JSON line per request to /logs/sentinel.jsonl; DNS appends
 one JSON line per query to /logs/dns.jsonl.
 """
 
+import base64
 import json
 import os
 import signal
@@ -36,6 +52,25 @@ CERT_DIR = os.environ.get("VPN_E2E_CERT_DIR", "/certs")
 SYSTEM_DNS_BIND = (os.environ.get("VPN_E2E_SYSTEM_DNS_IP", "172.30.250.2"), 53)
 TUNNEL_DNS_BIND = ("10.88.0.53", 53)
 
+# Same numeric port for the tunnel and direct sentinels on each protocol; only
+# the bind address differs (tunnel 10.88.0.81 vs the container bridge address
+# published on host 127.0.0.1 -> emulator 10.0.2.2). Picked per run by lab.sh.
+HTTP_PORT = int(os.environ.get("VPN_E2E_HTTP_PORT", "18080"))
+HTTPS_PORT = int(os.environ.get("VPN_E2E_HTTPS_PORT", "18443"))
+CONTROL_PORT = int(os.environ.get("VPN_E2E_CONTROL_PORT", "8090"))
+TUNNEL_BIND_IP = os.environ.get("VPN_E2E_TUNNEL_BIND_IP", "10.88.0.81")
+DIRECT_BIND_IP = os.environ.get("VPN_E2E_DIRECT_BIND_IP", "127.0.0.1")
+
+# In-tunnel app-DoH endpoint: the literal bootstrap IPs of the chosen app DoH provider
+# (lab.sh passes them; entrypoint.sh assigns each as /32 on lo inside the container, so a
+# tunnel-routed DoH dial to a bootstrap IP lands here). Empty disables the listener.
+DOH_BIND_IPS = [ip for ip in os.environ.get("VPN_E2E_DOH_BIND_IPS", "").split() if ip]
+DOH_PORT = int(os.environ.get("VPN_E2E_DOH_PORT", "443"))
+DOH_TEST_HOST = os.environ.get("VPN_E2E_DOH_TEST_HOST", "appdoh.test")
+# Only the DoH test name is answered; anything else is NXDOMAIN (a leak via system DNS
+# would never resolve because appdoh.test is deliberately absent from SYSTEM_ZONE).
+DOH_ZONE = {DOH_TEST_HOST: TUNNEL_BIND_IP}
+
 # System (direct path) zone: everything points at the host loopback as seen by
 # the Android emulator, so a direct-path request for a tunnel hostname lands on
 # the direct sentinel instead of the tunnel.
@@ -46,11 +81,14 @@ SYSTEM_ZONE = {
     "sw.test": "10.0.2.2",
     "peer.local": "10.0.2.2",
 }
-# Tunnel zone: resolves to the tunnel-side HTTP/HTTPS sentinel.
+# Tunnel zone: resolves to the tunnel-side HTTP/HTTPS sentinel. `direct.test`
+# is mapped here on purpose: a direct-designated path that is misrouted through
+# the tunnel hits the tunnel sentinel and its `/dt/` path trips the host check.
 TUNNEL_ZONE = {
     "tunnel.test": "10.88.0.81",
     "webview.test": "10.88.0.81",
     "sw.test": "10.88.0.81",
+    "direct.test": "10.88.0.81",
 }
 
 MAX_ECHO_BODY = 2048
@@ -58,7 +96,22 @@ SENTINEL_DELAY_MAX_MS = 10000
 
 _sentinel_lock = threading.Lock()
 _dns_lock = threading.Lock()
+_doh_lock = threading.Lock()
+_doh_conn_lock = threading.Lock()
 _log_files = {}
+
+_LOG_NAMES = {
+    "sentinel": "sentinel.jsonl",
+    "dns": "dns.jsonl",
+    "doh": "doh.jsonl",
+    "doh_conn": "doh_conns.jsonl",
+}
+_LOG_LOCKS = {
+    "sentinel": _sentinel_lock,
+    "dns": _dns_lock,
+    "doh": _doh_lock,
+    "doh_conn": _doh_conn_lock,
+}
 
 
 def _open_log(name):
@@ -69,11 +122,11 @@ def _open_log(name):
 
 
 def _append_jsonl(kind, record):
-    lock = _sentinel_lock if kind == "sentinel" else _dns_lock
+    lock = _LOG_LOCKS.get(kind, _sentinel_lock)
     with lock:
         fh = _log_files.get(kind)
         if fh is None:
-            fh = _open_log("sentinel.jsonl" if kind == "sentinel" else "dns.jsonl")
+            fh = _open_log(_LOG_NAMES.get(kind, kind + ".jsonl"))
             _log_files[kind] = fh
         fh.write(json.dumps(record, separators=(",", ":")) + "\n")
         fh.flush()
@@ -212,6 +265,167 @@ def _dns_listener(listener_name, bind_addr, zone, stop_event):
 
 
 # --------------------------------------------------------------------------- #
+# In-tunnel DoH endpoint (application/dns-message over TLS)
+# --------------------------------------------------------------------------- #
+
+
+def _doh_log_conn(event, remote, **extra):
+    record = {
+        "ts": round(time.time(), 3),
+        "kind": "doh_conn",
+        "event": event,
+        "remote": remote,
+    }
+    record.update(extra)
+    try:
+        _append_jsonl("doh_conn", record)
+    except Exception:
+        pass
+
+
+def _doh_parse_query(method, target, body):
+    """Returns the raw DNS wire query bytes from a GET ?dns= or a POST body."""
+    if method == "POST":
+        return body
+    if method == "GET":
+        parsed = urlsplit(target)
+        values = parse_qs(parsed.query, keep_blank_values=True).get("dns", [])
+        if not values:
+            raise ValueError("missing dns query parameter")
+        token = values[0].replace("-", "+").replace("_", "/")
+        token += "=" * (-len(token) % 4)
+        return base64.b64decode(token)
+    raise ValueError("unsupported method")
+
+
+def _doh_http_response(status_line, content_type, body):
+    head = (
+        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        % (status_line, content_type, len(body))
+    )
+    return head.encode("ascii") + body
+
+
+def _doh_handle_request(method, target, body, remote):
+    try:
+        query = _doh_parse_query(method, target, body)
+        qid, flags, qbytes, lname, qtype, qclass = _dns_respond(query)
+    except Exception as exc:  # noqa: BLE001 - malformed request, reply 400
+        return _doh_http_response(
+            "400 Bad Request", "text/plain; charset=utf-8",
+            ("bad dns query: %s\n" % exc.__class__.__name__).encode("utf-8"),
+        )
+    try:
+        _append_jsonl("doh", {
+            "ts": round(time.time(), 3),
+            "kind": "doh",
+            "method": method,
+            "name": lname,
+            "qtype": _qtype_name(qtype),
+            "remote": remote,
+        })
+    except Exception:
+        pass
+    reply = _build_dns_response(qid, flags, qbytes, lname, qtype, qclass, DOH_ZONE)
+    return _doh_http_response("200 OK", "application/dns-message", reply)
+
+
+def _doh_handle_conn(conn, addr, ctx, bind_ip, bind_port):
+    remote = addr[0]
+    _doh_log_conn("accept", remote, bind=bind_ip, port=bind_port)
+    tls = None
+    try:
+        conn.settimeout(10.0)
+        try:
+            tls = ctx.wrap_socket(conn, server_side=True)
+        except ssl.SSLError as exc:
+            # Error class only: the message can echo names/cert details; never log it.
+            _doh_log_conn("tls_error", remote, error=exc.__class__.__name__)
+            return
+        except OSError as exc:
+            _doh_log_conn("tls_error", remote, error=exc.__class__.__name__)
+            return
+        _doh_log_conn("tls_ok", remote)
+        try:
+            tls.settimeout(10.0)
+            stream = tls.makefile("rwb")
+            request_line = stream.readline(8192)
+            if not request_line:
+                return
+            parts = request_line.decode("ascii", "replace").strip().split(" ")
+            method = parts[0] if parts else ""
+            target = parts[1] if len(parts) > 1 else "/"
+            length = 0
+            while True:
+                line = stream.readline(8192)
+                if not line or line in (b"\r\n", b"\n"):
+                    break
+                text = line.decode("latin-1", "replace")
+                if ":" in text:
+                    key, _, value = text.partition(":")
+                    if key.strip().lower() == "content-length":
+                        try:
+                            length = int(value.strip())
+                        except ValueError:
+                            length = 0
+            body = b""
+            if length > 0:
+                body = stream.read(min(length, 65536))
+            response = _doh_handle_request(method, target, body, remote)
+            stream.write(response)
+            stream.flush()
+            try:
+                stream.close()
+            except Exception:
+                pass
+        except Exception as exc:  # noqa: BLE001 - one bad exchange never kills the listener
+            _doh_log_conn("request_error", remote, error=exc.__class__.__name__)
+    finally:
+        try:
+            if tls is not None:
+                tls.close()
+            else:
+                conn.close()
+        except Exception:
+            pass
+
+
+def _doh_listener(bind_ip, port, stop_event):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((bind_ip, port))
+        sock.listen(32)
+    except OSError as exc:
+        print("[doh] failed to bind %s:%d: %s" % (bind_ip, port, exc), flush=True)
+        sock.close()
+        raise
+    sock.settimeout(0.5)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(os.path.join(CERT_DIR, "server.crt"),
+                        os.path.join(CERT_DIR, "server.key"))
+    print("[doh] listening on %s:%d (tls, zone=%s)"
+          % (bind_ip, port, DOH_ZONE), flush=True)
+    try:
+        while not stop_event.is_set():
+            try:
+                conn, addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if stop_event.is_set():
+                    break
+                continue
+            t = threading.Thread(target=_doh_handle_conn,
+                                 args=(conn, addr, ctx, bind_ip, port),
+                                 daemon=True)
+            t.start()
+    finally:
+        sock.close()
+
+
+# --------------------------------------------------------------------------- #
 # Sentinels
 # --------------------------------------------------------------------------- #
 
@@ -254,6 +468,136 @@ JS_PROBE = r"""
 def _html_escape(text):
     return (text.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+# Request headers that must never be forwarded to an origin. `Connection` itself is deliberately
+# NOT listed: the loopback relay forces `Connection: close` on every upstream plain request (and
+# `Connection: Upgrade` only on an actual tunnel upgrade), so seeing `Connection` would not prove
+# a leak. `Upgrade` is only legitimate when the request also declares `Connection: Upgrade`
+# (a real protocol upgrade); in that case it is dropped from the leak set below. The framing
+# sentinels never answer 101, so no expected-upgrade path reaches them with `Upgrade` present
+# outside such a request.
+HOP_BY_HOP_HEADERS = (
+    "proxy-authorization",
+    "proxy-connection",
+    "proxy-authenticate",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+)
+
+
+def _header_metadata(headers):
+    """Header-name metadata only: booleans/names, NEVER any header value."""
+    names = {str(k).lower() for k in headers.keys()}
+    connection_tokens = set()
+    for key in headers.keys():
+        if str(key).lower() == "connection":
+            value = headers.get(key) or ""
+            connection_tokens.update(
+                token.strip().lower() for token in str(value).split(",") if token.strip()
+            )
+    hop = {n for n in names if n in HOP_BY_HOP_HEADERS}
+    if "upgrade" in connection_tokens:
+        hop.discard("upgrade")
+    return {
+        "proxy_authorization_present": "proxy-authorization" in names,
+        "proxy_connection_present": "proxy-connection" in names,
+        "hop_by_hop_present": sorted(hop),
+    }
+
+
+# Probe script for cross-origin/sandboxed/srcdoc frame tests: reports the same shape as
+# MITIGATION_PROBE_JS to the parent frame via postMessage (works cross-origin and for an
+# opaque sandboxed origin) instead of fetching a URL.
+FRAME_PROBE_JS = r"""
+(function () {
+  try {
+    function desc(name) {
+      try {
+        var d = Object.getOwnPropertyDescriptor(globalThis, name);
+        if (!d) { return null; }
+        var valueType;
+        try { valueType = typeof globalThis[name]; } catch (e) { valueType = 'error'; }
+        return { valueType: valueType, writable: !!d.writable,
+                 configurable: !!d.configurable, enumerable: !!d.enumerable };
+      } catch (e) { return 'error:' + String(e); }
+    }
+    var obj = {
+      RTCPeerConnection: {
+        type: typeof RTCPeerConnection,
+        own: Object.prototype.hasOwnProperty.call(globalThis, 'RTCPeerConnection'),
+        writable: (desc('RTCPeerConnection') || {}).writable,
+        configurable: (desc('RTCPeerConnection') || {}).configurable,
+        enumerable: (desc('RTCPeerConnection') || {}).enumerable
+      },
+      webkitRTCPeerConnection: {
+        type: typeof webkitRTCPeerConnection,
+        own: Object.prototype.hasOwnProperty.call(globalThis, 'webkitRTCPeerConnection'),
+        writable: (desc('webkitRTCPeerConnection') || {}).writable,
+        configurable: (desc('webkitRTCPeerConnection') || {}).configurable,
+        enumerable: (desc('webkitRTCPeerConnection') || {}).enumerable
+      },
+      RTCDataChannel: {
+        type: typeof RTCDataChannel,
+        own: Object.prototype.hasOwnProperty.call(globalThis, 'RTCDataChannel'),
+        writable: (desc('RTCDataChannel') || {}).writable,
+        configurable: (desc('RTCDataChannel') || {}).configurable,
+        enumerable: (desc('RTCDataChannel') || {}).enumerable
+      },
+      WebTransport: {
+        type: typeof WebTransport,
+        own: Object.prototype.hasOwnProperty.call(globalThis, 'WebTransport'),
+        writable: (desc('WebTransport') || {}).writable,
+        configurable: (desc('WebTransport') || {}).configurable,
+        enumerable: (desc('WebTransport') || {}).enumerable
+      },
+      fetch: typeof fetch,
+      XMLHttpRequest: typeof XMLHttpRequest,
+      WebSocket: typeof WebSocket,
+      href: String(location.href)
+    };
+    parent.postMessage({ e2eFrameProbe: CID, result: obj }, '*');
+  } catch (e) { /* never throw */ }
+})();
+"""
+
+
+def _frame_child_html(cid):
+    javascript = FRAME_PROBE_JS.replace("CID", json.dumps(cid))
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>vpn-e2e frame probe</title></head><body>"
+        "<pre id='frame-child'>frame-" + _html_escape(cid) + "</pre>"
+        "<script>" + javascript + "</script></body></html>"
+    )
+
+
+def _frames_parent_html():
+    child_srcdoc = _frame_child_html("srcdoc")
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>vpn-e2e mitigation frames</title>"
+        "<script>window.__e2eFrameResults = {};"
+        "window.addEventListener('message', function (ev) {"
+        "  try {"
+        "    if (ev.data && ev.data.e2eFrameProbe && ev.data.result) {"
+        "      window.__e2eFrameResults[ev.data.e2eFrameProbe] = ev.data.result;"
+        "    }"
+        "  } catch (e) {}"
+        "});</script></head><body>"
+        "<pre id='frames-page'>mitigation-frames</pre>"
+        "<iframe id='cross-origin-frame' width='200' height='80'"
+        " src='https://webview.test:" + str(HTTPS_PORT) +
+        "/tt/frames-child?cid=cross-origin'></iframe>"
+        "<iframe id='sandboxed-frame' width='200' height='80' sandbox='allow-scripts'"
+        " src='/tt/frames-child?cid=sandboxed'></iframe>"
+        "<iframe id='srcdoc-frame' width='200' height='80'"
+        ' srcdoc="' + _html_escape(child_srcdoc) + '"></iframe>'
+        "</body></html>"
+    )
 
 
 class SentinelHandler(BaseHTTPRequestHandler):
@@ -310,6 +654,7 @@ class SentinelHandler(BaseHTTPRequestHandler):
             "remote": remote,
             "status": 200,
         }
+        record.update(_header_metadata(self.headers))
         if method == "POST":
             record["body"] = body_text
         try:
@@ -320,24 +665,34 @@ class SentinelHandler(BaseHTTPRequestHandler):
         if delay_ms > 0:
             time.sleep(delay_ms / 1000.0)
 
-        lines = [
-            "server=" + self.server_kind,
-            "remote=" + remote,
-            "host=" + host,
-            "path=" + path,
-            "query=" + query,
-        ]
-        parts = [
-            "<!doctype html>",
-            '<html><head><meta charset="utf-8"><title>vpn-e2e sentinel</title></head><body>',
-            '<pre id="sentinel-info">' + _html_escape("\n".join(lines)) + "</pre>",
-        ]
-        if method == "POST":
-            parts.append('<pre id="sentinel-body">' + _html_escape(body_text) + "</pre>")
-        if js_enabled:
-            parts.append("<script>" + JS_PROBE + "</script>")
-        parts.append("</body></html>")
-        payload = ("\n".join(parts) + "\n").encode("utf-8")
+        if path == "/tt/frames-page":
+            payload = _frames_parent_html().encode("utf-8")
+        elif path == "/tt/frames-child":
+            cid = ""
+            try:
+                cid = parse_qs(query, keep_blank_values=True).get("cid", [""])[0]
+            except Exception:
+                cid = ""
+            payload = _frame_child_html(cid).encode("utf-8")
+        else:
+            lines = [
+                "server=" + self.server_kind,
+                "remote=" + remote,
+                "host=" + host,
+                "path=" + path,
+                "query=" + query,
+            ]
+            parts = [
+                "<!doctype html>",
+                '<html><head><meta charset="utf-8"><title>vpn-e2e sentinel</title></head><body>',
+                '<pre id="sentinel-info">' + _html_escape("\n".join(lines)) + "</pre>",
+            ]
+            if method == "POST":
+                parts.append('<pre id="sentinel-body">' + _html_escape(body_text) + "</pre>")
+            if js_enabled:
+                parts.append("<script>" + JS_PROBE + "</script>")
+            parts.append("</body></html>")
+            payload = ("\n".join(parts) + "\n").encode("utf-8")
 
         try:
             self.send_response(200)
@@ -414,8 +769,8 @@ class LabHTTPServer(ThreadingHTTPServer):
         pass
 
 
-def _start_http(port, handler, use_tls=False):
-    httpd = LabHTTPServer(("0.0.0.0", port), handler)
+def _start_http(bind_ip, port, handler, use_tls=False):
+    httpd = LabHTTPServer((bind_ip, port), handler)
     if use_tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(os.path.join(CERT_DIR, "server.crt"),
@@ -424,7 +779,7 @@ def _start_http(port, handler, use_tls=False):
     t = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2},
                          daemon=True)
     t.start()
-    print("[http] listening on 0.0.0.0:%d%s" % (port, " (tls)" if use_tls else ""),
+    print("[http] listening on %s:%d%s" % (bind_ip, port, " (tls)" if use_tls else ""),
           flush=True)
     return httpd
 
@@ -434,17 +789,30 @@ def main():
     stop_event = threading.Event()
     servers = []
     try:
-        servers.append(_start_http(80, _make_sentinel_handler("tunnel-http")))
-        servers.append(_start_http(443, _make_sentinel_handler("tunnel-https"),
+        servers.append(_start_http(TUNNEL_BIND_IP, HTTP_PORT,
+                                   _make_sentinel_handler("tunnel-http")))
+        servers.append(_start_http(TUNNEL_BIND_IP, HTTPS_PORT,
+                                   _make_sentinel_handler("tunnel-https"),
                                    use_tls=True))
-        servers.append(_start_http(8080, _make_sentinel_handler("direct-http")))
-        servers.append(_start_http(8090, ControlHandler))
+        servers.append(_start_http(DIRECT_BIND_IP, HTTP_PORT,
+                                   _make_sentinel_handler("direct-http")))
+        servers.append(_start_http(DIRECT_BIND_IP, HTTPS_PORT,
+                                   _make_sentinel_handler("direct-https"),
+                                   use_tls=True))
+        servers.append(_start_http("0.0.0.0", CONTROL_PORT, ControlHandler))
 
         dns_threads = []
         for name, addr, zone in (("system", SYSTEM_DNS_BIND, SYSTEM_ZONE),
                                  ("tunnel", TUNNEL_DNS_BIND, TUNNEL_ZONE)):
             t = threading.Thread(target=_dns_listener,
                                  args=(name, addr, zone, stop_event),
+                                 daemon=True)
+            t.start()
+            dns_threads.append(t)
+
+        for doh_ip in DOH_BIND_IPS:
+            t = threading.Thread(target=_doh_listener,
+                                 args=(doh_ip, DOH_PORT, stop_event),
                                  daemon=True)
             t.start()
             dns_threads.append(t)

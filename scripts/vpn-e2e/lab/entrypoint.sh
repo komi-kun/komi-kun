@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Container entrypoint: bring up wg0 (kernel if possible, wireguard-go fallback),
-# assign tunnel addresses, then exec the Python server (DNS + sentinels + control).
+# assign tunnel addresses and the app DoH bootstrap IPs, then exec the Python
+# server (DNS + DoH + sentinels + control).
 set -eu
 umask 022
 
@@ -40,9 +41,22 @@ ip addr add 10.88.0.1/24 dev wg0
 ip link set wg0 up
 
 # Tunnel-local service addresses: DNS 10.88.0.53, HTTP/HTTPS sentinel 10.88.0.81.
-# Both live on loopback inside the container, so no forwarding/iptables is needed.
+# The sentinel listens on the lab's numeric HTTP/HTTPS sentinel ports on this
+# address while the direct sentinel binds the container bridge IP on the same
+# numeric ports; nothing is forwarded/NATed inside the container.
 ip addr add 10.88.0.53/32 dev lo
 ip addr add 10.88.0.81/32 dev lo
+
+# In-tunnel app-DoH endpoint: assign the chosen app DoH provider's literal bootstrap
+# IPs to lo so a tunnel-routed DoH dial to one of them is delivered to server.py's
+# TLS DoH listener (client AllowedIPs is 0.0.0.0/0, so those destinations enter wg0).
+for doh_ip in ${VPN_E2E_DOH_BIND_IPS:-}; do
+    case "$doh_ip" in
+        *[!0-9.]*|"") log "ignoring malformed DoH bind IP '${doh_ip}'"; continue ;;
+    esac
+    ip addr add "${doh_ip}/32" dev lo
+    log "DoH bootstrap IP ${doh_ip}/32 assigned to lo"
+done
 
 log "wg0 ready (path=${wg_path}, listen-port=$(wg show wg0 listen-port 2>/dev/null || echo unknown))"
 

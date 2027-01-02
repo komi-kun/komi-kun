@@ -24,6 +24,16 @@ host. Success is only reported when the fingerprints match.
 If the fingerprint is already trusted before installing, the script exits 0
 without touching the UI flow again (idempotent rerun).
 
+Locale coverage (intentionally scoped, not full localization): the install flow forces the
+Settings/DocumentsUI app locale to en-US (restored afterwards) and navigates Settings by
+English text anchors (`Encryption & credentials`, `Install a certificate`, `CA certificate`)
+with a best-effort resource-id fallback, and DocumentsUI by English labels (`Recent files`,
+`Show roots`, `Downloads`; the certificate filename itself is locale-independent). Only the
+CA warning dialog's positive button, the Trusted credentials User tab/dialog buttons and the
+Trusted credentials screen detection (activity class name) are guaranteed locale-independent;
+if the app-locale override is unavailable on a non-English device the English menu labels may
+not match.
+
 Only standard-library Python 3 and `adb` are required.
 """
 
@@ -46,6 +56,96 @@ LOG_DIR = os.environ.get("VPN_E2E_LOG_DIR") or "/tmp/vpn-e2e-ca-logs"
 
 SEC = "com.android.settings:id/trusted_credential_subject_primary"
 SETTINGS_PKG = "com.android.settings"
+DOCUMENTSUI_PKG = "com.google.android.documentsui"
+LOCALE_PACKAGES = (SETTINGS_PKG, DOCUMENTSUI_PKG)
+FORCED_LOCALE = "en-US"
+
+
+def build_set_app_locales_cmd(package, locale=None, restore_default=False):
+    """`cmd locale set-app-locales` command string (pure; unit-tested)."""
+    if restore_default:
+        return f"cmd locale set-app-locales {package} --user 0 --default"
+    return f"cmd locale set-app-locales {package} --user 0 {locale or FORCED_LOCALE}"
+
+
+def build_get_app_locales_cmd(package):
+    return f"cmd locale get-app-locales {package} --user 0"
+
+
+def parse_get_app_locales_output(output):
+    """Returns '' for the package default, otherwise the first reported locale."""
+    text = (output or "").strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip()
+    if not first or first.lower() in ("default", "none", "null"):
+        return ""
+    # `cmd locale get-app-locales` may print `en-US` or `[en-US]`.
+    return first.strip("[]").strip()
+
+
+class LocaleController:
+    """Best-effort forcing of the Settings/DocumentsUI app locale to English.
+
+    Most of the install flow matches English UI text: the Settings menu rows
+    ("Encryption & credentials", "Install a certificate", "CA certificate"; also a best-effort
+    resource-id fallback) and the DocumentsUI labels ("Recent files", "Show roots",
+    "Downloads"; only the certificate filename is locale-independent). On a device whose
+    locale is not English those texts differ, so forcing the app locale to en-US is the
+    primary mechanism. `cmd locale set-app-locales <pkg> --user 0 en-US` overrides a single
+    app's locale without touching the system locale. If the command is
+    unavailable/permission-denied the flow continues in the original locale, but only the
+    explicitly anchored parts still work without English (the CA warning dialog button, the
+    Trusted credentials User tab/dialog buttons and the Trusted credentials activity-class
+    check). The original per-app locale is restored when the run finishes (important for
+    --serial).
+    """
+
+    def __init__(self, adb, packages=LOCALE_PACKAGES):
+        self.adb = adb
+        self.packages = tuple(packages)
+        self.saved = {}
+        self.applied = False
+
+    def apply_english(self):
+        for package in self.packages:
+            try:
+                rc, out = self.adb.shell(build_get_app_locales_cmd(package), timeout=20)
+                saved = parse_get_app_locales_output(out if rc == 0 else "")
+                rc, _ = self.adb.shell(
+                    build_set_app_locales_cmd(package, FORCED_LOCALE), timeout=20
+                )
+                if rc == 0:
+                    self.saved[package] = saved
+                    self.applied = True
+                    log(f"forced app locale of {package} to {FORCED_LOCALE} "
+                        f"(previous={saved or 'default'})")
+                else:
+                    log(f"could not force app locale for {package} (exit {rc}); "
+                        "continuing with UI text/resource-id matching")
+            except Exception as e:  # best effort, never abort the install
+                log(f"app locale override for {package} failed ({e}); continuing")
+        # Give the activity time to recreate with the new locale.
+        if self.applied:
+            time.sleep(0.8)
+
+    def restore(self):
+        if not self.applied:
+            return
+        for package in self.packages:
+            saved = self.saved.get(package, "")
+            try:
+                if saved:
+                    rc, _ = self.adb.shell(build_set_app_locales_cmd(package, saved), timeout=20)
+                else:
+                    rc, _ = self.adb.shell(
+                        build_set_app_locales_cmd(package, restore_default=True), timeout=20
+                    )
+                if rc != 0:
+                    log(f"could not restore app locale of {package} (exit {rc})")
+            except Exception as e:
+                log(f"app locale restore for {package} failed ({e})")
+        self.applied = False
 
 
 def log(msg):
@@ -470,6 +570,110 @@ def parse_bounds(b):
     return tuple(int(g) for g in m.groups())
 
 
+# Locale-independent UI fallbacks (pure; unit-tested): these cover only the warning dialog
+# button, the Trusted credentials User tab/dialog buttons and the Trusted credentials activity
+# focus check. The Settings menu rows below use English text first with a *best-effort*
+# resource-id token fallback; the DocumentsUI labels remain English-only (see module docstring).
+def find_warning_positive(screen):
+    """The CA warning dialog's positive button: English INSTALL ANYWAY, else button1."""
+    for n in screen.nodes:
+        if screen._visible(n) and "install anyway" in norm(n.get("text")):
+            return n
+    return screen.find_res("android:id/button1")
+
+
+def find_user_tab(screen):
+    """The Trusted credentials 'User' tab: text/content-desc, else a tab_user resource id."""
+    n = screen.find_attr(content_desc="User")
+    if n is not None:
+        return n
+    n = screen.find_text("User")
+    if n is not None:
+        return n
+    for n in screen.nodes:
+        if not screen._visible(n):
+            continue
+        rid = (n.get("resource-id") or "").lower()
+        if "tab_user" in rid or rid.endswith(":id/user"):
+            return n
+    return None
+
+
+def find_dialog_button(screen):
+    """Any AlertDialog button (button1/button2) regardless of its localized label."""
+    for res in ("android:id/button1", "android:id/button2"):
+        n = screen.find_res(res)
+        if n is not None:
+            return n
+    return None
+
+
+def _find_text_or_rid(screen, texts, rid_tokens):
+    """English text anchor first, then a best-effort resource-id token match.
+
+    The resource-id fallback is deliberately conservative (substring token on the row's
+    resource-id); it is not a guarantee on every OEM Settings build, which is why the English
+    text anchor stays first and the module docstring scopes the localization claim.
+    """
+    node = screen.find_text_any(texts, exact=False)
+    if node is not None:
+        return node
+    for n in screen.nodes:
+        if not screen._visible(n):
+            continue
+        rid = (n.get("resource-id") or "").lower()
+        if rid and any(tok in rid for tok in rid_tokens):
+            return n
+    return None
+
+
+def find_encryption_credentials(screen):
+    """Settings row 'Encryption & credentials' (English text, else an encryption_* id)."""
+    return _find_text_or_rid(
+        screen,
+        ["Encryption & credentials"],
+        ("encryption_and_credential",),
+    )
+
+
+def find_install_a_certificate(screen):
+    """Settings row 'Install a certificate' (English text, else an install_*certificate id)."""
+    return _find_text_or_rid(
+        screen,
+        ["Install a certificate"],
+        ("install_a_certificate", "install_ca_certificate"),
+    )
+
+
+def find_ca_certificate(screen):
+    """Settings row 'CA certificate' (English text, else a ca_certificate id)."""
+    return _find_text_or_rid(screen, ["CA certificate"], ("ca_certificate",))
+
+
+def find_picked_file(screen, name=REMOTE_NAME):
+    """The pushed certificate row in the DocumentsUI picker (filename is locale-independent)."""
+    for n in screen.nodes:
+        if screen._visible(n) and norm(n.get("text")) == norm(name):
+            return n
+    return None
+
+
+def documentsui_picker_open(screen):
+    """Whether the DocumentsUI picker is visible.
+
+    Matches the English labels `Recent files`/`Recent` and the English `Show roots`
+    content-desc, or the pushed certificate filename (locale-independent). There is no
+    locale-independent drawer anchor here, so a non-English picker that does not yet show the
+    certificate file is not recognized (the forced en-US app locale covers that case).
+    """
+    return first(
+        screen.find_text("Recent files"),
+        screen.find_text("Recent"),
+        screen.find_attr(content_desc="Show roots"),
+        find_picked_file(screen),
+    )
+
+
 class Driver:
     def __init__(self, adb, ui):
         self.adb = adb
@@ -500,20 +704,23 @@ class Driver:
             time.sleep(0.4)
         raise InstallError(f"timed out after {timeout}s waiting for {what} (focus={focus!r})")
 
-    def scroll_to_text(self, text, max_swipes=8):
+    def scroll_to(self, finder, max_swipes, what):
         for i in range(max_swipes + 1):
             screen = self.ui.dump()
-            node = screen.find_text(text)
+            node = finder(screen)
             if node is not None:
                 return screen, node
             if i == max_swipes:
                 break
-            log(f"scroll: {text!r} not visible, swiping up ({i + 1}/{max_swipes})")
+            log(f"scroll: {what} not visible, swiping up ({i + 1}/{max_swipes})")
             screen.swipe_up(self.adb)
             time.sleep(0.7)
         raise InstallError(
-            f"could not find {text!r} after {max_swipes} swipes; visible: {screen.texts()[:30]}"
+            f"could not find {what} after {max_swipes} swipes; visible: {screen.texts()[:30]}"
         )
+
+    def scroll_to_text(self, text, max_swipes=8):
+        return self.scroll_to(lambda s: s.find_text(text), max_swipes, repr(text))
 
 
 # --------------------------------------------------------------------------
@@ -523,30 +730,48 @@ class Driver:
 def _open_trusted_credentials(drv):
     adb = drv.adb
     adb.shell("am start -W -a com.android.settings.TRUSTED_CREDENTIALS", timeout=60)
-    _, node = drv.wait(
-        lambda s: first(
-            s.find_attr(content_desc="User"), s.find_text("Trusted credentials")
-        ),
-        15,
-        "Trusted credentials screen",
-    )
-    return node
+    deadline = time.time() + 15
+    last_err = None
+    while time.time() < deadline:
+        focus = ""
+        try:
+            focus = adb.current_focus()
+        except Exception:
+            focus = ""
+        if "trustedcredentials" in focus.lower():
+            # Activity class name is locale-independent: the screen is up.
+            try:
+                return drv.ui.dump()
+            except InstallError as e:
+                last_err = e
+        try:
+            screen = drv.ui.dump()
+            if screen.find_attr(content_desc="User") is not None or \
+                    screen.find_text("Trusted credentials") is not None or \
+                    find_user_tab(screen) is not None:
+                return screen
+        except InstallError as e:
+            last_err = e
+        time.sleep(0.4)
+    detail = f": {last_err}" if last_err else ""
+    raise InstallError(f"timed out after 15s waiting for Trusted credentials screen{detail}")
 
 
 def _select_user_tab(drv):
     for _ in range(3):
         screen = drv.ui.dump()
-        tab = screen.find_attr(content_desc="User")
+        tab = find_user_tab(screen)
         if tab is not None and tab.get("selected") == "true":
             return screen
         if tab is None:
-            tab = screen.find_text("User")
-        if tab is None:
-            raise InstallError(f"'User' tab not found; texts={screen.texts()[:20]}")
+            raise InstallError(
+                f"'User' tab not found (English text/content-desc/tab_user id); "
+                f"texts={screen.texts()[:20]}"
+            )
         screen.tap_node(drv.adb, tab)
         try:
             screen, _ = drv.wait(
-                lambda s: s.find_attr(content_desc="User", selected="true"),
+                lambda s: (lambda t: t is not None and t.get("selected") == "true")(find_user_tab(s)),
                 5,
                 "Trusted credentials User tab",
             )
@@ -567,12 +792,11 @@ def _user_entries(screen):
 def _close_cert_dialog(drv):
     for _ in range(3):
         screen = drv.ui.dump()
-        for res in ("android:id/button1", "android:id/button2"):
-            n = screen.find_res(res)
-            if n is not None and norm(n.get("text")) in ("ok", "cancel", "close"):
-                screen.tap_node(drv.adb, n)
-                time.sleep(0.4)
-                return
+        n = find_dialog_button(screen)
+        if n is not None:
+            screen.tap_node(drv.adb, n)
+            time.sleep(0.4)
+            return
         drv.adb.shell("input keyevent KEYCODE_BACK", timeout=20)
         time.sleep(0.4)
 
@@ -648,69 +872,65 @@ def _install_flow(adb, drv):
     adb.shell("am start -W -a com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS", timeout=60)
 
     # 1. More security & privacy -> Encryption & credentials
+    # English-text row anchor (localized; relies on the forced en-US app locale or an English
+    # device) plus the best-effort encryption_and_credential* resource-id fallback.
     ui.step("find-encryption-credentials")
     drv.wait(
         lambda s: first(
-            s.find_text("Encryption & credentials"),
+            find_encryption_credentials(s),
             s.find_attr(content_desc="More security & privacy"),
             s.find_text("More security & privacy"),
         ),
         15,
         "More security & privacy screen",
     )
-    screen, node = drv.scroll_to_text("Encryption & credentials", max_swipes=8)
+    screen, node = drv.scroll_to(
+        find_encryption_credentials, 8, "'Encryption & credentials'"
+    )
     screen.tap_node(adb, node)
 
     # 2. Encryption & credentials -> Install a certificate
     ui.step("find-install-a-certificate")
     drv.wait(
         lambda s: first(
-            s.find_text("Install a certificate"), s.find_text("Trusted credentials")
+            find_install_a_certificate(s), s.find_text("Trusted credentials")
         ),
         10,
         "Encryption & credentials screen",
     )
-    screen, node = drv.scroll_to_text("Install a certificate", max_swipes=4)
+    screen, node = drv.scroll_to(
+        find_install_a_certificate, 4, "'Install a certificate'"
+    )
     screen.tap_node(adb, node)
 
     # 3. Install a certificate -> CA certificate
     ui.step("find-ca-certificate")
     drv.wait(
         lambda s: first(
-            s.find_text("CA certificate"), s.find_text("Install a certificate")
+            find_ca_certificate(s), find_install_a_certificate(s)
         ),
         10,
         "Install a certificate screen",
     )
-    screen, node = drv.scroll_to_text("CA certificate", max_swipes=3)
+    screen, node = drv.scroll_to(find_ca_certificate, 3, "'CA certificate'")
     screen.tap_node(adb, node)
 
-    # 4. Warning -> INSTALL ANYWAY
+    # 4. Warning -> INSTALL ANYWAY (English text anchor, else AlertDialog button1)
     ui.step("warning-install-anyway")
-    def find_install_anyway(s):
-        for n in s.nodes:
-            if s._visible(n) and "install anyway" in norm(n.get("text")):
-                return n
-        return None
 
-    screen, node = drv.wait(find_install_anyway, 10, "CA certificate warning")
+    screen, node = drv.wait(find_warning_positive, 10, "CA certificate warning")
     log("CA certificate warning shown; tapping INSTALL ANYWAY")
     screen.tap_node(adb, node)
 
-    # 5. DocumentsUI picker -> our .crt file
+    # 5. DocumentsUI picker -> our .crt file.
+    # The picker labels ("Recent files"/"Recent"/"Show roots"/"Downloads") remain English-only
+    # (localized text; forced en-US locale is what makes them match); the certificate filename
+    # itself is locale-independent.
     ui.step("documentsui-pick-file")
     def find_file(s):
-        for n in s.nodes:
-            if s._visible(n) and norm(n.get("text")) == norm(REMOTE_NAME):
-                return n
-        return None
+        return find_picked_file(s)
 
-    picker_open = lambda s: first(
-        s.find_text("Recent files"),
-        s.find_text("Recent"),
-        s.find_attr(content_desc="Show roots"),
-        find_file(s),
-    )
+    picker_open = documentsui_picker_open
     drv.wait(picker_open, 12, "DocumentsUI certificate picker")
     try:
         screen, file_node = drv.wait(find_file, 8, f"{REMOTE_NAME} in picker")
@@ -769,6 +989,7 @@ def main(argv):
         return 2
     serial, cert_path = argv[1], argv[2]
     log(f"serial={serial} cert={cert_path}")
+    locales = None
     try:
         der, expected_fp, names = read_certificate(cert_path)
         log(f"certificate sha256={expected_fp} subject={names or '?'}")
@@ -777,6 +998,13 @@ def main(argv):
         check_serial(adb, serial)
         log(f"using adb: {adb_bin}")
         ensure_screen_ready(adb)
+        # Best-effort locale forcing: force Settings/DocumentsUI app locale to English when
+        # possible (restored on exit) so the English text anchors match. If the command is
+        # unavailable only the explicitly anchored pieces survive a non-English locale (see the
+        # module and LocaleController docstrings); the Settings menu rows keep a best-effort
+        # resource-id fallback, DocumentsUI labels remain English-only.
+        locales = LocaleController(adb)
+        locales.apply_english()
         ui = Ui(adb)
         drv = Driver(adb, ui)
 
@@ -834,6 +1062,12 @@ def main(argv):
             ui.save_debug("error")
         log(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
         return 1
+    finally:
+        if locales is not None:
+            try:
+                locales.restore()
+            except Exception as e:
+                log(f"app locale restore failed ({e})")
 
 
 if __name__ == "__main__":

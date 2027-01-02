@@ -24,6 +24,8 @@ RUN chmod 0755 /app/entrypoint.sh /app/server.py
 # /usr/bin in Alpine's PATH, keeps wg usable everywhere without host changes.
 RUN cp /usr/bin/wg /usr/local/bin/wg && chmod 0755 /usr/local/bin/wg
 
-EXPOSE 51820/udp 53/udp 80/tcp 443/tcp 8080/tcp 8090/tcp
+# Sentinel port numbers are chosen per run by lab.sh and passed as env; only
+# the fixed control/DNS/WireGuard ports can be listed here.
+EXPOSE 51820/udp 53/udp 8090/tcp
 
 ENTRYPOINT ["/app/entrypoint.sh"]

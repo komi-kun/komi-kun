@@ -66,6 +66,13 @@ class VpnE2eOnDemandTest {
                 waitForState(controller, 15_000, "tunnel UP via on-demand session lease") {
                     it.phase == TunnelPhase.UP && it.activeProfileId == labA && it.generation > 0
                 }
+                // Positive traffic proof: the on-demand launch really carries tunnel traffic
+                // (host phase-D check requires this sentinel path).
+                val onDemandBody = fetchOk(
+                    scopedClient(KunRouteScope.AppDefault),
+                    "${args.tunnelHttpBase}/tt/on-demand-up?cid=on-demand-lease",
+                )
+                assertSentinel(onDemandBody, "tunnel-http", "10.88.0.2", "on-demand lease")
                 lease.close()
 
                 // 2. Explicit disconnect latches DOWN; routed traffic fails closed, never direct.
@@ -84,6 +91,11 @@ class VpnE2eOnDemandTest {
                 waitForState(controller, 15_000, "tunnel UP after explicit connect") {
                     it.phase == TunnelPhase.UP && it.activeProfileId == labA
                 }
+                val connectBody = fetchOk(
+                    scopedClient(KunRouteScope.AppDefault),
+                    "${args.tunnelHttpBase}/tt/on-demand-connect?cid=on-demand-connect",
+                )
+                assertSentinel(connectBody, "tunnel-http", "10.88.0.2", "explicit connect")
                 withTimeout(20_000) { controller.setEnabled(false) }
                 waitForState(controller, 10_000, "tunnel retired on disable") { it.phase != TunnelPhase.UP }
                 withTimeout(20_000) { controller.setEnabled(true) }
@@ -113,6 +125,11 @@ class VpnE2eOnDemandTest {
                 waitForState(controller, 15_000, "tunnel UP after explicit connect (on-demand off)") {
                     it.phase == TunnelPhase.UP && it.activeProfileId == labA
                 }
+                val explicitBody = fetchOk(
+                    scopedClient(KunRouteScope.AppDefault),
+                    "${args.tunnelHttpBase}/tt/on-demand-explicit?cid=on-demand-explicit",
+                )
+                assertSentinel(explicitBody, "tunnel-http", "10.88.0.2", "explicit connect with on-demand off")
                 controller.setOnDemand(true)
 
                 // 6. Preference coercion: out-of-range idle timeout falls back to the default (90s),

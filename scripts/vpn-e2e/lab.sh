@@ -15,6 +15,15 @@
 # route changes. Keys and certs are generated fresh into the ephemeral state
 # directory and never printed.
 #
+# Sentinel leak-trap ports: one free high TCP port (P) for HTTP and one (Q) for
+# HTTPS are picked per run. The tunnel sentinel binds 10.88.0.81:P and
+# 10.88.0.81:Q; the direct sentinel binds the container bridge IP on the SAME
+# numeric P/Q and is published on host 127.0.0.1:P / 127.0.0.1:Q (which the
+# emulator reaches as 10.0.2.2:P / 10.0.2.2:Q via the system DNS zone). A
+# direct leak of a tunnel hostname therefore reaches the direct sentinel on the
+# same numeric port, and a tunnel leak of direct.test reaches the tunnel
+# sentinel on it.
+#
 # System DNS reachability (rootful vs rootless Docker):
 #   The lab's system DNS answers on <chosen-subnet>.2:53 inside the container
 #   (passed to the container as VPN_E2E_SYSTEM_DNS_IP). With rootful Docker the
@@ -48,6 +57,16 @@ WG_LISTEN_PORT=51820
 LABEL_KEY="komi-kun.vpn-e2e.lab"
 HEALTH_TIMEOUT="${VPN_E2E_LAB_HEALTH_TIMEOUT:-60}"
 
+# In-tunnel app-DoH endpoint. Must mirror core/vpn/.../config/DohProviderCatalog.kt:
+# PREF_DOH_DNSPOD (id 6), serverName "doh.pub", path "/dns-query", literal IPv4
+# bootstrap addresses 1.12.12.12 / 120.53.53.53 (no IPv6 entries). The self-test
+# lib/test_e2e_checks.py parses the catalog and rejects drift from these values.
+LAB_DOH_PROVIDER_ID=6
+LAB_DOH_SERVER_NAME="doh.pub"
+LAB_DOH_TEST_HOST="appdoh.test"
+LAB_DOH_BOOTSTRAP_IPS="1.12.12.12 120.53.53.53"
+LAB_DOH_PORT=443
+
 usage() {
     cat <<'EOF'
 Usage:
@@ -76,9 +95,16 @@ Environment:
 Requires host: docker, python3, openssl, wg (wireguard-tools).
 The lab network contract:
   tunnel subnet 10.88.0.0/24, wg0 server 10.88.0.1/24, tunnel DNS 10.88.0.53,
-  tunnel HTTP/HTTPS sentinel 10.88.0.81; system DNS <chosen-subnet>.2:53;
-  clients labA 10.88.0.2, labB 10.88.0.3, labNoDns 10.88.0.4,
-  labLocalEndpoint 10.88.0.5, labPublicEndpoint 10.88.0.6.
+  tunnel HTTP/HTTPS sentinel 10.88.0.81:<http-port>/<https-port>; the direct
+  HTTP/HTTPS sentinel shares the same numeric ports on the container bridge IP
+  (published on host 127.0.0.1:<http-port>/<https-port>); system DNS
+  <chosen-subnet>.2:53; clients labA 10.88.0.2, labB 10.88.0.3,
+  labNoDns 10.88.0.4, labLocalEndpoint 10.88.0.5, labPublicEndpoint 10.88.0.6.
+  In-tunnel app-DoH endpoint: the chosen app DoH provider's literal bootstrap IPs
+  (DNSPod: 1.12.12.12, 120.53.53.53; serverName doh.pub; no IPv6) are assigned to
+  lo inside the container and served by server.py on :443/TLS (lab CA); it answers
+  appdoh.test -> tunnel sentinel 10.88.0.81 (AAA AAAA NODATA) and logs queries to
+  logs/doh.jsonl and TLS connection attempts to logs/doh_conns.jsonl.
 EOF
 }
 
@@ -309,11 +335,11 @@ generate_certs() {
     openssl req -new -key "$ca/server.key" \
         -subj "/CN=tunnel.test" -out "$ca/server.csr" >/dev/null 2>&1
 
-    cat > "$ca/server.ext.cnf" <<'EOF'
+    cat > "$ca/server.ext.cnf" <<EOF
 basicConstraints=CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:tunnel.test,DNS:webview.test,DNS:sw.test,DNS:direct.test,IP:10.88.0.81,IP:10.0.2.2,IP:127.0.0.1
+subjectAltName=DNS:tunnel.test,DNS:webview.test,DNS:sw.test,DNS:direct.test,DNS:${LAB_DOH_SERVER_NAME},IP:10.88.0.81,IP:10.0.2.2,IP:127.0.0.1
 EOF
 
     openssl x509 -req -in "$ca/server.csr" -CA "$ca/ca.crt" -CAkey "$ca/ca.key" \
@@ -383,29 +409,39 @@ cmd_up() {
     chmod 777 "$STATE_DIR/logs"
     : > "$STATE_DIR/logs/sentinel.jsonl"
     : > "$STATE_DIR/logs/dns.jsonl"
-    chmod 644 "$STATE_DIR/logs/sentinel.jsonl" "$STATE_DIR/logs/dns.jsonl"
+    : > "$STATE_DIR/logs/doh.jsonl"
+    : > "$STATE_DIR/logs/doh_conns.jsonl"
+    chmod 644 "$STATE_DIR/logs/sentinel.jsonl" "$STATE_DIR/logs/dns.jsonl" \
+        "$STATE_DIR/logs/doh.jsonl" "$STATE_DIR/logs/doh_conns.jsonl"
 
-    local wg_port direct_port control_port dns_host_port
+    local wg_port http_port https_port control_port dns_host_port
     wg_port="$(free_port udp)"
-    direct_port="$(free_port tcp)"
-    control_port="$(free_port tcp)"
     dns_host_port="$(free_port udp)"
-    [ -n "$wg_port" ] && [ -n "$direct_port" ] && [ -n "$control_port" ] && \
-        [ -n "$dns_host_port" ] \
+    # The HTTP and HTTPS sentinel ports are shared by the tunnel and direct
+    # paths (only the bind address differs), so they are published on the host
+    # at the same numeric value. Keep the three TCP picks distinct.
+    http_port="$(free_port tcp)"
+    https_port="$(free_port tcp)"
+    while [ "$https_port" = "$http_port" ]; do https_port="$(free_port tcp)"; done
+    control_port="$(free_port tcp)"
+    while [ "$control_port" = "$http_port" ] || [ "$control_port" = "$https_port" ]; do
+        control_port="$(free_port tcp)"
+    done
+    [ -n "$wg_port" ] && [ -n "$http_port" ] && [ -n "$https_port" ] && \
+        [ -n "$control_port" ] && [ -n "$dns_host_port" ] \
         || die "failed to allocate ephemeral host ports"
-    log "host ports: wg/udp=$wg_port direct/tcp=$direct_port control/tcp=$control_port dns/udp=$dns_host_port"
+    log "host ports: wg/udp=$wg_port http/tcp=$http_port https/tcp=$https_port control/tcp=$control_port dns/udp=$dns_host_port"
 
     log "generating fresh WireGuard keys and configs"
     generate_wireguard "$STATE_DIR" "$wg_port"
     log "generating fresh test CA and server certificate"
     generate_certs "$STATE_DIR"
 
-    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        log "building lab image $IMAGE"
-        docker build -q -t "$IMAGE" "$LAB_DIR" >/dev/null
-    else
-        log "using existing lab image $IMAGE"
-    fi
+    # Always run the Docker build: with the Dockerfile unchanged and layers cached this is a
+    # fast no-op, and it guarantees edits to lab/server.py or lab/entrypoint.sh are picked up
+    # (an existing tag would otherwise silently keep the stale image).
+    log "building/refreshing lab image $IMAGE"
+    docker build -q -t "$IMAGE" "$LAB_DIR" >/dev/null || die "failed to build lab image $IMAGE"
 
     # Pick a free subnet per run so concurrent local runs do not collide; retry with another
     # candidate if the subnet is taken between the scan and `docker network create`.
@@ -439,6 +475,12 @@ cmd_up() {
         --network "$network_name"
         --ip "$LAB_IP"
         -e "VPN_E2E_SYSTEM_DNS_IP=$LAB_DNS_IP"
+        -e "VPN_E2E_DIRECT_BIND_IP=$LAB_IP"
+        -e "VPN_E2E_HTTP_PORT=$http_port"
+        -e "VPN_E2E_HTTPS_PORT=$https_port"
+        -e "VPN_E2E_DOH_BIND_IPS=$LAB_DOH_BOOTSTRAP_IPS"
+        -e "VPN_E2E_DOH_PORT=$LAB_DOH_PORT"
+        -e "VPN_E2E_DOH_TEST_HOST=$LAB_DOH_TEST_HOST"
         --cap-add NET_ADMIN
         --restart no
         --label "${LABEL_KEY}=1"
@@ -446,7 +488,8 @@ cmd_up() {
         --label "${LABEL_KEY}.container=${container_name}"
         -p "127.0.0.1:${wg_port}:${WG_LISTEN_PORT}/udp"
         -p "127.0.0.1:${dns_host_port}:53/udp"
-        -p "127.0.0.1:${direct_port}:8080/tcp"
+        -p "127.0.0.1:${http_port}:${http_port}/tcp"
+        -p "127.0.0.1:${https_port}:${https_port}/tcp"
         -p "127.0.0.1:${control_port}:8090/tcp"
         -v "$STATE_DIR/lab-config:/config:ro"
         -v "$STATE_DIR/ca:/certs:ro"
@@ -536,8 +579,13 @@ PY
         printf 'export VPN_E2E_LAB_DNS_QUERY_TARGET=%s\n' "$(shell_quote "$dns_query_target")"
         printf 'export VPN_E2E_LAB_DNS_REDIRECT_PORT=%s\n' "$(shell_quote "$dns_redirect_port")"
         printf 'export VPN_E2E_LAB_WG_PORT=%s\n' "$(shell_quote "$wg_port")"
-        printf 'export VPN_E2E_LAB_DIRECT_PORT=%s\n' "$(shell_quote "$direct_port")"
+        printf 'export VPN_E2E_LAB_HTTP_PORT=%s\n' "$(shell_quote "$http_port")"
+        printf 'export VPN_E2E_LAB_HTTPS_PORT=%s\n' "$(shell_quote "$https_port")"
         printf 'export VPN_E2E_LAB_CONTROL_PORT=%s\n' "$(shell_quote "$control_port")"
+        printf 'export VPN_E2E_DOH_PROVIDER_ID=%s\n' "$(shell_quote "$LAB_DOH_PROVIDER_ID")"
+        printf 'export VPN_E2E_DOH_SERVER_NAME=%s\n' "$(shell_quote "$LAB_DOH_SERVER_NAME")"
+        printf 'export VPN_E2E_DOH_TEST_HOST=%s\n' "$(shell_quote "$LAB_DOH_TEST_HOST")"
+        printf 'export VPN_E2E_DOH_BOOTSTRAP_IPS=%s\n' "$(shell_quote "$LAB_DOH_BOOTSTRAP_IPS")"
         printf 'export VPN_E2E_LAB_CA_CERT=%s\n' "$(shell_quote "$ca_cert")"
         printf 'export VPN_E2E_CONFIG_A=%s\n' "$(shell_quote "$cfg_a")"
         printf 'export VPN_E2E_CONFIG_B=%s\n' "$(shell_quote "$cfg_b")"
@@ -558,8 +606,13 @@ VPN_E2E_LAB_DNS_EMULATOR_SERVER=$dns_emulator_server
 VPN_E2E_LAB_DNS_QUERY_TARGET=$dns_query_target
 VPN_E2E_LAB_DNS_REDIRECT_PORT=$dns_redirect_port
 VPN_E2E_LAB_WG_PORT=$wg_port
-VPN_E2E_LAB_DIRECT_PORT=$direct_port
+VPN_E2E_LAB_HTTP_PORT=$http_port
+VPN_E2E_LAB_HTTPS_PORT=$https_port
 VPN_E2E_LAB_CONTROL_PORT=$control_port
+VPN_E2E_DOH_PROVIDER_ID=$LAB_DOH_PROVIDER_ID
+VPN_E2E_DOH_SERVER_NAME=$LAB_DOH_SERVER_NAME
+VPN_E2E_DOH_TEST_HOST=$LAB_DOH_TEST_HOST
+VPN_E2E_DOH_BOOTSTRAP_IPS=$LAB_DOH_BOOTSTRAP_IPS
 VPN_E2E_LAB_CA_CERT=$ca_cert
 VPN_E2E_CONFIG_A=$cfg_a
 VPN_E2E_CONFIG_B=$cfg_b

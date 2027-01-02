@@ -8,9 +8,24 @@
 # It brings up the isolated Docker lab (scripts/vpn-e2e/lab.sh), boots (or uses)
 # an API 37 16 KB x86_64 emulator, installs the debug app + instrumentation APK,
 # installs the lab CA as a user CA (Settings UI), runs the `komikun.vpn.e2e`
-# instrumentation classes in order and evaluates the host-side sentinel/DNS/WG
-# assertions against the lab logs. Every check is printed as `PASS`/`FAIL` and
-# written to <logs-dir>/summary.txt; the exit code is non-zero on any failure.
+# instrumentation classes in order and evaluates the host-side sentinel/DNS/DoH/WG
+# assertions and the emulator underlay packet capture against the lab logs. Every
+# check is printed as `PASS`/`FAIL` and written to <logs-dir>/summary.txt; the exit
+# code is non-zero on any failure.
+#
+# Underlay capture: the disposable emulator is booted with `-tcpdump <pcap>` (default
+# <logs-dir>/emulator-underlay.pcap; disable with --no-pcap or supply --pcap PATH).
+# The host parses the pcap with Python's stdlib and asserts that NO packet on the
+# emulator's guest NIC ever addresses the selected app DoH provider's bootstrap IPs
+# (so the app-DoH dial stays inside the WireGuard tunnel), with positive controls on
+# the same capture (direct sentinel TCP + WireGuard UDP + a DNS query). With
+# --serial an external device cannot be captured by this script: pass --pcap PATH
+# (captured separately) or the pcap checks are recorded SKIP (never vacuous PASS).
+#
+# Instrumentation events: emitE2eEvent appends to the app's private
+# files/e2e_events.log, which the runner polls over `adb shell run-as` (the
+# `am instrument -r` status stream is kept as a fallback), so events such as
+# RELAY_READY / AWAITING_GRANT / TUNNEL_UP cannot be lost to adb output buffering.
 #
 # SYSTEM DNS (rootful vs rootless Docker):
 #   The lab's system DNS answers on the per-run container IP <chosen-subnet>.2:53
@@ -40,6 +55,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CHECKS_PY="$SCRIPT_DIR/lib/e2e_checks.py"
 
+# shellcheck source=lib/events.sh
+. "$SCRIPT_DIR/lib/events.sh"
+
 # --- defaults ---------------------------------------------------------------------------------
 APK="$REPO_ROOT/app/build/outputs/apk/debug/app-x86_64-debug.apk"
 TEST_APK="$REPO_ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
@@ -51,6 +69,9 @@ KEEP_AVD=0
 KEEP_STATE=0
 SKIP_16KB=0
 DO_BUILD=0
+PCAP_ARG=""
+PCAP_DISABLED=0
+DRY_RUN=0
 
 # --- state ------------------------------------------------------------------------------------
 CHECKS_STATUS=()
@@ -70,9 +91,15 @@ INSTR_BG_LOG=""
 SHIM_SO=""
 SENT_FROM=0
 DNS_FROM=0
+DOH_FROM=0
+DOH_CONN_FROM=0
 HTTPS="false"
 B64_A="" B64_B="" B64_NODNS="" B64_LOCAL="" B64_PUBLIC=""
-DIRECT_PORT="" CONTROL_PORT=""
+HTTP_PORT="" HTTPS_PORT="" CONTROL_PORT=""
+PCAP=""
+DOH_PROVIDER_ID=""
+DOH_TEST_HOST=""
+APP_EVENTS_REL="/data/data/app.komikun.dev/files/e2e_events.log"
 
 usage() {
     cat <<'EOF'
@@ -94,6 +121,11 @@ Options:
   --keep-avd          Keep the disposable AVD after the run (default: delete it)
   --keep-state        Keep the lab state directory after the run (default: delete it)
   --skip-16kb-check   Skip the zipalign -P 16 and device PAGE_SIZE == 16384 gates
+  --pcap PATH         Underlay capture file: use PATH (e.g. a capture made separately for
+                      --serial). Default for a disposable emulator: <logs-dir>/emulator-underlay.pcap
+  --no-pcap           Do not capture the underlay (pcap checks are recorded SKIP, not PASS)
+  --dry-run           Parse options, print the resolved configuration (key=value) and exit 0
+                      without touching logs/state or any device/container
   --build             Run `flock /tmp/opencode/gradle.lock ./gradlew :app:assembleDebug
                       :app:assembleDebugAndroidTest` before the run (local convenience)
   -h, --help          Show this help
@@ -153,6 +185,8 @@ count_lines() {
 snapshot_logs() {
     SENT_FROM="$(count_lines "$STATE_DIR/logs/sentinel.jsonl")"
     DNS_FROM="$(count_lines "$STATE_DIR/logs/dns.jsonl")"
+    DOH_FROM="$(count_lines "$STATE_DIR/logs/doh.jsonl")"
+    DOH_CONN_FROM="$(count_lines "$STATE_DIR/logs/doh_conns.jsonl")"
 }
 
 # --- tool discovery ---------------------------------------------------------------------------
@@ -262,6 +296,27 @@ preflight() {
         echo "openssl: $(openssl version 2>&1)"
         echo "wg: $(wg --version 2>&1)"
     } > "$LOGS_DIR/preflight.txt" 2>&1
+    # Host-check self-test: proves the leak-trap/header/DoH/pcap checks fail on injected bad
+    # entries, that the lab DNS zone + DoH provider catalog contract is intact (stdlib only, no
+    # emulator/container needed).
+    if python3 "$SCRIPT_DIR/lib/test_e2e_checks.py" > "$LOGS_DIR/e2e-checks-selftest.txt" 2>&1; then
+        record_check PASS "e2e-checks-selftest" "$(tail -1 "$LOGS_DIR/e2e-checks-selftest.txt")"
+    else
+        record_check FAIL "e2e-checks-selftest" "see $LOGS_DIR/e2e-checks-selftest.txt"
+    fi
+    # install-ca.py pure-helper self-test (locale command planning + UI node selection).
+    if python3 "$SCRIPT_DIR/lib/test_install_ca.py" > "$LOGS_DIR/install-ca-selftest.txt" 2>&1; then
+        record_check PASS "install-ca-selftest" "$(tail -1 "$LOGS_DIR/install-ca-selftest.txt")"
+    else
+        record_check FAIL "install-ca-selftest" "see $LOGS_DIR/install-ca-selftest.txt"
+    fi
+    # Runner self-test: option parsing, --dry-run/--keep-*/--skip-16kb-check/--serial/--pcap
+    # semantics and shell syntax checks (no device/container needed).
+    if bash "$SCRIPT_DIR/lib/test-runner.sh" > "$LOGS_DIR/runner-selftest.txt" 2>&1; then
+        record_check PASS "runner-selftest" "$(tail -1 "$LOGS_DIR/runner-selftest.txt")"
+    else
+        record_check FAIL "runner-selftest" "see $LOGS_DIR/runner-selftest.txt"
+    fi
     log "preflight: SDK=${SDK_DIR:-<none>} adb=$ADB"
 }
 
@@ -325,6 +380,11 @@ finalize() {
     if [ -n "${STATE_DIR:-}" ] && [ -d "$STATE_DIR/logs" ]; then
         [ -f "$STATE_DIR/logs/sentinel.jsonl" ] && cp "$STATE_DIR/logs/sentinel.jsonl" "$LOGS_DIR/sentinel.jsonl"
         [ -f "$STATE_DIR/logs/dns.jsonl" ] && cp "$STATE_DIR/logs/dns.jsonl" "$LOGS_DIR/dns.jsonl"
+        [ -f "$STATE_DIR/logs/doh.jsonl" ] && cp "$STATE_DIR/logs/doh.jsonl" "$LOGS_DIR/doh.jsonl"
+        [ -f "$STATE_DIR/logs/doh_conns.jsonl" ] && cp "$STATE_DIR/logs/doh_conns.jsonl" "$LOGS_DIR/doh_conns.jsonl"
+    fi
+    if [ -n "${PCAP:-}" ] && [ -f "$PCAP" ] && [ "${PCAP#"$LOGS_DIR"/}" = "$PCAP" ]; then
+        cp "$PCAP" "$LOGS_DIR/underlay.pcap" 2>/dev/null || true
     fi
     if [ -n "${CONTROL_PORT:-}" ]; then
         python3 - "$CONTROL_PORT" > "$LOGS_DIR/wg.txt" 2>&1 <<'PY' || true
@@ -368,8 +428,12 @@ PY
         echo "host DNS query target: ${VPN_E2E_LAB_DNS_QUERY_TARGET:-<none>}"
         echo "DNS port-redirect shim target port: ${VPN_E2E_LAB_DNS_REDIRECT_PORT:-<none>}"
         echo "wg endpoint host port/udp: ${VPN_E2E_LAB_WG_PORT:-<none>}"
-        echo "direct sentinel host port/tcp: ${VPN_E2E_LAB_DIRECT_PORT:-<none>}"
+        echo "sentinel host http port/tcp (direct+tunnel shared numeric port): ${VPN_E2E_LAB_HTTP_PORT:-<none>}"
+        echo "sentinel host https port/tcp (direct+tunnel shared numeric port): ${VPN_E2E_LAB_HTTPS_PORT:-<none>}"
         echo "control host port/tcp: ${VPN_E2E_LAB_CONTROL_PORT:-<none>}"
+        echo "lab app DoH provider id/serverName/test host: ${VPN_E2E_DOH_PROVIDER_ID:-<none>}/${VPN_E2E_DOH_SERVER_NAME:-<none>}/${VPN_E2E_DOH_TEST_HOST:-<none>}"
+        echo "lab DoH bootstrap IPs: ${VPN_E2E_DOH_BOOTSTRAP_IPS:-<none>}"
+        echo "underlay pcap: ${PCAP:-<none> (disabled or unavailable)}"
         echo "lab CA cert: ${VPN_E2E_LAB_CA_CERT:-<none>}"
         echo "device serial: ${SERIAL:-<none>}"
         echo "avd name: ${AVD_NAME:-<none>} (kept=${KEEP_AVD})"
@@ -410,6 +474,36 @@ fatal() {
 
 # --- lab --------------------------------------------------------------------------------------
 
+# Validates the lab-provided app-DoH bootstrap IP list (space-separated IPv4 literals).
+# Pure helper, unit-tested by lib/test-runner.sh: the old inline `for ip in $list` guard
+# iterated zero times on an empty/whitespace-only expansion and accepted it silently.
+validate_doh_bootstrap_ips() {
+    local ips="${1:-}"
+    local -a tokens=()
+    local ip octet
+    # shellcheck disable=SC2206
+    tokens=($ips)
+    if [ "${#tokens[@]}" -eq 0 ]; then
+        printf 'empty DoH bootstrap IP list\n' >&2
+        return 1
+    fi
+    for ip in "${tokens[@]}"; do
+        if [[ ! "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            printf 'invalid DoH bootstrap IP: %s\n' "$ip" >&2
+            return 1
+        fi
+        local a b c d
+        IFS='.' read -r a b c d <<< "$ip"
+        for octet in "$a" "$b" "$c" "$d"; do
+            if [ "$((10#$octet))" -gt 255 ]; then
+                printf 'invalid DoH bootstrap IP: %s\n' "$ip" >&2
+                return 1
+            fi
+        done
+    done
+    return 0
+}
+
 start_lab() {
     log "starting lab (state dir $STATE_DIR)"
     local out rc
@@ -423,9 +517,18 @@ start_lab() {
     LAB_UP=1
     # shellcheck disable=SC1090
     . "$STATE_DIR/env.sh"
-    DIRECT_PORT="$VPN_E2E_LAB_DIRECT_PORT"
+    HTTP_PORT="$VPN_E2E_LAB_HTTP_PORT"
+    HTTPS_PORT="$VPN_E2E_LAB_HTTPS_PORT"
     CONTROL_PORT="$VPN_E2E_LAB_CONTROL_PORT"
-    log "lab up: container=$VPN_E2E_LAB_CONTAINER dns_target=$VPN_E2E_LAB_DNS_QUERY_TARGET emu_dns_server=$VPN_E2E_LAB_DNS_EMULATOR_SERVER redirect_port=$VPN_E2E_LAB_DNS_REDIRECT_PORT"
+    DOH_PROVIDER_ID="$VPN_E2E_DOH_PROVIDER_ID"
+    DOH_TEST_HOST="$VPN_E2E_DOH_TEST_HOST"
+    if ! validate_doh_bootstrap_ips "${VPN_E2E_DOH_BOOTSTRAP_IPS:-}"; then
+        fatal "lab returned an empty or invalid DoH bootstrap IP list"
+    fi
+    for f in "$STATE_DIR/logs/doh.jsonl" "$STATE_DIR/logs/doh_conns.jsonl"; do
+        [ -f "$f" ] || fatal "lab log missing: $f"
+    done
+    log "lab up: container=$VPN_E2E_LAB_CONTAINER dns_target=$VPN_E2E_LAB_DNS_QUERY_TARGET emu_dns_server=$VPN_E2E_LAB_DNS_EMULATOR_SERVER redirect_port=$VPN_E2E_LAB_DNS_REDIRECT_PORT doh_provider=$DOH_PROVIDER_ID doh_host=$DOH_TEST_HOST doh_ips=$VPN_E2E_DOH_BOOTSTRAP_IPS"
     local f
     for f in "$VPN_E2E_CONFIG_A" "$VPN_E2E_CONFIG_B" "$VPN_E2E_CONFIG_NODNS" \
         "$VPN_E2E_CONFIG_LOCAL_ENDPOINT" "$VPN_E2E_CONFIG_PUBLIC_ENDPOINT" \
@@ -507,6 +610,38 @@ for port in range(5584, 5682, 2):
 PY
 }
 
+# `emulator -tcpdump` writes `filter-dump` on the emulated Ethernet netdev, but the API 37
+# Play Store image's default network is virtio-wifi (wlan0, a separate netdev) — app traffic
+# never appears in the capture. When an underlay capture is requested, disable guest Wi-Fi so
+# the guest falls back to the (always-connected) cellular/eth0 network, whose traffic IS
+# captured; wait until the route to the emulator host alias (10.0.2.2) uses eth0. `--serial`
+# devices cannot be changed by this script and are left alone (their pcap must be captured
+# separately).
+prepare_underlay_capture() {
+    [ -n "${PCAP:-}" ] || return 0
+    if [ -n "$SERIAL_ARG" ]; then
+        log "underlay capture: external --serial device left untouched (capture must be made separately)"
+        return 0
+    fi
+    "$ADB" -s "$SERIAL" shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
+    local i route=""
+    for i in $(seq 1 30); do
+        route="$("$ADB" -s "$SERIAL" shell ip route get 10.0.2.2 2>/dev/null | tr -d '\r' | head -1)"
+        case "$route" in
+            *" dev eth0 "*|*" dev eth0")
+                break
+                ;;
+        esac
+        sleep 1
+    done
+    printf 'wifi=disabled\nroute_10.0.2.2=%s\n' "$route" > "$LOGS_DIR/underlay-network.txt"
+    if [ "${route#*dev eth0}" != "$route" ]; then
+        log "underlay capture: guest Wi-Fi disabled; default route to 10.0.2.2 uses eth0 ($route)"
+    else
+        log "WARNING: underlay capture: route to 10.0.2.2 is not on eth0 ($route); pcap positive controls may fail"
+    fi
+}
+
 configure_device() {
     "$ADB" -s "$SERIAL" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
     "$ADB" -s "$SERIAL" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
@@ -579,6 +714,11 @@ setup_device() {
             log "WARNING: avdmanager wrote target=android-0 for $AVD_IMAGE (old cmdline-tools); rewriting to target=$avd_image_target"
             sed -i "s/^target=android-0$/target=${avd_image_target}/" "$avd_ini"
         fi
+        local -a emu_tcpdump=()
+        if [ -n "${PCAP:-}" ]; then
+            emu_tcpdump=(-tcpdump "$PCAP")
+            log "underlay capture: emulator -tcpdump $PCAP"
+        fi
         local -a emu_prefix=()
         if [ -n "${VPN_E2E_LAB_DNS_REDIRECT_PORT:-}" ] && [ "$VPN_E2E_LAB_DNS_REDIRECT_PORT" != "0" ]; then
             local shim_src="$SCRIPT_DIR/lib/dns-port-redirect.c"
@@ -598,12 +738,12 @@ setup_device() {
         if [ "${#emu_prefix[@]}" -gt 0 ]; then
             "${emu_prefix[@]}" "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-snapshot \
                 -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back none \
-                -dns-server "$VPN_E2E_LAB_DNS_EMULATOR_SERVER" -memory 3072 \
+                -dns-server "$VPN_E2E_LAB_DNS_EMULATOR_SERVER" ${emu_tcpdump[@]+"${emu_tcpdump[@]}"} -memory 3072 \
                 > "$LOGS_DIR/emulator.log" 2>&1 &
         else
             "$EMULATOR" -avd "$AVD_NAME" -port "$EMU_PORT" -no-window -no-snapshot \
                 -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back none \
-                -dns-server "$VPN_E2E_LAB_DNS_EMULATOR_SERVER" -memory 3072 \
+                -dns-server "$VPN_E2E_LAB_DNS_EMULATOR_SERVER" ${emu_tcpdump[@]+"${emu_tcpdump[@]}"} -memory 3072 \
                 > "$LOGS_DIR/emulator.log" 2>&1 &
         fi
         EMULATOR_PID=$!
@@ -833,9 +973,12 @@ instrumentation_base_args() {
         -e configNoDns "$B64_NODNS"
         -e configLocalEndpoint "$B64_LOCAL"
         -e configPublicEndpoint "$B64_PUBLIC"
-        -e directPort "$DIRECT_PORT"
+        -e httpPort "$HTTP_PORT"
+        -e httpsPort "$HTTPS_PORT"
         -e controlPort "$CONTROL_PORT"
         -e httpsEnabled "$HTTPS"
+        -e dohProviderId "$DOH_PROVIDER_ID"
+        -e appDohHost "$DOH_TEST_HOST"
     )
 }
 
@@ -915,9 +1058,20 @@ finish_instrumentation_bg() {
 # 2000) — a different local UID than the app, matching the relay's real exposure window. Returns
 # the combined stdout/stderr; ordinary proxy output is small and the relay closes the connection.
 relay_shell_request() {
-    local port="$1" cid="$2"
+    local port="$1" cid="$2" http_port="${HTTP_PORT:-80}"
     timeout 20 "$ADB" -s "$SERIAL" shell \
-        "printf 'GET http://tunnel.test/tt/relay-shell?cid=${cid} HTTP/1.1\\r\\nHost: tunnel.test\\r\\nConnection: close\\r\\n\\r\\n' | nc 127.0.0.1 ${port}" \
+        "printf 'GET http://tunnel.test:${http_port}/tt/relay-shell?cid=${cid} HTTP/1.1\\r\\nHost: tunnel.test:${http_port}\\r\\nConnection: close\\r\\n\\r\\n' | nc 127.0.0.1 ${port}" \
+        2>&1 || true
+}
+
+# E3 relay header stripping: sends caller Proxy-Authorization (a non-credential marker — the
+# relay is unauthenticated and injects its own Basic auth) plus Proxy-Connection/Keep-Alive/TE
+# through the live loopback relay. The sentinel records only header-name booleans (the origin
+# must never see Proxy-Authorization/Proxy-Connection); the marker value is never logged.
+relay_shell_request_headers() {
+    local port="$1" cid="$2" http_port="${HTTP_PORT:-80}"
+    timeout 20 "$ADB" -s "$SERIAL" shell \
+        "printf 'GET http://tunnel.test:${http_port}/tt/relay-headers?cid=${cid} HTTP/1.1\\r\\nHost: tunnel.test:${http_port}\\r\\nProxy-Authorization: Basic e2e-relay-caller-marker\\r\\nProxy-Connection: keep-alive\\r\\nKeep-Alive: timeout=5\\r\\nTE: trailers\\r\\nConnection: close\\r\\n\\r\\n' | nc 127.0.0.1 ${port}" \
         2>&1 || true
 }
 
@@ -929,6 +1083,23 @@ write_app_file() {
         "run-as app.komikun.dev sh -c 'cat > /data/data/app.komikun.dev/files/${name}'" \
         >/dev/null 2>&1 || true
 }
+
+# --- instrumentation event channel (filesDir file, polled via run-as) -------------------------
+# emitE2eEvent appends `vpn_e2e_event=<event> ...` lines to files/e2e_events.log inside the app.
+# Reading that file is the primary event channel; the redirected `am instrument -r` output is
+# still consulted as a fallback. The file is truncated before each phase that polls events.
+clear_app_events() {
+    "$ADB" -s "$SERIAL" shell \
+        "run-as app.komikun.dev sh -c 'mkdir -p /data/data/app.komikun.dev/files; : > ${APP_EVENTS_REL}'" \
+        >/dev/null 2>&1 || true
+}
+
+read_app_events() {
+    "$ADB" -s "$SERIAL" shell "run-as app.komikun.dev cat ${APP_EVENTS_REL}" \
+        2>/dev/null | tr -d '\r' || true
+}
+
+# events_mention / event_value live in lib/events.sh (sourced at the top; unit-tested).
 
 force_stop_app() {
     "$ADB" -s "$SERIAL" shell am force-stop app.komikun.dev >/dev/null 2>&1 || true
@@ -955,29 +1126,37 @@ phase_a_run() {
     force_stop_app
     run_checks_py phase-a --state-dir "$STATE_DIR" \
         --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" \
         --control-port "$CONTROL_PORT" || true
     grant_permission_check "A-grant-permission" || true
 }
 
 phase_b_run() {
     snapshot_logs
-    run_instrumentation phase-b VpnE2eTunnelTest 600 12
+    run_instrumentation phase-b VpnE2eTunnelTest 600 14
     force_stop_app
-    run_checks_py phase-b --state-dir "$STATE_DIR" \
+    local -a bargs=(phase-b --state-dir "$STATE_DIR" \
         --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
-        --control-port "$CONTROL_PORT" || true
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" \
+        --control-port "$CONTROL_PORT")
+    if [ "$HTTPS" = "true" ]; then
+        bargs+=(--https)
+    fi
+    run_checks_py "${bargs[@]}" || true
 }
 
 phase_c_run() {
     snapshot_logs
     local logf="$LOGS_DIR/phase-c.log"
-    start_instrumentation_bg phase-c VpnE2eWebViewTest 600
-    local relay_ready=0 relay_closed=0 port="" out
-    local deadline=$((SECONDS + 600))
+    clear_app_events
+    start_instrumentation_bg phase-c VpnE2eWebViewTest 900
+    local relay_ready=0 relay_closed=0 port="" out events hdr_out
+    local deadline=$((SECONDS + 900))
     while [ "$SECONDS" -lt "$deadline" ]; do
-        if [ "$relay_ready" = 0 ] && grep -q 'vpn_e2e_event=RELAY_READY' "$logf" 2>/dev/null; then
+        events="$(read_app_events)"
+        if [ "$relay_ready" = 0 ] && events_mention RELAY_READY "$events" "$logf"; then
             relay_ready=1
-            port="$(grep -o 'vpn_e2e_relay_port=[0-9]*' "$logf" | tail -1 | cut -d= -f2)"
+            port="$(event_value vpn_e2e_relay_port "$events" "$logf")"
             if [ -n "$port" ]; then
                 out="$(relay_shell_request "$port" relay-shell-alive)"
                 if printf '%s' "$out" | grep -q 'remote=10\.88\.0\.2'; then
@@ -985,13 +1164,21 @@ phase_c_run() {
                 else
                     record_check FAIL "C-host-shell-uid-relay-alive" "port=$port output=$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)"
                 fi
+                # E3: header-stripping request through the live relay (marker headers only).
+                hdr_out="$(relay_shell_request_headers "$port" relay-headers)"
+                if printf '%s' "$hdr_out" | grep -q 'remote=10\.88\.0\.2' && \
+                    printf '%s' "$hdr_out" | grep -q 'server=tunnel-http'; then
+                    record_check PASS "C-host-relay-header-request-forwarded" "port=$port remote=10.88.0.2"
+                else
+                    record_check FAIL "C-host-relay-header-request-forwarded" "port=$port output=$(printf '%s' "$hdr_out" | tr '\n' ' ' | cut -c1-240)"
+                fi
                 write_app_file e2e_relay_ready_ack "$out"
             else
                 record_check FAIL "C-host-shell-uid-relay-alive" "RELAY_READY event had no port"
                 write_app_file e2e_relay_ready_ack ""
             fi
         fi
-        if [ "$relay_ready" = 1 ] && [ "$relay_closed" = 0 ] && grep -q 'vpn_e2e_event=RELAY_CLOSED' "$logf" 2>/dev/null; then
+        if [ "$relay_ready" = 1 ] && [ "$relay_closed" = 0 ] && events_mention RELAY_CLOSED "$events" "$logf"; then
             relay_closed=1
             out="$(relay_shell_request "$port" relay-shell-closed)"
             if printf '%s' "$out" | grep -q 'remote=10\.88'; then
@@ -1010,10 +1197,11 @@ phase_c_run() {
         log "phase C instrumentation did not finish within timeout; terminating"
         kill "$INSTR_BG_PID" 2>/dev/null || true
     fi
-    finish_instrumentation_bg phase-c 8
+    finish_instrumentation_bg phase-c 19
     force_stop_app
     local -a cargs=(phase-c --state-dir "$STATE_DIR" \
-        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM")
+        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM")
     if [ "$HTTPS" = "true" ]; then
         cargs+=(--https)
     fi
@@ -1025,12 +1213,14 @@ phase_d_run() {
     run_instrumentation phase-d VpnE2eOnDemandTest 300 1
     force_stop_app
     run_checks_py phase-d --state-dir "$STATE_DIR" \
-        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" || true
+        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" || true
 }
 
 phase_e_run() {
     snapshot_logs
     local holdlog="$LOGS_DIR/revoke-hold.log"
+    clear_app_events
     local -a INSTR_ARGS
     instrumentation_base_args
     log "starting VpnE2eRevokeHoldTest in background (configs redacted)"
@@ -1040,9 +1230,10 @@ phase_e_run() {
         app.komikun.dev.test/androidx.test.runner.AndroidJUnitRunner \
         > "$holdlog" 2>&1 &
     INSTR_BG_PID=$!
-    local i up=0
+    local i up=0 events=""
     for i in $(seq 1 180); do
-        if grep -qE 'vpn_e2e_event=TUNNEL_UP|VPN_E2E_EVENT:TUNNEL_UP' "$holdlog" 2>/dev/null; then
+        events="$(read_app_events)"
+        if events_mention TUNNEL_UP "$events" "$holdlog"; then
             local apppid
             apppid="$("$ADB" -s "$SERIAL" shell pidof app.komikun.dev 2>/dev/null | tr -d '\r ')"
             if [ -n "$apppid" ]; then
@@ -1097,6 +1288,7 @@ phase_e_run() {
     fi
     run_checks_py phase-e --state-dir "$STATE_DIR" \
         --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" \
         --hold-log "$holdlog" --revoke-logcat "$LOGS_DIR/revoke-logcat.txt" \
         --pid-alive "$alive" || true
     force_stop_app
@@ -1105,11 +1297,13 @@ phase_e_run() {
 phase_f_run() {
     snapshot_logs
     local logf="$LOGS_DIR/phase-f.log"
+    clear_app_events
     start_instrumentation_bg phase-f VpnE2eAfterRevokeTest 300
-    local grant_handled=0
+    local grant_handled=0 events
     local deadline=$((SECONDS + 240))
     while [ "$SECONDS" -lt "$deadline" ]; do
-        if [ "$grant_handled" = 0 ] && grep -q 'vpn_e2e_event=AWAITING_GRANT' "$logf" 2>/dev/null; then
+        events="$(read_app_events)"
+        if [ "$grant_handled" = 0 ] && events_mention AWAITING_GRANT "$events" "$logf"; then
             grant_handled=1
             grant_permission_check "F-host-grant-on-awaiting" || true
         fi
@@ -1128,7 +1322,8 @@ phase_f_run() {
     finish_instrumentation_bg phase-f 1
     force_stop_app
     run_checks_py phase-f --state-dir "$STATE_DIR" \
-        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" || true
+        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" || true
     local st
     st="$(permission_state)"
     record_check "$([ "$st" = "true" ] && echo PASS || echo FAIL)" \
@@ -1146,7 +1341,72 @@ phase_g_run() {
     run_instrumentation phase-g VpnE2eRegrantTest 300 1
     force_stop_app
     run_checks_py phase-g --state-dir "$STATE_DIR" \
-        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" || true
+        --sentinel-from "$SENT_FROM" --dns-from "$DNS_FROM" \
+        --doh-from "$DOH_FROM" --doh-conn-from "$DOH_CONN_FROM" || true
+}
+
+# --- underlay pcap checks ---------------------------------------------------------------------
+
+underlay_pcap_checks() {
+    local names=(
+        underlay-pcap-readable
+        underlay-pcap-provider-ips-provided
+        underlay-pcap-positive-control-direct-tcp
+        underlay-pcap-positive-control-tunnel-wg
+        underlay-pcap-positive-control-dns
+        underlay-pcap-no-appdoh-dns
+        underlay-pcap-no-provider-packets
+        underlay-pcap-no-provider-tcp443
+    )
+    if [ -z "${PCAP:-}" ]; then
+        local n
+        for n in "${names[@]}"; do
+            record_check SKIP "$n" "no underlay capture (--serial without --pcap, or --no-pcap)"
+        done
+        return 0
+    fi
+    # QEMU's pcap dump is stdio-buffered: stop the disposable emulator (flushing the file and
+    # letting the process exit) before parsing. The normal cleanup still deletes the AVD; an
+    # already-dead emulator is handled idempotently there.
+    if [ "${BOOTED_EMULATOR:-0}" = "1" ] && [ -n "${EMULATOR_PID:-}" ] && [ -n "${SERIAL:-}" ]; then
+        "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || true
+        local i
+        for i in $(seq 1 20); do
+            kill -0 "$EMULATOR_PID" 2>/dev/null || break
+            sleep 0.5
+        done
+        if kill -0 "$EMULATOR_PID" 2>/dev/null; then
+            kill -TERM "$EMULATOR_PID" 2>/dev/null || true
+            sleep 1
+            kill -0 "$EMULATOR_PID" 2>/dev/null && kill -KILL "$EMULATOR_PID" 2>/dev/null || true
+        fi
+        log "stopped disposable emulator for underlay pcap flush: $PCAP"
+    fi
+    local -a pargs=(underlay-pcap --pcap "$PCAP" \
+        --http-port "$HTTP_PORT" \
+        --wg-port "$VPN_E2E_LAB_WG_PORT" \
+        --appdoh-host "$DOH_TEST_HOST")
+    local ip
+    for ip in $VPN_E2E_DOH_BOOTSTRAP_IPS; do
+        [ -n "$ip" ] && pargs+=(--provider-ip "$ip")
+    done
+    run_checks_py "${pargs[@]}" || true
+}
+
+# Resolved-configuration printout for --dry-run (also used by lib/test-runner.sh).
+print_dry_run_config() {
+    printf 'APK=%s\n' "$APK"
+    printf 'TEST_APK=%s\n' "$TEST_APK"
+    printf 'SERIAL_ARG=%s\n' "$SERIAL_ARG"
+    printf 'LOGS_DIR=%s\n' "$LOGS_DIR"
+    printf 'STATE_DIR=%s\n' "${STATE_DIR:-<auto>}"
+    printf 'AVD_IMAGE=%s\n' "$AVD_IMAGE"
+    printf 'KEEP_AVD=%s\n' "$KEEP_AVD"
+    printf 'KEEP_STATE=%s\n' "$KEEP_STATE"
+    printf 'SKIP_16KB=%s\n' "$SKIP_16KB"
+    printf 'DO_BUILD=%s\n' "$DO_BUILD"
+    printf 'PCAP_ARG=%s\n' "$PCAP_ARG"
+    printf 'PCAP_DISABLED=%s\n' "$PCAP_DISABLED"
 }
 
 # --- main -------------------------------------------------------------------------------------
@@ -1169,11 +1429,23 @@ main() {
             --keep-avd) KEEP_AVD=1; shift ;;
             --keep-state) KEEP_STATE=1; shift ;;
             --skip-16kb-check) SKIP_16KB=1; shift ;;
+            --pcap) [ "$#" -ge 2 ] || die "--pcap requires a value"; PCAP_ARG="$2"; shift 2 ;;
+            --pcap=*) PCAP_ARG="${1#--pcap=}"; shift ;;
+            --no-pcap) PCAP_DISABLED=1; shift ;;
+            --dry-run) DRY_RUN=1; shift ;;
             --build) DO_BUILD=1; shift ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown argument: $1 (try --help)" ;;
         esac
     done
+
+    if [ "$PCAP_DISABLED" = 1 ] && [ -n "$PCAP_ARG" ]; then
+        die "--pcap and --no-pcap are mutually exclusive"
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        print_dry_run_config
+        exit 0
+    fi
 
     # Absolute paths for the APKs (gradle/emulator work from different cwds in places).
     case "$APK" in /*) ;; *) APK="$PWD/$APK" ;; esac
@@ -1183,6 +1455,18 @@ main() {
     # Logs dir is cleaned at start and always kept as the run artifact.
     rm -rf "$LOGS_DIR"
     mkdir -p "$LOGS_DIR"
+
+    # Resolve the underlay capture path: default for a disposable emulator, optional for an
+    # external --serial device, empty when disabled.
+    if [ "$PCAP_DISABLED" = 1 ]; then
+        PCAP=""
+    elif [ -n "$PCAP_ARG" ]; then
+        case "$PCAP_ARG" in /*) PCAP="$PCAP_ARG" ;; *) PCAP="$PWD/$PCAP_ARG" ;; esac
+    elif [ -z "$SERIAL_ARG" ]; then
+        PCAP="$LOGS_DIR/emulator-underlay.pcap"
+    else
+        PCAP=""
+    fi
 
     if [ -z "$STATE_DIR" ]; then
         STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vpn-e2e-state-$$-XXXXXX")" || die "failed to create state dir"
@@ -1228,6 +1512,7 @@ main() {
 
     start_lab
     setup_device
+    prepare_underlay_capture
 
     if ! install_apks; then
         fatal "APK install/instrumentation setup failed"
@@ -1248,6 +1533,8 @@ main() {
     phase_f_run
     phase_g_run
 
+    underlay_pcap_checks
+
     finalize 0
     if [ "$FAIL_COUNT" -gt 0 ]; then
         exit 1
@@ -1255,4 +1542,8 @@ main() {
     exit 0
 }
 
-main "$@"
+# Allow lib/test-runner.sh to source the pure helpers (validate_doh_bootstrap_ips) without
+# running the suite.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi

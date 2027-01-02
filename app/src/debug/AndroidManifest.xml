@@ -16,6 +16,11 @@
             android:name="komikun.vpn.e2e.VpnE2eWebViewActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- Unmanaged (extension-style) raw WebView host: no gate/session/lease/mitigation. -->
+        <activity
+            android:name="komikun.vpn.e2e.VpnE2eRawWebViewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- KUN -->
     </application>
 
