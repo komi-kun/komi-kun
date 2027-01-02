@@ -607,6 +607,28 @@ class VpnUiWiringTest {
             check(!copy.contains("unauthenticated SOCKS5")) {
                 "$key must not describe an unauthenticated SOCKS5 endpoint: $copy"
             }
+            // Honest residual exposure: a background grace release and local DoS contention.
+            check(copy.contains("background")) {
+                "$key must describe the background grace release: $copy"
+            }
+            check(copy.contains("DoS")) {
+                "$key must mention residual local DoS contention: $copy"
+            }
+            check(copy.contains("capped")) {
+                "$key must describe the connection cap: $copy"
+            }
+        }
+        // The global override/relay lifetime is only claimed after a successful apply, and the
+        // unsupported/unapplied extension WebView caveat must stay explicit.
+        val caveats = base.getValue("vpn_webview_caveats")
+        check(caveats.contains("PROXY_OVERRIDE")) {
+            "vpn_webview_caveats must scope unsupported WebView behavior to PROXY_OVERRIDE: $caveats"
+        }
+        check(caveats.contains("may load directly")) {
+            "vpn_webview_caveats must say unmanaged extension WebViews may load directly: $caveats"
+        }
+        check(base.getValue("vpn_limitation_local_proxy").contains("after a successful apply")) {
+            "vpn_limitation_local_proxy must qualify the relay lifetime by a successful apply"
         }
     }
 

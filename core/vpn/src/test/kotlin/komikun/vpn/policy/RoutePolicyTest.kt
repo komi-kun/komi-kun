@@ -143,32 +143,29 @@ class RoutePolicyTest {
     }
 
     @Test
-    fun `webview route follows the toggle then the app or source route`() {
+    fun `webview route is global-only and ignores per-source mode`() {
         // Tunneling off → direct even with the feature on and a profile active.
         assertEquals(
             RouteDecision.Direct,
             RoutePolicy.resolveWebViewRoute(true, "p1", webViewTunneling = false),
         )
-        // Tunneling on, no source → app route (fail closed without a profile).
+        // Tunneling on, no profile → fail closed NO_ACTIVE_PROFILE (never downgrade to direct).
         val appNoProfile = RoutePolicy.resolveWebViewRoute(true, "", webViewTunneling = true)
         assertEquals(VpnFailure.NO_ACTIVE_PROFILE, (appNoProfile as RouteDecision.Fail).failure)
         assertEquals(
             RouteDecision.Proxy("p1"),
             RoutePolicy.resolveWebViewRoute(true, "p1", webViewTunneling = true),
         )
-        // With a source mode it resolves like that source.
-        assertEquals(
-            RouteDecision.Direct,
-            RoutePolicy.resolveWebViewRoute(true, "p1", webViewTunneling = true, sourceMode = SourceVpnMode.DIRECT),
-        )
-        assertEquals(
-            RouteDecision.Proxy("p1"),
-            RoutePolicy.resolveWebViewRoute(true, "p1", webViewTunneling = true, sourceMode = SourceVpnMode.USE_VPN),
-        )
         // Feature off → direct even with tunneling on.
         assertEquals(
             RouteDecision.Direct,
             RoutePolicy.resolveWebViewRoute(false, "p1", webViewTunneling = true),
+        )
+        // There is no per-source WebView route: the signature cannot express one, and the
+        // source-mode route remains OkHttp-only.
+        assertEquals(
+            RouteDecision.Direct,
+            RoutePolicy.resolveSourceRoute(true, "p1", SourceVpnMode.DIRECT),
         )
     }
 

@@ -17,12 +17,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import eu.kanade.presentation.components.AppBar
 import komikun.network.KunNetworkRouting
@@ -33,7 +37,10 @@ import komikun.vpn.model.VpnFailure
 import komikun.vpn.ui.vpnFailureResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
 import mihon.icons.materialsymbols.MaterialSymbols
@@ -43,6 +50,7 @@ import tachiyomi.i18n.kun.KUNMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The WebView side of the in-app VPN (Option C): stock WebView + androidx `PROXY_OVERRIDE`
@@ -83,9 +91,14 @@ class VpnWebViewGate internal constructor(
 /**
  * Acquires and watches a `KunWebViewSession` for [sourceId] (`null` = app-wide WebView, such as
  * the login WebViews). The session is acquired off the main thread, held while allowed, closed
- * when it becomes invalid (tunnel retired / route changed / port rotated) or the composable
- * leaves composition, and re-acquired when the routing policy itself changed. A tunnel drop
- * without a policy change transitions to Blocked; the blocked UI's retry button re-acquires.
+ * when it becomes invalid (tunnel retired / route changed / port rotated), when the composable
+ * leaves composition, or after a bounded background grace once the screen stops (so a backgrounded
+ * app does not keep the app session's tunnel lease open until process death); a return
+ * re-acquires. The release only drops the app session lease: with global-only WebView routing the
+ * loopback HTTP relay and process-wide proxy override stay bound while global mode is active
+ * (they are owned by the session manager, not by this screen). It is also re-acquired when the
+ * routing policy itself changed. A tunnel drop without a policy change transitions to Blocked;
+ * the blocked UI's retry button re-acquires.
  */
 @Composable
 fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
@@ -105,6 +118,57 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
     var retryToken by remember(sourceId) { mutableIntStateOf(0) }
     var acquiredPolicyKey by remember(sourceId) { mutableStateOf<Pair<Long, Long>?>(null) }
 
+    // Background release: leaving the app must not keep the app session's tunnel lease alive
+    // until process death. ON_STOP schedules a bounded release; a quick ON_START cancels it; a
+    // return after release re-acquires. The global loopback HTTP relay and proxy override are
+    // owned by the session manager and stay bound while global mode is active. Compose dispose
+    // closes immediately.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val backgroundScope = rememberCoroutineScope()
+    val backgroundReleasePolicy = remember(sourceId) { VpnWebViewBackgroundReleasePolicy() }
+    var backgroundReleaseJob by remember(sourceId) { mutableStateOf<Job?>(null) }
+    // Bumped whenever the grace timer releases a backgrounded session. An acquire that was in
+    // flight when the release fired sees the changed epoch and closes its session instead of
+    // installing it after release (leaving the lease/relay open while backgrounded).
+    val releaseEpoch = remember(sourceId) { AtomicInteger(0) }
+
+    fun cancelBackgroundRelease() {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
+    }
+
+    fun scheduleBackgroundRelease(initialDelayMillis: Long) {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = backgroundScope.launch {
+            var waitMillis = initialDelayMillis
+            while (true) {
+                delay(waitMillis)
+                when (val decision = backgroundReleasePolicy.onGraceTimerFired(monotonicMillis())) {
+                    VpnWebViewBackgroundReleasePolicy.TimerDecision.Release -> {
+                        val action = VpnWebViewGateTransitions.onGraceTimerRelease(
+                            gateState.value is VpnWebViewGateState.Blocked,
+                        )
+                        releaseEpoch.incrementAndGet()
+                        sessionState.value?.close()
+                        sessionState.value = null
+                        if (action == VpnWebViewGateTransitions.ReleaseAction.RELEASE_TO_LOADING) {
+                            gateState.value = VpnWebViewGateState.Loading
+                        }
+                        backgroundReleaseJob = null
+                        return@launch
+                    }
+                    is VpnWebViewBackgroundReleasePolicy.TimerDecision.Reschedule -> {
+                        waitMillis = decision.delayMillis.coerceAtLeast(1L)
+                    }
+                    VpnWebViewBackgroundReleasePolicy.TimerDecision.Cancel -> {
+                        backgroundReleaseJob = null
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
     val policyKey = routeGeneration to sourceRouteGeneration
     val latestPolicyKey = rememberUpdatedState(policyKey)
 
@@ -115,6 +179,7 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
         sessionState.value?.close()
         sessionState.value = null
         gateState.value = VpnWebViewGateState.Loading
+        val acquireEpoch = releaseEpoch.get()
         var acquired: KunWebViewSession? = null
         try {
             withContext(Dispatchers.IO) {
@@ -122,6 +187,18 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
             }
             val session = acquired ?: return@LaunchedEffect
             if (!isActive) {
+                session.close()
+                return@LaunchedEffect
+            }
+            if (VpnWebViewGateTransitions.onAcquireFinished(
+                    acquireEpoch,
+                    releaseEpoch.get(),
+                    backgroundReleasePolicy.isReleased,
+                ) == VpnWebViewGateTransitions.AcquireOutcome.DISCARD_CLOSE
+            ) {
+                // A background release fired while this acquire was in flight: stay uninstalled
+                // and let ON_START re-acquire; never keep the app session lease open after a
+                // background release (the global relay/override are not tied to this session).
                 session.close()
                 return@LaunchedEffect
             }
@@ -140,12 +217,26 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
             throw e
         } catch (e: KunRouteException) {
             acquired?.close()
-            gateState.value = VpnWebViewGateState.Blocked(e.code)
-            acquiredPolicyKey = latestPolicyKey.value
+            if (VpnWebViewGateTransitions.onAcquireFinished(
+                    acquireEpoch,
+                    releaseEpoch.get(),
+                    backgroundReleasePolicy.isReleased,
+                ) == VpnWebViewGateTransitions.AcquireOutcome.INSTALL_IF_VALID
+            ) {
+                gateState.value = VpnWebViewGateState.Blocked(e.code)
+                acquiredPolicyKey = latestPolicyKey.value
+            }
         } catch (e: Exception) {
             acquired?.close()
-            gateState.value = VpnWebViewGateState.Blocked(null)
-            acquiredPolicyKey = latestPolicyKey.value
+            if (VpnWebViewGateTransitions.onAcquireFinished(
+                    acquireEpoch,
+                    releaseEpoch.get(),
+                    backgroundReleasePolicy.isReleased,
+                ) == VpnWebViewGateTransitions.AcquireOutcome.INSTALL_IF_VALID
+            ) {
+                gateState.value = VpnWebViewGateState.Blocked(null)
+                acquiredPolicyKey = latestPolicyKey.value
+            }
         }
     }
 
@@ -191,6 +282,50 @@ fun rememberVpnWebViewGate(sourceId: Long?): VpnWebViewGate {
         }
     }
 
+    DisposableEffect(sourceId, lifecycleOwner, backgroundReleasePolicy) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    // Only a held or still-acquiring session needs releasing; an already blocked
+                    // screen holds no session lease and must not auto-retry on return (the global
+                    // relay/override are not tied to this screen).
+                    if (gateState.value !is VpnWebViewGateState.Blocked) {
+                        backgroundReleasePolicy.onStop(monotonicMillis())?.let { delayMillis ->
+                            scheduleBackgroundRelease(delayMillis)
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    cancelBackgroundRelease()
+                    val wasReleased = backgroundReleasePolicy.onStart()
+                    val blocked = gateState.value is VpnWebViewGateState.Blocked
+                    if (VpnWebViewGateTransitions.shouldReacquireOnStart(wasReleased, blocked)) {
+                        // The session was released while backgrounded: acquire a fresh one.
+                        // A Blocked screen stays blocked (explicit Retry only).
+                        sessionState.value?.close()
+                        sessionState.value = null
+                        gateState.value = VpnWebViewGateState.Loading
+                        retryToken++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            gateState.value !is VpnWebViewGateState.Blocked
+        ) {
+            backgroundReleasePolicy.onStop(monotonicMillis())?.let { delayMillis ->
+                scheduleBackgroundRelease(delayMillis)
+            }
+        }
+        onDispose {
+            cancelBackgroundRelease()
+            backgroundReleasePolicy.onDispose()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(sourceId) {
         onDispose {
             sessionState.value?.close()
@@ -224,14 +359,24 @@ private fun blockedFailureCode(sourceId: Long?): String? {
  * Resolves whether tunneled WebViews for [sourceId] (`null` = app-wide/global) should get the
  * WebRTC/WebTransport document-start mitigation: a source override wins when known, otherwise
  * the global setting. Callers still gate on `session.usesProxy`; this setting never changes
- * routing.
+ * routing. The value is observable (a global or per-source setter bumps the revision) so a live
+ * change recomposes and applies to newly created WebViews; existing WebViews are not retroactively
+ * updated.
  */
 @Composable
 fun rememberVpnWebRtcMitigationEnabled(sourceId: Long?): Boolean {
     val context = LocalContext.current
     val controller = remember(context) { context.appGraph.vpnController }
-    return controller.isWebRtcMitigationEnabled(sourceId)
+    // Observe the mitigation revision (bumped by every global/per-source mitigation setter) so a
+    // live change recomposes and newly created WebViews read the current setting instead of a
+    // stale composition-time value. Existing WebViews are not retroactively updated.
+    val revision by controller.webRtcMitigationRevision.collectAsStateWithLifecycle()
+    return remember(sourceId, revision, controller) {
+        controller.isWebRtcMitigationEnabled(sourceId)
+    }
 }
+
+private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
 
 /** Full blocked screen (AppBar + message + optional Retry) for screens that can only show it. */
 @Composable

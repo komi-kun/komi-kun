@@ -44,6 +44,8 @@ import komikun.vpn.prefs.VpnPreferences
 import komikun.vpn.profile.VpnProfileMetadata
 import komikun.vpn.profile.VpnProfileRepository
 import komikun.vpn.tunnel.TunnelPhase
+import komikun.webview.VpnWebRtcMitigationState
+import komikun.webview.VpnWebRtcMitigationStatus
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
@@ -109,6 +111,7 @@ data object SettingsVpnScreen : SearchableSettings {
         val tunnelState by controller.state.collectAsStateWithLifecycle()
         val systemVpnActive by controller.systemVpnActive.collectAsStateWithLifecycle()
         val featureEnabled by preferences.enabled.collectAsState()
+        val webrtcMitigationState by VpnWebRtcMitigationStatus.state.collectAsStateWithLifecycle()
 
         // Profile list + a refresh counter: every mutation (import/rename/delete/select) bumps it
         // so the rows below re-read the repository.
@@ -441,6 +444,18 @@ data object SettingsVpnScreen : SearchableSettings {
             else -> stringResource(KUNMR.strings.vpn_local_network_permission_not_granted)
         }
         val localNetworkDenied = localNetworkPermissionState.enforced && !localNetworkPermissionState.granted
+        // Honest mitigation status: unsupported/failed attempts are surfaced instead of claiming
+        // the default-ON switch always takes effect.
+        val webrtcMitigationStatusText = when (webrtcMitigationState) {
+            VpnWebRtcMitigationState.NOT_REPORTED ->
+                stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation_status_not_reported)
+            VpnWebRtcMitigationState.APPLIED ->
+                stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation_status_applied)
+            VpnWebRtcMitigationState.UNSUPPORTED ->
+                stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation_status_unsupported)
+            VpnWebRtcMitigationState.FAILED ->
+                stringResource(KUNMR.strings.vpn_webview_webrtc_mitigation_status_failed)
+        }
         val appDetailsIntent = remember(context) {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
@@ -1120,7 +1135,8 @@ data object SettingsVpnScreen : SearchableSettings {
                 },
             ),
 
-            // Compatibility: advanced WebRTC/WebTransport mitigation toggle for tunneled WebViews.
+            // Compatibility: advanced WebRTC/WebTransport mitigation toggle for tunneled WebViews
+            // plus its recorded capability/registration status (best-effort, not a guarantee).
             Preference.PreferenceGroup(
                 title = stringResource(KUNMR.strings.vpn_compatibility_title),
                 visible = featureEnabled,
@@ -1149,6 +1165,9 @@ data object SettingsVpnScreen : SearchableSettings {
                             )
                         },
                     ),
+                    Preference.PreferenceItem.InfoPreference(
+                        title = webrtcMitigationStatusText,
+                    ),
                 ),
             ),
 
@@ -1166,6 +1185,11 @@ data object SettingsVpnScreen : SearchableSettings {
                     Preference.PreferenceItem.InfoPreference(
                         title = stringResource(KUNMR.strings.vpn_limitation_local_proxy),
                     ),
+                    // KUN -->
+                    Preference.PreferenceItem.InfoPreference(
+                        title = stringResource(KUNMR.strings.vpn_limitation_extension_clients),
+                    ),
+                    // KUN <--
                     Preference.PreferenceItem.InfoPreference(
                         title = stringResource(KUNMR.strings.vpn_limitation_dns),
                     ),

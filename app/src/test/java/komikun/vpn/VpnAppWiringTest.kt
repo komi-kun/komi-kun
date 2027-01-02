@@ -26,7 +26,11 @@ class VpnAppWiringTest {
     @Test
     fun `the routing provider is installed once from the main process only`() {
         val source = app("eu/kanade/tachiyomi/App.kt")
-        source shouldContainSource """packageName\s*==\s*getProcessName\(\)"""
+        // The API 28+ getProcessName() check used to fall back to `true` on API 26/27; the
+        // detector resolves the real process there and fails closed for secondary processes.
+        source shouldContainSource """MainProcessDetector\.isMainProcess\(packageName\)"""
+        source shouldNotContainSource """packageName\s*==\s*getProcessName\(\)"""
+        source shouldNotContainSource """else\s*\{\s*true\s*\}"""
         source shouldContainSource
             """if\s*\(isMainProcess\)\s*\{\s*graph\.vpnController\.installRouting\(\)\s*\}"""
         // Installation happens after member injection (the graph must exist) and before any
@@ -94,6 +98,7 @@ class VpnAppWiringTest {
             "setEnabled",
             "selectActiveProfile",
             "deleteProfile",
+            "setWebViewTunneling",
             "setDnsOverride",
             "setMtuOverride",
             "setSystemVpnPolicy",
@@ -151,10 +156,15 @@ class VpnAppWiringTest {
         setEnabled shouldContainSource """manager\.onFeatureDisabled\(\)"""
         setEnabled shouldContainSource
             """host\.notifyRoutingPolicyChanged\(affectsSources\s*=\s*true\)"""
+        setEnabled shouldContainSource """host\.syncWebViewGlobalMode\(\)"""
         check(
             setEnabled.indexOf("preferences.setEnabled(enabled)") <
                 setEnabled.indexOf("manager.onFeatureEnabled()"),
         ) { "setEnabled must persist the switch before telling the manager" }
+        check(
+            setEnabled.indexOf("host.syncWebViewGlobalMode()") <
+                setEnabled.indexOf("host.notifyRoutingPolicyChanged"),
+        ) { "setEnabled must await the global WebView mode before notifying routing" }
 
         val setSourceMode = functionBody(controller, "fun setSourceMode(sourceId: Long, mode: SourceVpnMode)")
         setSourceMode shouldContainSource """preferences\.setSourceMode\(sourceId,\s*mode\)"""
@@ -166,10 +176,15 @@ class VpnAppWiringTest {
         setTarget shouldContainSource
             """host\.notifyRoutingPolicyChanged\(affectsSources\s*=\s*false\)"""
 
-        val setWebView = functionBody(controller, "fun setWebViewTunneling(enabled: Boolean)")
+        val setWebView = functionBody(controller, "suspend fun setWebViewTunneling(enabled: Boolean)")
         setWebView shouldContainSource """preferences\.setWebViewTunneling\(enabled\)"""
+        setWebView shouldContainSource """host\.syncWebViewGlobalMode\(\)"""
         setWebView shouldContainSource
             """host\.notifyRoutingPolicyChanged\(affectsSources\s*=\s*false\)"""
+        check(
+            setWebView.indexOf("preferences.setWebViewTunneling(enabled)") <
+                setWebView.indexOf("host.syncWebViewGlobalMode()"),
+        ) { "setWebViewTunneling must persist before syncing the global WebView mode" }
 
         // WebRTC mitigation is a compatibility setting, not a route: it persists but never
         // bumps routing generations or evicts clients.
@@ -263,8 +278,10 @@ class VpnAppWiringTest {
         host shouldContainSource """webViewRelay\s*=\s*LoopbackHttpRelay\("""
         host shouldContainSource """endpointProvider\s*=\s*\{\s*endpointStore\.currentOrNull\(\)\s*\}"""
         host shouldContainSource """relay\s*=\s*webViewRelay"""
-        // Tunnel leaving the UP-for-active-profile state closes the relay immediately.
-        host shouldContainSource """if\s*\(!tunnelUp\)\s*webViewManager\.onTunnelStopped\(\)"""
+        // Global-only WebView routing: a tunnel stop never stops the relay or clears the
+        // override; only deactivation does. There is no per-tunnel-stop relay teardown hook.
+        host shouldNotContainSource """onTunnelStopped\(\)"""
+        host shouldContainSource """webViewManager\.setGlobalMode\(active\)"""
         val close = functionBody(host, "override fun close()")
         val relayStopAt = close.indexOf("webViewRelay.stop()")
         val managerCloseAt = close.indexOf("manager.close()")
@@ -275,9 +292,66 @@ class VpnAppWiringTest {
     }
 
     @Test
+    fun `VpnHost installs the default proxy selector and owns a separate extension relay`() {
+        val host = File("../core/vpn/src/main/java/komikun/vpn/android/VpnHost.kt").readText()
+
+        val install = functionBody(host, "fun installRouting()")
+        install shouldContainSource """KunNetworkRouting\.install\(this\)"""
+        install shouldContainSource """KunDefaultProxySelector\.install\(defaultProxyDecisionProvider\)"""
+        val uninstall = functionBody(host, "fun uninstallRouting()")
+        uninstall shouldContainSource """KunNetworkRouting\.uninstall\(this\)"""
+        uninstall shouldContainSource """KunDefaultProxySelector\.uninstall\(defaultProxyDecisionProvider\)"""
+        uninstall shouldContainSource """extensionRelayManager\.deactivate\(\)"""
+
+        // Only the seam installs the process default; the host never calls setDefault directly.
+        host shouldNotContainSource """ProxySelector\s*\.\s*setDefault"""
+        host shouldContainSource
+            """defaultProxyDecisionProvider\s*=\s*KunDefaultProxyDecisionProvider\s*\{[\s\S]{0,200}extensionRelayManager\.decide\(uri\)"""
+        host shouldContainSource
+            """extensionRelay\s*=\s*LoopbackHttpRelay\([\s\S]{0,400}threadNamePrefix\s*=\s*"komikun-extension-relay""""
+        host shouldContainSource """extensionRelayManager\s*=\s*ExtensionProxyRelayManager\(extensionRelay\)"""
+        // Two independent LoopbackHttpRelay instances: the WebView relay and the extension relay.
+        check(Regex("""LoopbackHttpRelay\(""").findAll(host).count() == 2) {
+            "VpnHost must create a separate LoopbackHttpRelay for the extension selector"
+        }
+        // The extension snapshot only becomes proxy-capable when the feature is on, a profile
+        // is active and the tunnel is UP for that profile (the pure wiring helper gates every
+        // refresh on routing-installed/not-closed).
+        host shouldContainSource
+            """combine\([\s\S]{0,500}preferences\.enabled\.changes\(\)[\s\S]{0,200}preferences\.activeProfileId\.changes\(\)[\s\S]{0,120}managerInstance\.state"""
+        // The collector re-reads the stored preferences on every trigger: the two preference
+        // change flows are independent async listeners, so trusting the sibling flow's emitted
+        // value can publish a stale featureEnabled=false while the feature is armed.
+        host shouldContainSource
+            """ExtensionProxyWiring\.state\([\s\S]{0,200}featureEnabled = preferences\.isEnabled\(\),[\s\S]{0,200}activeProfileId = preferences\.activeProfileId\.get\(\),[\s\S]{0,120}tunnelState = wiring\.state"""
+        host shouldNotContainSource
+            """featureEnabled = wiring\.enabled,[\s\S]{0,120}activeProfileId = wiring\.activeProfileId"""
+        host shouldContainSource
+            """ExtensionProxyWiring\.refreshIfActive\([\s\S]{0,160}routingInstalled = routingInstalled\.get\(\),[\s\S]{0,100}closed = closed\.get\(\)"""
+        host shouldContainSource
+            """extensionRelayManager\.refresh\([\s\S]{0,120}featureEnabled = state\.featureEnabled,[\s\S]{0,120}activeProfileId = state\.activeProfileId,[\s\S]{0,120}tunnelUpForActiveProfile = state\.tunnelUpForActiveProfile"""
+        // Closing the host stops the extension relay before the manager/runtime close.
+        val close = functionBody(host, "override fun close()")
+        val extensionCloseAt = close.indexOf("extensionRelayManager.close()")
+        val managerCloseAt = close.indexOf("manager.close()")
+        val runtimeCloseAt = close.indexOf("runtime.close()")
+        check(extensionCloseAt >= 0 && managerCloseAt > extensionCloseAt && runtimeCloseAt > managerCloseAt) {
+            "VpnHost.close must close the extension relay before closing the manager/runtime"
+        }
+        // Weak pool registry extracted from the host and used for both pool classes.
+        host shouldContainSource """private\s+val\s+directPools\s*=\s*WeakConnectionPoolRegistry\(\)"""
+        host shouldContainSource """private\s+val\s+tunnelPools\s*=\s*WeakConnectionPoolRegistry\(\)"""
+        host shouldNotContainSource """WeakHashMap"""
+        host shouldNotContainSource """mutableListOf<WeakReference<ConnectionPool>>"""
+    }
+
+    @Test
     fun `the WebView relay binds only loopback on an ephemeral port`() {
         val relay = File("../core/vpn/src/main/java/komikun/vpn/relay/LoopbackHttpRelay.kt").readText()
-        relay shouldContainSource """ServerSocket\(0,\s*BACKLOG,\s*InetAddress\.getByName\(LOOPBACK_HOST\)\)"""
+        // NIO channel bound to the loopback literal with an OS-assigned ephemeral port and no
+        // wildcard listener; its close wakes a blocked accept without any join in stop().
+        relay shouldContainSource
+            """ServerSocketChannel\.open\(\)[\s\S]{0,300}bind\(InetSocketAddress\(InetAddress\.getByName\(LOOPBACK_HOST\),\s*0\),\s*BACKLOG\)"""
         relay shouldContainSource """const\s+val\s+LOOPBACK_HOST:\s*String\s*=\s*"127\.0\.0\.1"""
         relay shouldNotContainSource """ServerSocket\(0\)|INADDR_ANY|0\.0\.0\.0"""
         relay shouldNotContainSource """HttpURLConnection|URLConnection|\.openConnection\s*\("""
@@ -392,6 +466,50 @@ class VpnAppWiringTest {
                 }
             }
         check(scanned > 0) { "no app sources were scanned" }
+    }
+
+    @Test
+    fun `webview routing is global-only and ignores per-source modes in the host and session lease`() {
+        val routePolicy = File("../core/vpn/src/main/java/komikun/vpn/policy/RoutePolicy.kt").readText()
+        routePolicy shouldContainSource
+            """fun\s+resolveWebViewRoute\(\s*featureEnabled:\s*Boolean,\s*activeProfileId:\s*String,\s*webViewTunneling:\s*Boolean,?\s*\)"""
+        routePolicy shouldNotContainSource
+            """fun\s+resolveWebViewRoute\([^)]*sourceMode"""
+        val webViewRouteBody = functionBody(routePolicy, "fun resolveWebViewRoute(")
+        webViewRouteBody shouldContainSource """if\s*\(!webViewTunneling\)\s*return\s+RouteDecision\.Direct"""
+        webViewRouteBody shouldContainSource """return\s+resolveAppRoute\(featureEnabled,\s*activeProfileId\)"""
+        webViewRouteBody shouldNotContainSource """resolveSourceRoute|sourceMode"""
+
+        val host = File("../core/vpn/src/main/java/komikun/vpn/android/VpnHost.kt").readText()
+        val hostWebViewRoute = functionBody(host, "override fun webViewRoute(")
+        hostWebViewRoute shouldNotContainSource """sourceMode|sourceId\s*!=\s*null"""
+        hostWebViewRoute shouldContainSource """resolveWebViewRoute\([\s\S]{0,220}webViewTunneling\s*=\s*preferences\.isWebViewTunneling\(\)"""
+        val acquireWebView = functionBody(host, "override suspend fun acquireWebViewSession(")
+        acquireWebView shouldContainSource """webViewManager\.acquire\(null\)"""
+        acquireWebView shouldNotContainSource """webViewManager\.acquire\(sourceId\)"""
+        host shouldContainSource
+            """acquireSessionLease\(KunSessionLeaseType\.WEBVIEW,\s*null\)"""
+        host shouldNotContainSource
+            """acquireSessionLease\(KunSessionLeaseType\.WEBVIEW,\s*sourceId\)"""
+        // Startup restore and explicit enable/disable sync the global mode; enable/disable go
+        // through one mutex reading persisted preferences, and startup applies it from installRouting.
+        host shouldContainSource """suspend\s+fun\s+syncWebViewGlobalMode\(\)"""
+        host shouldContainSource """webViewGlobalModeMutex\.withLock"""
+        host shouldContainSource
+            """preferences\.isEnabled\(\)\s*&&\s*preferences\.isWebViewTunneling\(\)"""
+        val install = functionBody(host, "fun installRouting()")
+        install shouldContainSource """appScope\.launch[\s\S]{0,200}syncWebViewGlobalMode\(\)"""
+        val hostClose = functionBody(host, "override fun close()")
+        hostClose shouldContainSource """webViewManager\.close\(\)"""
+
+        val controller = app("komikun/vpn/VpnController.kt")
+        functionBody(controller, "suspend fun setEnabled(") shouldContainSource
+            """host\.syncWebViewGlobalMode\(\)"""
+        functionBody(controller, "suspend fun setWebViewTunneling(") shouldContainSource
+            """host\.syncWebViewGlobalMode\(\)"""
+
+        val appInit = app("eu/kanade/tachiyomi/App.kt")
+        appInit shouldContainSource """graph\.vpnController\.installRouting\(\)"""
     }
 
     private fun functionBody(source: String, signature: String): String {

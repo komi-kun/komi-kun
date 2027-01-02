@@ -72,6 +72,13 @@ SEAM_FILES=(
   # rest of the app). Guard it explicitly so it can never gain a GPL reference.
   "core/common/src/main/kotlin/komikun/network/KunNetworkRouting.kt"
   "core/common/src/main/kotlin/komikun/network/KunScopedClientCache.kt"
+  # Shared serialized WebView proxy-override coordinator + its Android ProxyController binding
+  # (used by upstream WebViewProxy and :core:vpn's driver; GPL-free).
+  "core/common/src/main/kotlin/komikun/network/KunWebViewProxyCoordinator.kt"
+  "core/common/src/main/kotlin/komikun/network/KunWebViewProxyController.kt"
+  # Process-default ProxySelector seam (extension-created OkHttp/URLConnection fallback): the
+  # only production ProxySelector.setDefault call site; must stay GPL-free.
+  "core/common/src/main/kotlin/komikun/network/KunDefaultProxySelector.kt"
 )
 
 # Created by a later wave; absent until then. (Empty: every seam file exists today — `54.sqm`

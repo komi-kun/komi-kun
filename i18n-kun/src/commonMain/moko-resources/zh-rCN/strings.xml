@@ -480,11 +480,15 @@
     <string name="vpn_target_google_drive_summary">仅支持直连 - 无法使用本地代理传输；Drive 同步不会经过隧道</string>
     <string name="vpn_behavior_title">行为</string>
     <string name="vpn_webview_tunneling">将 WebView 通过隧道路由</string>
-    <string name="vpn_webview_tunneling_summary">需要隧道时，WebView 会通过本地 WebView 代理遵循其路由；关闭后所有 WebView 直连。</string>
-    <string name="vpn_webview_caveats">当隧道 WebView 会话处于活动状态时，WebView（主浏览器、登录界面和隐藏的 Cloudflare 验证 WebView）使用 Android WebView 的进程级代理覆盖，指向应用自有的回环 HTTP 中继。该中继注入隧道的上游凭据，并在最后一个隧道 WebView 会话结束或隧道停止时关闭；不提供 SOCKS5。WebView 共享此覆盖；直连 WebView 与隧道 WebView 会冲突并被阻止。不支持此功能的 WebView 版本会故障关闭。WebRTC/UDP 不走代理，QUIC 会被禁用或回退；由于移除了隐式绕过规则，回环/私有/链路本地范围也会走代理；更改前打开的套接字可能保留。关闭此项可使 WebView 直连。</string>
+    <string name="vpn_webview_tunneling_summary">开启时，一旦全局代理覆盖已应用，此应用中的 WebView（应用界面、登录界面、隐藏的 Cloudflare 挑战 WebView 以及扩展创建的 WebView）会遵循全局隧道路由。按来源的 Direct 不会让 WebView 直连。关闭后所有 WebView 均直连（沿用上游的直连路径）。</string>
+    <string name="vpn_webview_caveats">WebView 采用全局路由。当功能与此设置开启时，应用会尝试在整个启用期间（而不仅是应用 WebView 界面打开时）将进程范围的 Android WebView 代理覆盖指向应用自有的本机回环 HTTP 中继；成功应用后，中继会稳定绑定在同一本机回环端口上，直到你关闭此设置或该功能，而应用失败时会在后台按退避策略重试。它覆盖进程内的每个 WebView：主浏览器、登录界面、隐藏的 Cloudflare 挑战 WebView，以及应用无法门控的扩展创建的 WebView。中继会注入隧道的上游凭据。在隧道启动前、没有活动配置、正在启动/排空/出错或手动断开后，已应用的中继仍保持绑定并以失败关闭（HTTP 502）响应——已隧道化的应用自有 WebView 绝不会回退到直连。扩展创建的 WebView 没有应用门控、会话或租约，也不会启动隧道：请先显式连接 VPN 或触发按需的应用请求，然后重试。由于它们不受管理，无法被阻止：如果此 WebView 版本不支持 PROXY_OVERRIDE，或在冷启动时异步覆盖应用完成之前，扩展创建的 WebView 可能会在不经过隧道的情况下直接加载（应用自有的 WebView 在加载前总会等待应用完成，且在不支持 PROXY_OVERRIDE 时失败关闭）。扩展创建的 WebView 没有 WebRTC/WebTransport 缓解（应用无法向其注入脚本）；全局及按来源的 WebRTC 设置仅适用于应用自有的已隧道化 WebView。不提供 SOCKS5，也不添加直连规则。WebRTC/UDP 不会被代理，QUIC 会被禁用或回退，并且因为移除了隐式绕过规则，本机回环/私有/链路本地范围也会被代理；变更前打开的套接字可能存续。关闭最后一个应用 WebView 会话或将应用切到后台只会释放应用会话租约；应用后，覆盖和中继仍保持安装，因此在整个启用期间，其他拥有网络权限的本机应用都能访问这个未认证的中继（localhost 暴露）。连接数有上限，超出会被失败关闭，空闲连接、请求头和拼接隧道都有有界超时，但本机应用仍可能临时占用连接槽（本机 DoS）。关闭此设置后所有 WebView 均直连并恢复上游直连路径。</string>
     <string name="vpn_compatibility_title">兼容性</string>
     <string name="vpn_webview_webrtc_mitigation">隧道 WebView 中的 WebRTC 缓解</string>
-    <string name="vpn_webview_webrtc_mitigation_summary">高级兼容性选项。对于隧道 WebView，会在文档开始时添加脚本，将页面全局对象上的 RTCPeerConnection、webkitRTCPeerConnection、RTCDataChannel 和 WebTransport 替换为 undefined。可能影响指纹识别和机器人检查；如果网站拒绝修改后的页面，请关闭此项（WebRTC 仍可在隧道外使用）。</string>
+    <string name="vpn_webview_webrtc_mitigation_summary">高级兼容选项。对于已隧道化的 WebView，添加一个尽力而为的 document-start 脚本，将页面全局对象上的 RTCPeerConnection、webkitRTCPeerConnection、RTCDataChannel 和 WebTransport 替换为 undefined。它可能影响指纹识别和机器人检测；如果站点拒绝修改后的页面请关闭它（WebRTC 仍可在隧道之外使用）。当此 WebView 不支持 document-start 脚本或注册失败时不会应用该脚本，且它不会在 Worker 或 Service Worker 中运行；状态显示在下方。该脚本只会注入应用自有的 WebView；扩展创建的 WebView 无法门控或注入，不受此设置或按来源覆盖的影响。</string>
+    <string name="vpn_webview_webrtc_mitigation_status_not_reported">状态：尚未检查 - 打开隧道 WebView 时会应用文档开始脚本。</string>
+    <string name="vpn_webview_webrtc_mitigation_status_applied">状态：上次打开的隧道 WebView 已成功注册脚本。</string>
+    <string name="vpn_webview_webrtc_mitigation_status_unsupported">状态：此 WebView 版本不支持 - 隧道页面会在没有脚本的情况下加载（WebRTC/UDP 可能仍可访问）。</string>
+    <string name="vpn_webview_webrtc_mitigation_status_failed">状态：上次隧道 WebView 注册脚本失败 - 页面在未缓解的情况下加载。</string>
     <string name="vpn_on_demand">按需路由</string>
     <string name="vpn_on_demand_summary">允许应用在指定走隧道的请求需要时自动启动隧道</string>
     <string name="vpn_idle_timeout">空闲超时</string>
@@ -494,7 +498,8 @@
     <string name="vpn_limitations_title">此 VPN 的工作方式</string>
     <string name="vpn_limitation_scope">只有此应用中指定走隧道的流量会经过本地隧道；设备的其余部分和直连流量不受影响。这是用户空间本地代理，不是 Android VpnService，也不占用 VPN 插槽，更不是系统级断网开关；其他 VPN 应用仍可工作。</string>
     <string name="vpn_limitation_single_profile">同一时间只有一个隧道和一个配置文件处于活动状态，切换配置文件需手动进行。切换配置文件或更改 DNS/MTU 会停止旧隧道并中止进行中的指定走隧道的调用，然后使用新凭据启动 - 不会重放，也不会降级为直连。手动断开后不会自动重连，进程死亡后也不会自动恢复隧道。</string>
-    <string name="vpn_limitation_local_proxy">隧道是回环上的本地用户空间代理：为应用客户端提供需认证且轮换随机凭据的 HTTP 代理，以及为隧道 WebView 提供的应用自有回环 HTTP 中继。中继注入隧道的上游凭据，仅在隧道 WebView 会话活动期间运行，并在最后一个会话结束或隧道停止时关闭；不提供 SOCKS5。此设备上任何拥有网络权限的其他应用在该窗口期内都可以访问这些回环端口（localhost 暴露）。隧道的认证 HTTP 代理回环端口尽可能保持稳定，在绑定/探测失败时轮换，从而重新生成客户端和来源。WebView 中继仅在隧道 WebView 会话活动期间绑定临时回环端口，并在每次启动时获得新端口。</string>
+    <string name="vpn_limitation_local_proxy">隧道是本机回环上的用户态本地代理：为应用客户端提供带轮换随机凭据的认证 HTTP 代理，另有面向 WebView 的应用自有本机回环 HTTP 中继。WebView 中继注入隧道的上游凭据，并在成功应用后于功能与全局 WebView 隧道功能启用期间始终绑定在一个稳定的临时本机回环端口上，直到你关闭全局 WebView 隧道或该功能（激活失败时会按退避策略重试）；隧道不可用时会失败关闭（HTTP 502）而不会直连。它不与应用 WebView 会话绑定：关闭最后一个应用 WebView 或将应用切到后台都不会停止绑定。此设备上任何拥有网络权限的其他应用在这整个期间都能访问这个未认证中继（localhost 暴露）；连接数有上限，超出会被失败关闭，空闲连接、请求头和拼接隧道都有有界超时，但本机应用仍可能争用连接槽（本机 DoS）。隧道的认证 HTTP 代理本机回环端口会尽量保持稳定，并在绑定/探测失败时轮换，从而重新生成客户端与来源。</string>
+    <string name="vpn_limitation_extension_clients">创建自身 HTTP 客户端（使用 OkHttp 客户端或 URL 连接而非共享应用客户端）的扩展通过进程范围的代理选择器遵循应用默认路由：仅当功能开启、存在活动配置且隧道已启动时，它们才会通过另一个应用自有的本机回环 HTTP 中继发送，该中继会注入隧道凭据；否则会失败关闭（绝不回退直连）且从不会启动隧道。本机回环与本地网络目标保持直连。这个未认证中继在整个隧道就绪期间都保持开放，因此其他拥有网络权限的本机应用在此期间可以访问它；隧道停止、功能禁用或配置切换时会关闭。扩展创建的 WebView 无法门控，也不能按来源设置：当功能与全局 WebView 隧道开启且全局 WebView 代理覆盖已应用时，它们与应用 WebView 遵循相同的全局覆盖与中继（按来源的 Direct 不会让它们直连，也没有 WebView 门控、会话、租约或 WebRTC/WebTransport 缓解），隧道不可用时该中继会失败关闭（HTTP 502）；如果不支持 PROXY_OVERRIDE 或冷启动应用尚未完成，这些不受管理的扩展 WebView 可能会在不经过隧道的情况下直接加载。自行设置代理或选择器、使用原始套接字（包括原始 SMB/CIFS 连接）、原生代码或内置 HTTP 栈的扩展会绕过这些；扩展内针对局域网主机名的自定义 DNS 设置不会生效，也无法推断按来源的 Direct；Google Drive 同步明确保持直连。</string>
     <string name="vpn_limitation_dns">隧道 DNS 是严格的：没有数字 DNS、DNS 覆盖或应用 DoH 提供者的配置文件会拒绝启动，绝不回退到系统 DNS。选择应用 DoH 提供者后，隧道流量通过隧道 DoH 解析，不应用配置文件搜索域，也不支持 DoQ。对等端点主机名在启动隧道前于底层网络解析（建议使用数字端点）；网络变化会重启主机名端点隧道，数字端点依赖引擎。</string>
     <string name="vpn_limitation_ignored">导入时会忽略 wg-quick 钩子（PostUp/PreUp/Table 等）和应用包含/排除列表并给出警告；分割隧道配置文件会被接受并给出警告，但隧道仅为此应用的本地代理。</string>
     <string name="vpn_limitation_notification">隧道运行时显示常驻前台通知；在 Android 13+ 上拒绝通知权限或勿扰模式隐藏通知可能导致看不到状态通知，但设置界面仍会显示隧道状态。</string>
@@ -504,7 +509,7 @@
     <string name="vpn_source_mode_use_vpn">使用 VPN（跟随全局设置）</string>
     <string name="vpn_source_mode_direct">直连</string>
     <string name="vpn_source_note">直连会为此来源的请求和下载绕过应用的本地隧道，使用系统网络（系统 VPN 仍然适用）。使用 VPN 跟随全局开关：功能开启且有活动配置文件时走隧道，没有活动配置文件时故障关闭。适用于来源 HTTP 流量和下载；封面图片加载可能跟随应用默认设置（Coil）。</string>
-    <string name="vpn_source_webview_note">WebView 是进程级的并跟随全局 WebView 路由；按来源直连不会使 WebView 直连（请参阅 WebView 设置）。</string>
+    <string name="vpn_source_webview_note">按来源的 Direct 仅适用于该来源的 OkHttp/来源请求。WebView 采用全局路由，绝不遵循按来源设置：开启全局 WebView 隧道且全局 WebView 代理覆盖已应用时，进程内所有 WebView（包括扩展创建的 WebView）都遵循全局 AppDefault 路由（通过隧道中继，或在隧道或配置不可用时失败关闭）；如果不支持 PROXY_OVERRIDE 或冷启动应用尚未完成，扩展创建的 WebView 可能会直接加载；关闭全局 WebView 隧道时，所有 WebView 均直连。</string>
     <string name="vpn_source_webrtc_mitigation">隧道 WebView 中的 WebRTC 缓解</string>
     <string name="vpn_source_webrtc_mitigation_summary">针对隧道 WebView 的 WebRTC 缓解的按来源覆盖；路由不变</string>
     <string name="vpn_source_webrtc_inherit">继承（跟随全局设置）</string>

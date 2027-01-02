@@ -78,6 +78,13 @@ class VpnController(
     val proxyEndpoint: StateFlow<ProxyEndpoint?> = host.proxyEndpoint
 
     /**
+     * Bumped when the global or a per-source WebRTC/WebTransport mitigation setting is written.
+     * Not a routing change: nothing is evicted, but WebView creators observe it so a live change
+     * applies to newly created WebViews.
+     */
+    val webRtcMitigationRevision: StateFlow<Long> = preferences.webRtcMitigationRevision
+
+    /**
      * Starts the tunnel for the active profile, clearing the user-disconnect latch and the
      * backoff/circuit state. Throws [komikun.vpn.model.VpnRouteException] (fail closed) when the
      * start is refused; callers surface it.
@@ -105,6 +112,9 @@ class VpnController(
             } else {
                 manager.onFeatureDisabled()
             }
+            // Global WebView routing: enabling applies the process-wide override + binds the
+            // loopback relay before returning; disabling confirms the clear and stops the relay.
+            host.syncWebViewGlobalMode()
             host.notifyRoutingPolicyChanged(affectsSources = true)
         }
     }
@@ -179,10 +189,18 @@ class VpnController(
     /** Whether WebView traffic rides the tunnel when it is up. */
     fun webViewTunneling(): Boolean = preferences.isWebViewTunneling()
 
-    /** Persists the WebView tunneling switch and refreshes app-default clients. */
-    fun setWebViewTunneling(enabled: Boolean) {
-        preferences.setWebViewTunneling(enabled)
-        host.notifyRoutingPolicyChanged(affectsSources = false)
+    /**
+     * Persists the global WebView tunneling switch and refreshes app-default clients. Suspends:
+     * turning it on applies the process-wide WebView proxy override and binds the loopback relay
+     * before returning; turning it off confirms the override clear and stops the relay (fail
+     * closed if the clear cannot be confirmed; direct WebViews stay blocked until it is).
+     */
+    suspend fun setWebViewTunneling(enabled: Boolean) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            preferences.setWebViewTunneling(enabled)
+            host.syncWebViewGlobalMode()
+            host.notifyRoutingPolicyChanged(affectsSources = false)
+        }
     }
 
     /** Whether tunneled WebViews get the WebRTC/WebTransport document-start mitigation. */

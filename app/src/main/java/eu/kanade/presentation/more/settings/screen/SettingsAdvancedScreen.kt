@@ -280,6 +280,12 @@ data object SettingsAdvancedScreen : SearchableSettings {
                         try {
                             WebView(context).run {
                                 setDefaultSettings()
+                                // KUN -->
+                                // Defense in depth: this temporary WebView only clears caches and
+                                // never calls loadUrl; block network loads so it can never become a
+                                // network WebView outside the VPN WebView gate/relay.
+                                settings.blockNetworkLoads = true
+                                // KUN <--
                                 clearCache(true)
                                 clearFormData()
                                 clearHistory()

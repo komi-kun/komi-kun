@@ -38,8 +38,18 @@ import tachiyomi.i18n.sy.SYMR
 import java.io.IOException
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.net.Proxy
 
 // KUN -->
+// Google Drive sync is direct-only (RoutePolicy.isTargetAvailable is false): its
+// NetHttpTransport rides HttpURLConnection, which would otherwise consult the in-app VPN's
+// process-default ProxySelector wrapper. Explicitly pin NO_PROXY so Drive sync never enters
+// the local tunnel (and, as a trade-off, bypasses any OS-level HTTP proxy too).
+private fun directNetHttpTransport(): NetHttpTransport =
+    NetHttpTransport.Builder()
+        .setProxy(Proxy.NO_PROXY)
+        .build()
+
 // internal so the internal StagedBackup can appear in these signatures
 internal class GoogleDriveSyncService(context: Context, json: Json, syncPreferences: SyncPreferences) : SyncService(
     context,
@@ -394,7 +404,7 @@ class GoogleDriveService(
         )
 
         val flow = GoogleAuthorizationCodeFlow.Builder(
-            NetHttpTransport(),
+            directNetHttpTransport(),
             jsonFactory,
             secrets,
             listOf(DriveScopes.DRIVE_FILE, DriveScopes.DRIVE_APPDATA),
@@ -416,7 +426,7 @@ class GoogleDriveService(
 
         val credential = GoogleCredential.Builder()
             .setJsonFactory(jsonFactory)
-            .setTransport(NetHttpTransport())
+            .setTransport(directNetHttpTransport())
             .setClientSecrets(secrets)
             .build()
 
@@ -467,7 +477,7 @@ class GoogleDriveService(
 
         val credential = GoogleCredential.Builder()
             .setJsonFactory(jsonFactory)
-            .setTransport(NetHttpTransport())
+            .setTransport(directNetHttpTransport())
             .setClientSecrets(secrets)
             .build()
 
@@ -475,7 +485,7 @@ class GoogleDriveService(
         credential.refreshToken = refreshToken
 
         driveService = Drive.Builder(
-            NetHttpTransport(),
+            directNetHttpTransport(),
             jsonFactory,
             credential,
         ).setApplicationName(context.stringResource(MR.strings.app_name))
@@ -505,7 +515,7 @@ class GoogleDriveService(
         )
 
         val tokenResponse: GoogleTokenResponse = GoogleAuthorizationCodeTokenRequest(
-            NetHttpTransport(),
+            directNetHttpTransport(),
             jsonFactory,
             secrets.installed.clientId,
             secrets.installed.clientSecret,

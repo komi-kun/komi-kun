@@ -6,13 +6,10 @@ import komikun.network.KunRouteInfo
 import komikun.network.KunRouteScope
 import komikun.vpn.model.VpnFailure
 import komikun.vpn.tunnel.ProxyEndpoint
-import komikun.vpn.tunnel.ProxyEndpointStore
 import okhttp3.Authenticator
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import java.net.InetSocketAddress
-import java.net.Proxy
 
 /**
  * Configures an [OkHttpClient.Builder] for one [KunRouteScope]: the proxy transport, the shared
@@ -28,23 +25,26 @@ import java.net.Proxy
  * through the same pipeline); any routing interceptor a previous call attached is removed first,
  * so exactly one remains — always at index 0.
  *
- * Fail-closed notes:
- * - DIRECT binds `Proxy.NO_PROXY` (explicit, never relying on the system proxy selector) and
- *   clears the proxy authenticator, so a direct client can never answer a proxy challenge or ride
- *   a proxy; the cache is left as configured by the caller;
- * - PROXY/FAIL use an explicit fixed loopback `Proxy.Type.HTTP` bound to the endpoint's
- *   `httpHost:httpPort` and the shared live authenticator; the cache is disabled and a fresh pool
- *   is created, so a cached response/connection never crosses routes or epochs;
- * - a PROXY route with no endpoint fails closed as PROXY_PORT_UNAVAILABLE; a FAIL route with no
- *   endpoint binds a dead loopback placeholder (`127.0.0.1:1`) so the interceptor still throws its
- *   FAIL code before any connect attempt and nothing can fall back to direct;
+ * Proxy selector identity: every configure call installs a NEW immutable
+ * [KunFixedRouteProxySelector] and clears any explicit OkHttp proxy field. OkHttp replaces the
+ * selector with the shared `NullProxySelector` whenever an explicit proxy is set, and a shared
+ * selector identity lets extension Cronet helpers treat a source client as equivalent to the
+ * app-default one and bypass the tunnel. The selector carries the route decision instead:
+ * - DIRECT selects through the real system selector (live delegation to the previous platform
+ *   default, ignoring the in-app VPN's process-default wrapper), keeps the system/corporate proxy
+ *   and resets the proxy authenticator to `Authenticator.NONE`. The cache is left as configured by
+ *   the caller;
+ * - PROXY selects exactly one fixed loopback HTTP proxy bound to the endpoint's
+ *   `httpHost:httpPort`; FAIL selects exactly one dead loopback HTTP proxy (`127.0.0.1:1`), never
+ *   empty, null or NO_PROXY. Both use the shared live authenticator, disable the cache and create
+ *   a fresh pool, so a cached response/connection never crosses routes or epochs;
+ * - a PROXY route with no endpoint fails closed as PROXY_PORT_UNAVAILABLE (and selects the dead
+ *   placeholder); an invalid endpoint normalizes to the dead placeholder; nothing can fall back to
+ *   direct;
  * - staleness is detected per request by the attached interceptor (token check → ROUTE_CHANGED);
  *   the remediation is always a rebuild, never an in-place downgrade.
  */
 object KunRoutedClientFactory {
-
-    /** Port 1 on loopback: a dead placeholder for a FAIL route without an endpoint. */
-    private const val FAIL_PLACEHOLDER_PORT: Int = 1
 
     /**
      * @param onPoolCreated optional observer of the freshly created [ConnectionPool] and the
@@ -89,9 +89,16 @@ object KunRoutedClientFactory {
         when (effectiveRoute.action) {
             KunRouteAction.DIRECT -> {
                 val pool = ConnectionPool()
-                builder.proxy(Proxy.NO_PROXY)
-                // Clear (OkHttp 5: `Authenticator.NONE` — no proxy authentication at all).
+                // Always clear an explicit proxy (a caller's or a previous configure call's VPN
+                // proxy) so OkHttp cannot swap our per-client selector for the shared
+                // NullProxySelector; the route is carried only by the fresh selector below.
+                builder.proxy(null)
+                // OkHttp's default proxy authenticator.
                 builder.proxyAuthenticator(Authenticator.NONE)
+                // Opt out of the in-app VPN's process-default ProxySelector wrapper explicitly
+                // while keeping the REAL system/corporate proxy: the unique selector delegates
+                // live to the underlying system selector (ignoring the VPN wrapper).
+                builder.proxySelector(KunFixedRouteProxySelector.direct())
                 builder.connectionPool(pool)
                 // The cache is deliberately preserved for DIRECT.
                 interceptors.add(0, KunDirectRouteGuardInterceptor(scope, gateway, effectiveToken))
@@ -101,11 +108,16 @@ object KunRoutedClientFactory {
             KunRouteAction.PROXY,
             KunRouteAction.FAIL,
             -> {
-                val host = endpoint?.httpHost ?: ProxyEndpointStore.HOST
-                val port = endpoint?.httpPort ?: FAIL_PLACEHOLDER_PORT
                 val pool = ConnectionPool()
-                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
+                val selector =
+                    if (effectiveRoute.action == KunRouteAction.PROXY) {
+                        KunFixedRouteProxySelector.fixedHttpProxy(endpoint?.httpHost, endpoint?.httpPort)
+                    } else {
+                        KunFixedRouteProxySelector.dead()
+                    }
+                builder.proxy(null)
                 builder.proxyAuthenticator(liveAuthenticator)
+                builder.proxySelector(selector)
                 builder.connectionPool(pool)
                 // No cache across routes/epochs: a cached body must never be served to a client
                 // whose route (or endpoint generation) has moved on.

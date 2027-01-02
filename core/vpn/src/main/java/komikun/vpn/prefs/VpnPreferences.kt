@@ -4,6 +4,9 @@ package komikun.vpn.prefs
 import komikun.network.KunRouteTarget
 import komikun.vpn.policy.RoutePolicy
 import komikun.vpn.policy.SystemVpnPolicy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 
@@ -116,6 +119,15 @@ class VpnPreferences(
     private val webViewWebRtcMitigationRaw: Preference<Boolean> =
         preferenceStore.getBoolean(KEY_WEBVIEW_WEBRTC_MITIGATION, true)
 
+    private val _webRtcMitigationRevision = MutableStateFlow(0L)
+
+    /**
+     * Monotonic revision bumped whenever the global or a per-source WebRTC mitigation setting is
+     * written. Compose callers observe it so a live change reaches newly created WebViews instead
+     * of reading a stale value at composition time.
+     */
+    val webRtcMitigationRevision: StateFlow<Long> = _webRtcMitigationRevision.asStateFlow()
+
     // --- Typed, coerced views ----------------------------------------------------------
 
     fun isEnabled(): Boolean = enabled.get()
@@ -196,6 +208,7 @@ class VpnPreferences(
 
     fun setWebRtcMitigation(value: Boolean) {
         webViewWebRtcMitigationRaw.set(value)
+        bumpWebRtcMitigationRevision()
     }
 
     // --- Per-source overrides ------------------------------------------------------------
@@ -226,6 +239,11 @@ class VpnPreferences(
 
     fun setSourceWebRtcMitigation(sourceId: Long, mode: SourceWebRtcMitigation) {
         sourceWebRtcMitigationPreference(sourceId).set(mode.name)
+        bumpWebRtcMitigationRevision()
+    }
+
+    private fun bumpWebRtcMitigationRevision() {
+        _webRtcMitigationRevision.value = _webRtcMitigationRevision.value + 1L
     }
 
     /**

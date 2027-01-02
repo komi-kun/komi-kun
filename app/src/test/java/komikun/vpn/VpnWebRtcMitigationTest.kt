@@ -173,6 +173,19 @@ class VpnWebRtcMitigationTest {
         ) {
             "DiscordLoginScreen must apply the mitigation at the start of onCreated before loading"
         }
+
+        // One creation-time call site per file: a live setting change reaches newly created
+        // WebViews through recomposition, and an existing WebView is never retroactively touched.
+        for ((name, source) in listOf(
+            "WebViewScreenContent" to content,
+            "EhLoginWebViewScreen" to eh,
+            "DiscordLoginScreen" to discord,
+        )) {
+            val calls = Regex("""WebView\.applyVpnWebRtcMitigation\(|\.applyVpnWebRtcMitigation\(""").findAll(source).count()
+            check(calls == 1) {
+                "$name must apply the mitigation only at WebView creation (found $calls call sites)"
+            }
+        }
     }
 
     @Test
@@ -205,6 +218,10 @@ class VpnWebRtcMitigationTest {
                 "mitigation from routeSession.usesProxy and the resolved setting, and only then " +
                 "load the challenge URL"
         }
+        val cfCalls = Regex("""\.applyVpnWebRtcMitigation\(""").findAll(cf).count()
+        check(cfCalls == 1) {
+            "CloudflareInterceptor must apply the mitigation only at hidden WebView creation (found $cfCalls calls)"
+        }
     }
 
     @Test
@@ -212,11 +229,33 @@ class VpnWebRtcMitigationTest {
         val gate = app("komikun/vpn/webview/VpnWebViewGate.kt")
         gate shouldContainSource
             """fun\s+rememberVpnWebRtcMitigationEnabled\(sourceId:\s*Long\?\):\s*Boolean"""
+        // Observable live setting: the composition observes the mitigation revision (bumped by
+        // global and per-source setters) and recomputes the resolved value, so newly created
+        // WebViews read the current setting instead of a stale composition-time read.
         gate shouldContainSource
-            """return\s+controller\.isWebRtcMitigationEnabled\(sourceId\)"""
+            """val\s+revision\s+by\s+controller\.webRtcMitigationRevision\.collectAsStateWithLifecycle\(\)"""
+        gate shouldContainSource
+            """return\s+remember\(sourceId,\s*revision,\s*controller\)\s*\{\s*controller\.isWebRtcMitigationEnabled\(sourceId\)\s*\}"""
         gate shouldNotContainSource """!\s*controller\.isWebRtcMitigationEnabled"""
         gate shouldContainSource """context\.appGraph\.vpnController"""
         gate shouldNotContainSource """\be\.message\b"""
+
+        val controller = app("komikun/vpn/VpnController.kt")
+        controller shouldContainSource
+            """val\s+webRtcMitigationRevision:\s*StateFlow<Long>\s*=\s*preferences\.webRtcMitigationRevision"""
+
+        val vpnPrefs = coreVpn("komikun/vpn/prefs/VpnPreferences.kt")
+        vpnPrefs shouldContainSource
+            """val\s+webRtcMitigationRevision:\s*StateFlow<Long>\s*=\s*_webRtcMitigationRevision\.asStateFlow\(\)"""
+        vpnPrefs shouldContainSource
+            """private\s+val\s+_webRtcMitigationRevision\s*=\s*MutableStateFlow\(0L\)"""
+        val globalSetter = functionBody(vpnPrefs, "fun setWebRtcMitigation(value: Boolean)")
+        globalSetter shouldContainSource """bumpWebRtcMitigationRevision\(\)"""
+        val sourceSetter = functionBody(
+            vpnPrefs,
+            "fun setSourceWebRtcMitigation(sourceId: Long, mode: SourceWebRtcMitigation)",
+        )
+        sourceSetter shouldContainSource """bumpWebRtcMitigationRevision\(\)"""
 
         val prefs = coreVpn("komikun/vpn/prefs/VpnPreferences.kt")
         prefs shouldContainSource """enum\s+class\s+SourceWebRtcMitigation"""
@@ -277,6 +316,67 @@ class VpnWebRtcMitigationTest {
         coreCommon("eu/kanade/tachiyomi/network/interceptor/CloudflareInterceptor.kt") shouldNotContainSource
             """javaScriptEnabled\s*=\s*false"""
         mitigationSource() shouldNotContainSource """javaScriptEnabled"""
+    }
+
+    @Test
+    fun `mitigation capability status is recorded by the helper and surfaced in the compatibility settings`() {
+        val helper = mitigationSource()
+        helper shouldContainSource """enum\s+class\s+VpnWebRtcMitigationState"""
+        for (state in listOf("NOT_REPORTED", "APPLIED", "UNSUPPORTED", "FAILED")) {
+            helper shouldContainSource """VpnWebRtcMitigationState\.$state"""
+        }
+        helper shouldContainSource """class\s+VpnWebRtcMitigationTracker"""
+        helper shouldContainSource """val\s+state:\s*StateFlow<VpnWebRtcMitigationState>"""
+        helper shouldContainSource """object\s+VpnWebRtcMitigationStatus"""
+        helper shouldContainSource
+            """VpnWebRtcMitigationStatus\.apply\(tunnelRequired\)\s*\{[\s\S]{0,200}WebViewCompat\.addDocumentStartJavaScript"""
+        // The helper records UNSUPPORTED/FAILED instead of returning silently without status.
+        helper shouldContainSource """VpnWebRtcMitigationState\.UNSUPPORTED"""
+        helper shouldContainSource """VpnWebRtcMitigationState\.FAILED"""
+
+        val screen = app("komikun/vpn/ui/SettingsVpnScreen.kt")
+        screen shouldContainSource
+            """val\s+webrtcMitigationState\s+by\s+VpnWebRtcMitigationStatus\.state\.collectAsStateWithLifecycle\(\)"""
+        for (state in listOf("NOT_REPORTED", "APPLIED", "UNSUPPORTED", "FAILED")) {
+            screen shouldContainSource
+                """VpnWebRtcMitigationState\.$state\s*->\s*\n?\s*stringResource\(KUNMR\.strings\.vpn_webview_webrtc_mitigation_status_"""
+        }
+        screen shouldContainSource """Preference\.PreferenceItem\.InfoPreference\(\s*title\s*=\s*webrtcMitigationStatusText"""
+
+        val base = File("../i18n-kun/src/commonMain/moko-resources/base/strings.xml").readText()
+        for (key in listOf(
+            "vpn_webview_webrtc_mitigation_status_not_reported",
+            "vpn_webview_webrtc_mitigation_status_applied",
+            "vpn_webview_webrtc_mitigation_status_unsupported",
+            "vpn_webview_webrtc_mitigation_status_failed",
+        )) {
+            check("name=\"$key\"" in base) { "base strings missing $key" }
+        }
+        val summary = base.substringAfter("name=\"vpn_webview_webrtc_mitigation_summary\">")
+            .substringBefore("</string>")
+        check("best-effort" in summary) { "summary must not imply guaranteed mitigation: $summary" }
+        check("not applied" in summary) { "summary must state unsupported/failed skips the script: $summary" }
+        check("workers or Service Workers" in summary) {
+            "summary must state the script does not run in workers/Service Workers: $summary"
+        }
+    }
+
+    private fun functionBody(source: String, signature: String): String {
+        val start = source.indexOf(signature)
+        check(start >= 0) { "missing declaration: $signature" }
+        val open = source.indexOf('{', start)
+        check(open > start) { "no block for: $signature" }
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(open, i + 1)
+                }
+            }
+        }
+        error("unterminated block for: $signature")
     }
 
     private infix fun String.shouldContainSource(pattern: String) {

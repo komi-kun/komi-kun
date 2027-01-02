@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package komikun.vpn.routing
 
+import komikun.network.KunDefaultProxyDecision
+import komikun.network.KunDefaultProxyDecisionProvider
+import komikun.network.KunDefaultProxySelector
 import komikun.network.KunRouteAction
 import komikun.network.KunRouteException
 import komikun.network.KunRouteInfo
@@ -18,19 +21,26 @@ import okhttp3.Route
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import org.junit.jupiter.api.io.TempDir
+import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URI
 import java.util.Base64
+import java.util.Collections
 
 class KunRoutedClientFactoryTest {
 
@@ -83,8 +93,55 @@ class KunRoutedClientFactoryTest {
         fail("expected KunRouteException")
     }
 
+    private class LocalProxyServer : AutoCloseable {
+        private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val port: Int = server.localPort
+        val requests: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
+        private val thread = Thread({
+            var index = 0
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    val lines = mutableListOf<String>()
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        lines += line
+                    }
+                    requests += lines
+                    val response = if (index++ == 0) {
+                        "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                            "Proxy-Authenticate: Basic realm=\"wireproxy\"\r\n" +
+                            "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    }
+                    socket.getOutputStream().apply {
+                        write(response.toByteArray(Charsets.ISO_8859_1))
+                        flush()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { socket.close() }
+                }
+            }
+        }, "local-test-proxy").apply {
+            isDaemon = true
+            start()
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+        }
+    }
+
     @Test
-    fun `direct client binds NO_PROXY, NONE authenticator, keeps cache and puts guard at index 0`() {
+    fun `direct client preserves system proxy settings, keeps cache and puts guard at index 0`() {
         val gateway = TestRoutingGateway().apply {
             route = KunRouteInfo(KunRouteAction.DIRECT)
             token = 0L
@@ -106,16 +163,194 @@ class KunRoutedClientFactoryTest {
             liveAuthenticator = LoopbackProxyAuthenticator { endpoint() },
             onPoolCreated = { pool, action -> pools += pool to action },
         ).build().let { client ->
-            assertSame(Proxy.NO_PROXY, client.proxy)
+            assertNull(client.proxy)
+            // DIRECT opts out of the process-default wrapper through a fresh, per-client selector
+            // that delegates live to the real system selector.
+            assertNotSame(KunDefaultProxySelector.systemProxySelector(), client.proxySelector)
+            assertNotSame(selector, client.proxySelector)
+            assertEquals(
+                KunDefaultProxySelector.selectSystemProxies(URI("https://example.com")),
+                client.proxySelector.select(URI("https://example.com")),
+            )
             assertSame(Authenticator.NONE, client.proxyAuthenticator)
             assertSame(cache, client.cache)
-            assertFalse(client.proxySelector === selector)
             assertTrue(client.interceptors.first() is KunDirectRouteGuardInterceptor)
             assertEquals(1, client.interceptors.count { it.isRouting() })
             assertEquals(1, pools.size)
             assertEquals(KunRouteAction.DIRECT, pools.single().second)
             assertSame(client.connectionPool, pools.single().first)
         }
+    }
+
+    @Test
+    fun `direct route falls back to the platform default ProxySelector like an upstream client`() {
+        val previous = ProxySelector.getDefault()
+        val systemProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("corp.proxy.example", 3128))
+        val selector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = listOf(systemProxy)
+            override fun connectFailed(uri: URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) =
+                Unit
+        }
+        ProxySelector.setDefault(selector)
+        try {
+            val gateway = TestRoutingGateway().apply {
+                route = KunRouteInfo(KunRouteAction.DIRECT)
+                token = 0L
+            }
+            val client = KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder(),
+                scope,
+                gateway,
+                null,
+                LoopbackProxyAuthenticator { endpoint() },
+            ).build()
+
+            assertNull(client.proxy)
+            assertNotSame(KunDefaultProxySelector.systemProxySelector(), client.proxySelector)
+            assertNotSame(selector, client.proxySelector)
+            assertEquals(
+                listOf(systemProxy),
+                client.proxySelector.select(URI("https://example.com")),
+            )
+        } finally {
+            ProxySelector.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `direct client opts out of an installed vpn wrapper while keeping the real system proxy`() {
+        val previous = ProxySelector.getDefault()
+        val systemProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("corp.proxy.example", 3128))
+        val systemSelector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = listOf(systemProxy)
+            override fun connectFailed(uri: URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) =
+                Unit
+        }
+        ProxySelector.setDefault(systemSelector)
+        val relayProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 43210))
+        val provider = KunDefaultProxyDecisionProvider {
+            KunDefaultProxyDecision.Proxy("127.0.0.1", 43210)
+        }
+        KunDefaultProxySelector.install(provider)
+        try {
+            // A bare extension-style client picks the VPN wrapper (what the seam is for).
+            val bareClient = OkHttpClient.Builder().build()
+            assertEquals(listOf(relayProxy), bareClient.proxySelector.select(URI("https://example.com")))
+
+            val gateway = TestRoutingGateway().apply {
+                route = KunRouteInfo(KunRouteAction.DIRECT)
+                token = 0L
+            }
+            val client = KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder(),
+                scope,
+                gateway,
+                null,
+                LoopbackProxyAuthenticator { endpoint() },
+            ).build()
+
+            assertNull(client.proxy)
+            assertNotSame(KunDefaultProxySelector.systemProxySelector(), client.proxySelector)
+            assertFalse(client.proxySelector === ProxySelector.getDefault())
+            assertEquals(
+                listOf(systemProxy),
+                client.proxySelector.select(URI("https://example.com")),
+            )
+            // A newBuilder-derived client inherits the same opt-out selector, never the wrapper.
+            val child = client.newBuilder().build()
+            assertSame(client.proxySelector, child.proxySelector)
+            assertEquals(
+                listOf(systemProxy),
+                child.proxySelector.select(URI("https://example.com")),
+            )
+        } finally {
+            KunDefaultProxySelector.uninstall(provider)
+            ProxySelector.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `direct route clears an explicit builder proxy and selects through the unique system selector`() {
+        val previous = ProxySelector.getDefault()
+        val explicitProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("corp.proxy.example", 3128))
+        val systemProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("system.proxy.example", 3129))
+        val systemSelector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = listOf(systemProxy)
+            override fun connectFailed(uri: URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) =
+                Unit
+        }
+        ProxySelector.setDefault(systemSelector)
+        try {
+            val gateway = TestRoutingGateway().apply {
+                route = KunRouteInfo(KunRouteAction.DIRECT)
+                token = 0L
+            }
+            val client = KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder().proxy(explicitProxy),
+                scope,
+                gateway,
+                null,
+                LoopbackProxyAuthenticator { endpoint() },
+            ).build()
+
+            assertNull(client.proxy)
+            assertNotSame(systemSelector, client.proxySelector)
+            assertEquals(
+                listOf(systemProxy),
+                client.proxySelector.select(URI("https://example.com")),
+                "the explicit builder proxy is cleared; the system selector decides the proxy",
+            )
+        } finally {
+            ProxySelector.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `reconfiguring a proxy builder to direct clears the stale VPN proxy and authenticator`() {
+        val proxyGateway = TestRoutingGateway().apply {
+            route = KunRouteInfo(KunRouteAction.PROXY, profileId = "p")
+            token = 3L
+        }
+        val directGateway = TestRoutingGateway().apply {
+            route = KunRouteInfo(KunRouteAction.DIRECT)
+            token = 0L
+        }
+        val auth = LoopbackProxyAuthenticator { endpoint() }
+        val selector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = emptyList()
+            override fun connectFailed(uri: URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) =
+                Unit
+        }
+        val builder = OkHttpClient.Builder().proxySelector(selector)
+
+        val proxyClient = KunRoutedClientFactory.configureClient(
+            builder,
+            scope,
+            proxyGateway,
+            endpoint(),
+            auth,
+        ).build()
+        assertNull(proxyClient.proxy)
+        assertEquals(
+            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 18080))),
+            proxyClient.proxySelector.select(URI("https://example.com")),
+        )
+        val proxySelector = proxyClient.proxySelector
+        assertSame(auth, proxyClient.proxyAuthenticator)
+
+        val directClient = KunRoutedClientFactory.configureClient(
+            builder,
+            scope,
+            directGateway,
+            null,
+            auth,
+        ).build()
+
+        assertNull(directClient.proxy)
+        assertNotSame(proxySelector, directClient.proxySelector)
+        assertNotSame(KunDefaultProxySelector.systemProxySelector(), directClient.proxySelector)
+        assertSame(Authenticator.NONE, directClient.proxyAuthenticator)
+        assertTrue(directClient.interceptors.first() is KunDirectRouteGuardInterceptor)
     }
 
     @Test
@@ -152,6 +387,9 @@ class KunRoutedClientFactoryTest {
 
         assertFalse(first.connectionPool === second.connectionPool)
         assertFalse(first.connectionPool === direct.connectionPool)
+        assertNotSame(first.proxySelector, second.proxySelector)
+        assertNotSame(first.proxySelector, direct.proxySelector)
+        assertNotSame(second.proxySelector, direct.proxySelector)
     }
 
     @Test
@@ -180,15 +418,21 @@ class KunRoutedClientFactoryTest {
             onPoolCreated = { pool, action -> pools += pool to action },
         ).build()
 
-        val proxy = client.proxy
-        assertNotNull(proxy)
-        assertEquals(Proxy.Type.HTTP, proxy!!.type())
+        // An explicit OkHttp proxy field would make OkHttp swap in the shared NullProxySelector;
+        // routed clients carry the proxy solely through their unique fixed selector.
+        assertNull(client.proxy)
+        val selected = client.proxySelector.select(URI("https://example.com"))
+        assertEquals(1, selected.size)
+        val proxy = selected.single()
+        assertFalse(proxy === Proxy.NO_PROXY)
+        assertEquals(Proxy.Type.HTTP, proxy.type())
         val address = proxy.address() as InetSocketAddress
         assertEquals(ep.httpHost, address.hostString)
         assertEquals(ep.httpPort, address.port)
         assertSame(sharedAuth, client.proxyAuthenticator)
         assertNull(client.cache)
         assertFalse(client.proxySelector === selector)
+        assertNotSame(KunDefaultProxySelector.systemProxySelector(), client.proxySelector)
         assertTrue(client.interceptors.first() is KunTunnelLeaseInterceptor)
         assertEquals(1, client.interceptors.count { it.isRouting() })
         assertSame(client.connectionPool, pools.single().first)
@@ -244,9 +488,11 @@ class KunRoutedClientFactoryTest {
             tokenAtConfig = 7L,
         ).build()
 
-        val proxy = client.proxy
-        assertNotNull(proxy)
-        assertEquals(Proxy.Type.HTTP, proxy!!.type())
+        assertNull(client.proxy)
+        val selected = client.proxySelector.select(URI("https://example.com"))
+        assertEquals(1, selected.size)
+        val proxy = selected.single()
+        assertEquals(Proxy.Type.HTTP, proxy.type())
         val address = proxy.address() as InetSocketAddress
         assertEquals(ep.httpPort, address.port)
         assertSame(auth, client.proxyAuthenticator)
@@ -442,9 +688,12 @@ class KunRoutedClientFactoryTest {
             liveAuthenticator = sharedAuth,
         ).build()
 
-        val proxy = client.proxy
-        assertNotNull(proxy)
-        assertEquals(Proxy.Type.HTTP, proxy!!.type())
+        assertNull(client.proxy)
+        val selected = client.proxySelector.select(URI("https://example.com"))
+        assertEquals(1, selected.size)
+        val proxy = selected.single()
+        assertFalse(proxy === Proxy.NO_PROXY)
+        assertEquals(Proxy.Type.HTTP, proxy.type())
         val address = proxy.address() as InetSocketAddress
         assertEquals(ProxyEndpointStore.HOST, address.hostString)
         assertEquals(1, address.port)
@@ -474,6 +723,11 @@ class KunRoutedClientFactoryTest {
             endpoint = null,
             liveAuthenticator = LoopbackProxyAuthenticator { endpoint() },
         ).build()
+        assertNull(client.proxy)
+        assertEquals(
+            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(ProxyEndpointStore.HOST, 1))),
+            client.proxySelector.select(URI("https://example.com")),
+        )
         val chain = TestChain(Request.Builder().url("http://probe.invalid/").build())
 
         val error = expectRouteFailureSync { client.interceptors.first().intercept(chain) }
@@ -506,7 +760,8 @@ class KunRoutedClientFactoryTest {
             credentialGeneration = 2L,
         )
         current = rotated
-        val proxy = client.proxy!!
+        assertNull(client.proxy)
+        val proxy = client.proxySelector.select(URI("http://probe.invalid/")).single()
         val route = routeForProxy(proxy)
         val response = responseWith(
             Request.Builder().url("http://probe.invalid/").build(),
@@ -629,5 +884,239 @@ class KunRoutedClientFactoryTest {
 
         assertTrue(chain.call.isCanceled())
         response.body!!.close()
+    }
+
+    @Test
+    fun `requests use the selector-chosen proxy and the live authenticator answers a 407`() {
+        val server = LocalProxyServer()
+        try {
+            val ep = endpoint().copy(httpPort = server.port)
+            val gateway = TestRoutingGateway().apply {
+                route = KunRouteInfo(KunRouteAction.PROXY, profileId = "p")
+                token = 3L
+            }
+            val auth = LoopbackProxyAuthenticator { ep }
+            val client = KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder().callTimeout(10, java.util.concurrent.TimeUnit.SECONDS),
+                scope,
+                gateway,
+                ep,
+                auth,
+            ).build()
+            assertNull(client.proxy)
+
+            client.newCall(Request.Builder().url("http://probe.invalid/").build()).execute().use { response ->
+                assertEquals(200, response.code)
+                assertEquals("ok", response.body.string())
+            }
+
+            val requests = server.requests.toList()
+            assertEquals(2, requests.size)
+            assertEquals("GET http://probe.invalid/ HTTP/1.1", requests[0].first())
+            assertFalse(
+                requests[0].any { it.startsWith("Proxy-Authorization:", ignoreCase = true) },
+                "the first request must be unauthenticated so the proxy challenges it",
+            )
+            assertTrue(
+                requests[1].any {
+                    it.equals("Proxy-Authorization: ${basic(ep.username, ep.password)}", ignoreCase = true)
+                },
+                "the live authenticator must answer the 407 through the selector-chosen proxy",
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `every routed client gets a unique selector identity across routes and scopes`() {
+        val sourceScope = KunRouteScope.Source { 42L }
+        val ep = endpoint()
+        val auth = LoopbackProxyAuthenticator { ep }
+
+        fun build(
+            action: KunRouteAction,
+            clientScope: KunRouteScope,
+            token: Long,
+        ): OkHttpClient {
+            val gateway = TestRoutingGateway().apply {
+                route = when (action) {
+                    KunRouteAction.DIRECT -> KunRouteInfo(action)
+                    KunRouteAction.PROXY -> KunRouteInfo(action, profileId = "p")
+                    KunRouteAction.FAIL -> KunRouteInfo(
+                        action,
+                        failureCode = VpnFailure.NO_ACTIVE_PROFILE.name,
+                        failureMessage = "none",
+                    )
+                }
+                this.token = token
+            }
+            return KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder(),
+                clientScope,
+                gateway,
+                if (action == KunRouteAction.DIRECT) null else ep,
+                auth,
+            ).build()
+        }
+
+        for (action in KunRouteAction.entries) {
+            val token = if (action == KunRouteAction.DIRECT) 0L else 3L
+            val appDefault = build(action, scope, token)
+            val sourceFirst = build(action, sourceScope, token)
+            val sourceRebuild = build(action, sourceScope, token)
+
+            assertNull(appDefault.proxy)
+            assertNull(sourceFirst.proxy)
+            assertNull(sourceRebuild.proxy)
+            assertNotSame(appDefault.proxySelector, sourceFirst.proxySelector)
+            assertNotSame(sourceFirst.proxySelector, sourceRebuild.proxySelector)
+            assertNotSame(appDefault.proxySelector, sourceRebuild.proxySelector)
+            assertNotSame(KunDefaultProxySelector.systemProxySelector(), appDefault.proxySelector)
+            assertNotSame(KunDefaultProxySelector.systemProxySelector(), sourceFirst.proxySelector)
+        }
+    }
+
+    @Test
+    fun `reconfiguring the same builder yields a fresh selector and prior selectors stay immutable`() {
+        val proxyGateway = TestRoutingGateway().apply {
+            route = KunRouteInfo(KunRouteAction.PROXY, profileId = "p")
+            token = 3L
+        }
+        val failGateway = TestRoutingGateway().apply {
+            route = KunRouteInfo(
+                KunRouteAction.FAIL,
+                failureCode = VpnFailure.NO_ACTIVE_PROFILE.name,
+                failureMessage = "none",
+            )
+            token = 4L
+        }
+        val ep = endpoint()
+        val auth = LoopbackProxyAuthenticator { ep }
+        val builder = OkHttpClient.Builder()
+
+        val proxyClient = KunRoutedClientFactory.configureClient(
+            builder,
+            scope,
+            proxyGateway,
+            ep,
+            auth,
+        ).build()
+        val proxySelector = proxyClient.proxySelector
+        val failClient = KunRoutedClientFactory.configureClient(
+            builder,
+            scope,
+            failGateway,
+            ep,
+            auth,
+        ).build()
+        val failSelector = failClient.proxySelector
+
+        assertNotSame(proxySelector, failSelector)
+        assertNull(failClient.proxy)
+        assertEquals(
+            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(ProxyEndpointStore.HOST, 1))),
+            failSelector.select(URI("https://example.com")),
+            "FAIL always selects the dead placeholder",
+        )
+        // The earlier selector is not mutated by the builder's reconfigure: it still selects the
+        // endpoint the proxy client was built for.
+        assertEquals(
+            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(ep.httpHost, ep.httpPort))),
+            proxySelector.select(URI("https://example.com")),
+        )
+    }
+
+    @Test
+    fun `proxy route with an invalid endpoint normalizes to the dead selector`() {
+        val gateway = TestRoutingGateway().apply {
+            route = KunRouteInfo(KunRouteAction.PROXY, profileId = "p")
+            token = 3L
+        }
+        val auth = LoopbackProxyAuthenticator { endpoint() }
+        val dead = listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(ProxyEndpointStore.HOST, 1)))
+
+        val badPort = KunRoutedClientFactory.configureClient(
+            OkHttpClient.Builder(),
+            scope,
+            gateway,
+            endpoint().copy(httpPort = 0),
+            auth,
+        ).build()
+        val badHost = KunRoutedClientFactory.configureClient(
+            OkHttpClient.Builder(),
+            scope,
+            gateway,
+            endpoint().copy(httpHost = "192.0.2.1"),
+            auth,
+        ).build()
+
+        assertNull(badPort.proxy)
+        assertEquals(dead, badPort.proxySelector.select(URI("https://example.com")))
+        assertNull(badHost.proxy)
+        assertEquals(dead, badHost.proxySelector.select(URI("https://example.com")))
+    }
+
+    @Test
+    fun `unique selector identity makes every routed source client fail the Cronet guard`() {
+        val sourceScope = KunRouteScope.Source { 42L }
+        val ep = endpoint()
+        val auth = LoopbackProxyAuthenticator { ep }
+
+        fun build(
+            action: KunRouteAction,
+            clientScope: KunRouteScope,
+        ): OkHttpClient {
+            val gateway = TestRoutingGateway().apply {
+                route = when (action) {
+                    KunRouteAction.DIRECT -> KunRouteInfo(action)
+                    KunRouteAction.PROXY -> KunRouteInfo(action, profileId = "p")
+                    KunRouteAction.FAIL -> KunRouteInfo(
+                        action,
+                        failureCode = VpnFailure.NO_ACTIVE_PROFILE.name,
+                        failureMessage = "none",
+                    )
+                }
+                token = if (action == KunRouteAction.DIRECT) 0L else 3L
+            }
+            return KunRoutedClientFactory.configureClient(
+                OkHttpClient.Builder(),
+                clientScope,
+                gateway,
+                if (action == KunRouteAction.DIRECT) null else ep,
+                auth,
+            ).build()
+        }
+
+        // KeiSource builds its source client as `network.client.newBuilder()...build()` and adds
+        // CronetInterceptor, which compares the call client with app-default NetworkHelper.client.
+        // The guard must reject Cronet (fall back to OkHttp) for every route action.
+        fun cronetGuardRejects(client: OkHttpClient, appDefault: OkHttpClient): Boolean =
+            client.proxy != appDefault.proxy ||
+                client.proxySelector !== appDefault.proxySelector ||
+                client.proxyAuthenticator !== Authenticator.NONE ||
+                client.authenticator !== Authenticator.NONE
+
+        for (action in KunRouteAction.entries) {
+            val appDefault = build(action, scope)
+            val sourceClient = build(action, sourceScope)
+            val sourceDerived = sourceClient.newBuilder().build()
+
+            assertNull(sourceClient.proxy)
+            assertNull(sourceDerived.proxy)
+            assertSame(sourceClient.proxySelector, sourceDerived.proxySelector)
+            assertTrue(
+                sourceClient.proxySelector !== appDefault.proxySelector,
+                "source and app-default selectors must differ on $action",
+            )
+            assertTrue(
+                cronetGuardRejects(sourceClient, appDefault),
+                "source client must fall back to OkHttp on $action",
+            )
+            assertTrue(
+                cronetGuardRejects(sourceDerived, appDefault),
+                "newBuilder-derived source client must fall back to OkHttp on $action",
+            )
+        }
     }
 }

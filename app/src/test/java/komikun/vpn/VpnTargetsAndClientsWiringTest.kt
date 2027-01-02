@@ -267,6 +267,27 @@ class VpnTargetsAndClientsWiringTest {
     }
 
     @Test
+    fun `Google Drive sync opts out of the VPN default selector wrapper explicitly`() {
+        val drive = app("eu/kanade/tachiyomi/data/sync/service/GoogleDriveSyncService.kt")
+        drive shouldContain """private\s+fun\s+directNetHttpTransport\(\):\s*NetHttpTransport"""
+        drive shouldContain """NetHttpTransport\.Builder\(\)[\s\S]{0,120}setProxy\(Proxy\.NO_PROXY\)"""
+        drive shouldContain """directNetHttpTransport\(\)"""
+        check(Regex("""(?<![A-Za-z0-9_])NetHttpTransport\(\)""").findAll(drive).count() == 0) {
+            "Google Drive must not construct a bare NetHttpTransport() (it would use the VPN wrapper)"
+        }
+        // Still no routing-seam usage: Drive stays documented direct-only.
+        drive shouldNotContain """KunNetworkRouting|KunDefaultProxySelector|KunRouteScope"""
+    }
+
+    @Test
+    fun `WebView system-proxy detection ignores the VPN default selector wrapper`() {
+        val proxy = coreCommon("eu/kanade/tachiyomi/network/WebViewProxy.kt")
+        proxy shouldContain
+            """KunDefaultProxySelector\.selectSystemProxies\(URI\("https://example\.com"\)\)"""
+        proxy shouldNotContain """ProxySelector\.getDefault\(\)"""
+    }
+
+    @Test
     fun `no owned network file uses forbidden binding APIs`() {
         val roots = listOf(
             File("src/main/java/eu/kanade/tachiyomi/data"),
@@ -281,9 +302,13 @@ class VpnTargetsAndClientsWiringTest {
             File("../core/dictionary/src/main/java/mihon/core/dictionary/audio"),
             File("../core/ocr/src/main/java/mihon/core/ocr"),
         )
-        // Upstream's direct-flow WebViewProxy reads the system ProxySelector (getDefault only);
-        // mutating the process-wide default remains forbidden, as does any binding call.
+        // Upstream's direct-flow WebViewProxy reads the system ProxySelector via the VPN seam's
+        // system view (never getDefault); mutating the process-wide default remains forbidden
+        // everywhere except the one dedicated GPL-free seam file, as does any binding call.
         val banned = Regex("""bindProcessToNetwork|ProxySelector\s*\.\s*setDefault""")
+        val allowedDefaultSelectorSeam = File(
+            "../core/common/src/main/kotlin/komikun/network/KunDefaultProxySelector.kt",
+        ).absoluteFile.normalize()
         for (root in roots) {
             check(root.exists()) { "missing egress root: ${root.path}" }
             val files = if (root.isDirectory) {
@@ -292,6 +317,7 @@ class VpnTargetsAndClientsWiringTest {
                 sequenceOf(root)
             }
             files.forEach { file ->
+                if (file.absoluteFile.normalize() == allowedDefaultSelectorSeam) return@forEach
                 if (banned.containsMatchIn(file.readText())) {
                     fail("${file.path} uses a forbidden network-binding API")
                 }

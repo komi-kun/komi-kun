@@ -3,6 +3,8 @@ package komikun.vpn.android
 
 import android.content.Context
 import android.os.Looper
+import komikun.network.KunDefaultProxyDecisionProvider
+import komikun.network.KunDefaultProxySelector
 import komikun.network.KunLease
 import komikun.network.KunNetworkRouting
 import komikun.network.KunNetworkRoutingProvider
@@ -24,16 +26,21 @@ import komikun.vpn.relay.LoopbackHttpRelay
 import komikun.vpn.routing.ClientRouteSnapshot
 import komikun.vpn.routing.ClientRouteSnapshotPolicy
 import komikun.vpn.routing.EndpointNetworkRestartPolicy
+import komikun.vpn.routing.ExtensionProxyRelayManager
+import komikun.vpn.routing.ExtensionProxyWiring
 import komikun.vpn.routing.KunRoutedClientFactory
 import komikun.vpn.routing.KunRoutingGateway
 import komikun.vpn.routing.LoopbackProxyAuthenticator
 import komikun.vpn.routing.RoutingTokenPolicy
+import komikun.vpn.routing.WeakConnectionPoolRegistry
+import komikun.vpn.routing.WebViewGlobalModeRetryPolicy
 import komikun.vpn.routing.WebViewProxySessionManager
 import komikun.vpn.routing.WebViewTunnelDeps
 import komikun.vpn.tunnel.BoundTunnelLease
 import komikun.vpn.tunnel.ProxyEndpoint
 import komikun.vpn.tunnel.ProxyEndpointStore
 import komikun.vpn.tunnel.VpnTunnelManager
+import komikun.vpn.tunnel.VpnTunnelState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,16 +51,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import tachiyomi.core.common.preference.PreferenceStore
-import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -115,15 +124,11 @@ class VpnHost(
 
     private val generationCounter = AtomicLong(0L)
 
-    private val poolLock = Any()
-
     // Connection pools are tracked weakly so a live client's pool can still be evicted on a route
-    // change without pinning old pools forever. WeakHashMap-backed sets are avoided: their
-    // iterator is not safe to use while GC clears referents (a WeakHashMap-backed set with a
-    // single entry can throw NoSuchElementException from toList() when the entry is collected
-    // between size() and next()). Every access runs under poolLock and prunes cleared entries.
-    private val directPools = mutableListOf<WeakReference<ConnectionPool>>()
-    private val tunnelPools = mutableListOf<WeakReference<ConnectionPool>>()
+    // change without pinning old pools forever. The registry serializes every access under its
+    // own lock and prunes cleared references (no GC-clearing iterator race).
+    private val directPools = WeakConnectionPoolRegistry()
+    private val tunnelPools = WeakConnectionPoolRegistry()
 
     private val directCallsLock = Any()
     private val directCalls = mutableSetOf<DirectCallHandle>()
@@ -132,6 +137,7 @@ class VpnHost(
     private var lastLiveGeneration: Long = 0L
 
     private val observerJobs = mutableListOf<Job>()
+    private var webViewGlobalRetryJob: Job? = null
     private val closed = AtomicBoolean(false)
 
     private var managerRef: VpnTunnelManager? = null
@@ -141,6 +147,11 @@ class VpnHost(
     private val webViewDeps: WebViewTunnelDeps
     private val webViewRelay: LoopbackHttpRelay
     private val webViewManager: WebViewProxySessionManager
+    private val extensionRelay: LoopbackHttpRelay
+    private val extensionRelayManager: ExtensionProxyRelayManager
+    private val defaultProxyDecisionProvider: KunDefaultProxyDecisionProvider
+    private val routingInstalled = AtomicBoolean(false)
+    private val webViewGlobalModeMutex = Mutex()
     private val routingGateway: KunRoutingGateway
 
     init {
@@ -180,9 +191,11 @@ class VpnHost(
                     RoutePolicy.isTunnelUpForActiveProfile(managerInstance.state.value, active)
             }
 
+            // WebViews are global-only: the session lease uses the app-default route (sourceId
+            // null), so a per-source DIRECT setting can never make a WebView lease/route direct.
             override suspend fun acquireLease(sourceId: Long?): KunLease =
                 try {
-                    managerInstance.acquireSessionLease(KunSessionLeaseType.WEBVIEW, sourceId)
+                    managerInstance.acquireSessionLease(KunSessionLeaseType.WEBVIEW, null)
                 } catch (e: VpnException) {
                     throw e.toKunRouteException()
                 }
@@ -201,6 +214,22 @@ class VpnHost(
             relay = webViewRelay,
             appScope = appScope,
         )
+        // Extension clients (no routing scope) get their own loopback relay, independent of the
+        // WebView relay and its ProxyController override, on the same live tunnel endpoint
+        // provider. It is started eagerly only while the tunnel is UP for the active profile.
+        extensionRelay = LoopbackHttpRelay(
+            endpointProvider = { endpointStore.currentOrNull() },
+            tunnelAvailable = {
+                val active = preferences.activeProfileId.get()
+                active.isNotBlank() &&
+                    RoutePolicy.isTunnelUpForActiveProfile(managerInstance.state.value, active)
+            },
+            threadNamePrefix = "komikun-extension-relay",
+        )
+        extensionRelayManager = ExtensionProxyRelayManager(extensionRelay)
+        defaultProxyDecisionProvider = KunDefaultProxyDecisionProvider { uri ->
+            extensionRelayManager.decide(uri)
+        }
         routingGateway = object : KunRoutingGateway {
             override fun currentToken(scope: KunRouteScope): Long = routingToken(scope)
 
@@ -284,38 +313,107 @@ class VpnHost(
                     if (liveGeneration != lastLiveGeneration) {
                         lastLiveGeneration = liveGeneration
                         evictTunnelPoolsInternal()
+                        // Tunnel transitions re-trigger a bounded retry when global WebView
+                        // activation is still in its failed state (never starts the tunnel).
+                        scheduleWebViewGlobalRetryIfNeeded()
                     }
                 }
         }
 
-        // Tunnel stop/failure closes the WebView relay immediately (fail closed): the relay's
-        // upstream listener belongs to the dead tunnel generation. The manager re-checks the
-        // latest tunnel state under its lock, so a stale emission can never stop a relay that a
-        // freshly UP tunnel just started.
+        // WebView routing is global-only: once applied, the loopback relay and process-wide
+        // ProxyController override stay installed while the feature/global-tunneling setting is
+        // enabled, so a tunnel stop/drop never stops the relay or clears the override. While the
+        // tunnel is down the bound relay fails closed (502) for every WebView (app and
+        // extension-created); only deactivation (feature off or WebView tunneling off) clears the
+        // override and stops it. A failed activation latches FAILED and is retried with bounded
+        // backoff while still enabled (app WebViews fail closed meanwhile; unmanaged extension
+        // WebViews may load directly until the retry applies the override).
+
+        // Extension-selector relay + snapshot: eager start only once the feature is enabled,
+        // a profile is active and the tunnel is UP for that profile; any other transition
+        // publishes a fail-closed/delegated snapshot before stopping the relay. The selector
+        // provider reads the last atomic snapshot without blocking or starting the tunnel.
         observerJobs += appScope.launch {
-            managerInstance.state
-                .map { state ->
-                    val active = preferences.activeProfileId.get()
-                    active.isNotBlank() &&
-                        RoutePolicy.isTunnelUpForActiveProfile(state, active)
-                }
+            combine(
+                preferences.enabled.changes().distinctUntilChanged(),
+                preferences.activeProfileId.changes().distinctUntilChanged(),
+                managerInstance.state,
+            ) { enabled, activeId, state ->
+                ExtensionProxyWiringState(enabled, activeId, state)
+            }
                 .distinctUntilChanged()
-                .collect { tunnelUp ->
-                    if (!tunnelUp) webViewManager.onTunnelStopped()
+                .collect { wiring ->
+                    // Re-read the stored preferences on every trigger instead of trusting the
+                    // emitted value of the sibling flow: the two preference-change flows are
+                    // independent asynchronous listeners, so a combine emission triggered by a
+                    // tunnel-state or one-preference change can still carry a stale value for
+                    // the other preference (e.g. a transient featureEnabled=false while the
+                    // feature is armed, which would delegate extension traffic to the system
+                    // selector instead of failing closed).
+                    val state = ExtensionProxyWiring.state(
+                        featureEnabled = preferences.isEnabled(),
+                        activeProfileId = preferences.activeProfileId.get(),
+                        tunnelState = wiring.state,
+                    )
+                    ExtensionProxyWiring.refreshIfActive(
+                        routingInstalled = routingInstalled.get(),
+                        closed = closed.get(),
+                        wiring = state,
+                    ) {
+                        try {
+                            extensionRelayManager.refresh(
+                                featureEnabled = state.featureEnabled,
+                                activeProfileId = state.activeProfileId,
+                                tunnelUpForActiveProfile = state.tunnelUpForActiveProfile,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
         }
     }
 
+    private data class ExtensionProxyWiringState(
+        val enabled: Boolean,
+        val activeProfileId: String,
+        val state: VpnTunnelState,
+    )
+
     // --- Routing provider API -----------------------------------------------------------
 
-    /** Installs this host as the process-wide routing provider (idempotent). */
+    /** Installs this host as the process-wide routing provider and default-proxy provider (idempotent). */
     fun installRouting() {
+        routingInstalled.set(true)
         KunNetworkRouting.install(this)
+        KunDefaultProxySelector.install(defaultProxyDecisionProvider)
+        refreshExtensionProxyRelay()
+        // Restore the global WebView override/relay as early as possible at main-process startup
+        // when the persisted feature + WebView tunneling are enabled. App-gated WebViews wait for
+        // this to settle in the session manager; extension WebViews may be created before the
+        // async apply callback completes on a cold start, and a failed apply is retried with
+        // bounded backoff by scheduleWebViewGlobalRetryIfNeeded.
+        appScope.launch {
+            try {
+                syncWebViewGlobalMode()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
     }
 
-    /** Removes this host as the routing provider when it is still the installed one. */
+    /**
+     * Removes this host as the routing provider and default-proxy provider when it is still the
+     * installed one, and deactivates the extension relay so no unauthenticated loopback listener
+     * outlives the selector that points at it.
+     */
     fun uninstallRouting() {
+        routingInstalled.set(false)
         KunNetworkRouting.uninstall(this)
+        KunDefaultProxySelector.uninstall(defaultProxyDecisionProvider)
+        runCatching { extensionRelayManager.deactivate() }
     }
 
     /**
@@ -335,6 +433,10 @@ class VpnHost(
         cancelAllDirectCalls()
         evictDirectPoolsInternal()
         evictTunnelPoolsInternal()
+        refreshExtensionProxyRelay()
+        // A routing-policy change re-triggers a bounded retry when global WebView activation is
+        // still in its failed state.
+        scheduleWebViewGlobalRetryIfNeeded()
     }
 
     override fun configureClient(
@@ -452,30 +554,82 @@ class VpnHost(
 
     override suspend fun acquireWebViewSession(sourceId: Long?): KunWebViewSession =
         try {
-            webViewManager.acquire(sourceId)
+            // Session/lease route and validity are global (app-default): sourceId is kept only
+            // for per-source WebRTC mitigation / route tags, never for WebView routing.
+            webViewManager.acquire(null)
         } catch (e: VpnException) {
             throw e.toKunRouteException()
         }
 
     override fun webViewRoute(sourceId: Long?): KunRouteInfo {
-        val enabled = preferences.isEnabled()
-        val activeId = preferences.activeProfileId.get()
-        val decision = if (sourceId != null) {
-            RoutePolicy.resolveWebViewRoute(
-                featureEnabled = enabled,
-                activeProfileId = activeId,
-                webViewTunneling = preferences.isWebViewTunneling(),
-                sourceMode = preferences.sourceMode(sourceId),
-            )
-        } else {
-            RoutePolicy.resolveWebViewRoute(
-                featureEnabled = enabled,
-                activeProfileId = activeId,
-                webViewTunneling = preferences.isWebViewTunneling(),
-                sourceMode = null,
+        // Global-only: every WebView (app screens, login, hidden Cloudflare, extension-created
+        // unmanaged WebViews) follows the global app-default route. Per-source DIRECT never makes
+        // a WebView direct.
+        val decision = RoutePolicy.resolveWebViewRoute(
+            featureEnabled = preferences.isEnabled(),
+            activeProfileId = preferences.activeProfileId.get(),
+            webViewTunneling = preferences.isWebViewTunneling(),
+        )
+        return routeDecisionToInfo(decision)
+    }
+
+    /**
+     * Serialized sync of the global WebView mode (feature enabled AND WebView tunneling on) with
+     * the session manager: enabling binds the relay and applies the process-wide override and
+     * returns only after that settles (or a fail-closed state is recorded); disabling confirms
+     * the clear and stops the relay. Reads the persisted preferences inside the mutex so a stale
+     * concurrent caller can never overwrite a newer state.
+     */
+    suspend fun syncWebViewGlobalMode() {
+        if (closed.get()) return
+        webViewGlobalModeMutex.withLock {
+            if (closed.get()) return
+            val active = preferences.isEnabled() && preferences.isWebViewTunneling()
+            try {
+                webViewManager.setGlobalMode(active)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            // A transient activation failure while still enabled is retried with bounded backoff;
+            // a successful apply/deactivation cancels any pending retry.
+            scheduleWebViewGlobalRetryIfNeeded()
+        }
+    }
+
+    /**
+     * Schedules one bounded retry cycle when global WebView activation is FAILED while the feature
+     * and the global WebView tunneling setting remain enabled. Retries run on the host scope with
+     * exponential backoff, stop when activation succeeds / the feature or setting is turned off /
+     * the host closes, and only re-apply the relay/override (they never start the tunnel). An
+     * already-running retry job is reused, so repeated triggers never stack loops.
+     */
+    private fun scheduleWebViewGlobalRetryIfNeeded() {
+        val shouldRetry = WebViewGlobalModeRetryPolicy.shouldRetry(
+            featureEnabled = preferences.isEnabled(),
+            webViewTunneling = preferences.isWebViewTunneling(),
+            closed = closed.get(),
+            status = webViewManager.globalModeStatus,
+        )
+        if (!shouldRetry) {
+            webViewGlobalRetryJob?.cancel()
+            webViewGlobalRetryJob = null
+            return
+        }
+        if (webViewGlobalRetryJob?.isActive == true) return
+        webViewGlobalRetryJob = appScope.launch {
+            WebViewGlobalModeRetryPolicy.retryLoop(
+                shouldRetry = {
+                    WebViewGlobalModeRetryPolicy.shouldRetry(
+                        featureEnabled = preferences.isEnabled(),
+                        webViewTunneling = preferences.isWebViewTunneling(),
+                        closed = closed.get(),
+                        status = webViewManager.globalModeStatus,
+                    )
+                },
+                reconcile = { syncWebViewGlobalMode() },
             )
         }
-        return routeDecisionToInfo(decision)
     }
 
     /**
@@ -487,6 +641,8 @@ class VpnHost(
     suspend fun refreshLocalNetworkPermission() {
         if (closed.get()) return
         manager.refreshLocalNetworkPermission()
+        // App resume/grant refresh also re-evaluates a pending failed WebView global activation.
+        scheduleWebViewGlobalRetryIfNeeded()
     }
 
     /** Current LNP permission state (enforced only on API 37+ and targetSdk 37+). */
@@ -496,7 +652,10 @@ class VpnHost(
     /** Idempotent teardown: unrouting, observers, WebView driver, manager and runtime. */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        webViewGlobalRetryJob?.cancel()
+        webViewGlobalRetryJob = null
         uninstallRouting()
+        runCatching { extensionRelayManager.close() }
         VpnRuntimeHolder.setDisconnectCallback(null)
         observerJobs.forEach { it.cancel() }
         observerJobs.clear()
@@ -570,23 +729,14 @@ class VpnHost(
         pool: ConnectionPool,
         action: KunRouteAction,
     ) {
-        synchronized(poolLock) {
-            val pools = when (action) {
-                KunRouteAction.DIRECT -> directPools
-                KunRouteAction.PROXY, KunRouteAction.FAIL -> tunnelPools
-            }
-            pools.removeAll { it.get() == null }
-            pools += WeakReference(pool)
+        when (action) {
+            KunRouteAction.DIRECT -> directPools.register(pool)
+            KunRouteAction.PROXY, KunRouteAction.FAIL -> tunnelPools.register(pool)
         }
     }
 
-    private fun evictPoolsInternal(pools: MutableList<WeakReference<ConnectionPool>>) {
-        val snapshot = synchronized(poolLock) {
-            val live = pools.mapNotNull { it.get() }
-            pools.removeAll { it.get() == null }
-            live
-        }
-        snapshot.forEach { runCatching { it.evictAll() } }
+    private fun evictPoolsInternal(registry: WeakConnectionPoolRegistry) {
+        registry.evictAll { pool -> runCatching { pool.evictAll() } }
     }
 
     private fun evictDirectPoolsInternal() {
@@ -595,6 +745,29 @@ class VpnHost(
 
     private fun evictTunnelPoolsInternal() {
         evictPoolsInternal(tunnelPools)
+    }
+
+    /** Re-evaluates the extension relay from the current prefs/tunnel state (non-suspending). */
+    private fun refreshExtensionProxyRelay() {
+        val state = ExtensionProxyWiring.state(
+            featureEnabled = preferences.isEnabled(),
+            activeProfileId = preferences.activeProfileId.get(),
+            tunnelState = manager.state.value,
+        )
+        ExtensionProxyWiring.refreshIfActive(
+            routingInstalled = routingInstalled.get(),
+            closed = closed.get(),
+            wiring = state,
+        ) {
+            try {
+                extensionRelayManager.refresh(
+                    featureEnabled = it.featureEnabled,
+                    activeProfileId = it.activeProfileId,
+                    tunnelUpForActiveProfile = it.tunnelUpForActiveProfile,
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun onPortGenerationChanged() {

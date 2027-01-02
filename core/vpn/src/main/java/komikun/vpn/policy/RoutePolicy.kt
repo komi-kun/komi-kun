@@ -179,23 +179,22 @@ object RoutePolicy {
             targetEnabled
 
     /**
-     * The WebView route. [webViewTunneling] off → [RouteDecision.Direct] (the WebView rides the
-     * system network). With it on, a [sourceMode] resolves like any source route; without one
-     * (the main app WebView has no source) it resolves like app-default traffic — including the
-     * fail-closed NO_ACTIVE_PROFILE.
+     * The global WebView route. Android WebView's proxy override is process-wide, so WebViews
+     * cannot be split per source or per app screen: while the feature is enabled and global
+     * [webViewTunneling] is on, **every** WebView in the process (app screens, login screens, the
+     * hidden Cloudflare challenge, and extension-created WebViews the app cannot gate) follows
+     * the global app-default route — including the fail-closed NO_ACTIVE_PROFILE when no profile
+     * is active. Per-source [SourceVpnMode.DIRECT] applies to OkHttp/source requests only and
+     * never makes a WebView direct. With [webViewTunneling] off (or the feature off) WebViews are
+     * direct and the legacy upstream direct path is used.
      */
     fun resolveWebViewRoute(
         featureEnabled: Boolean,
         activeProfileId: String,
         webViewTunneling: Boolean,
-        sourceMode: SourceVpnMode? = null,
     ): RouteDecision {
         if (!webViewTunneling) return RouteDecision.Direct
-        return if (sourceMode != null) {
-            resolveSourceRoute(featureEnabled, activeProfileId, sourceMode)
-        } else {
-            resolveAppRoute(featureEnabled, activeProfileId)
-        }
+        return resolveAppRoute(featureEnabled, activeProfileId)
     }
 
     /**

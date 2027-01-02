@@ -296,4 +296,26 @@ class VpnPreferencesTest {
         store.getString(VpnPreferences.targetKey(KunRouteTarget.OCR_MODELS), "").set("garbage")
         assertFalse(prefs.isTargetTunnelEnabled(KunRouteTarget.OCR_MODELS))
     }
+
+    @Test
+    fun `webrtc mitigation revision advances on global and per-source setters only`() {
+        val prefs = prefs()
+        assertEquals(0L, prefs.webRtcMitigationRevision.value)
+
+        prefs.setWebRtcMitigation(false)
+        val afterGlobal = prefs.webRtcMitigationRevision.value
+        assertTrue(afterGlobal > 0L, "global mitigation setter must bump the revision")
+
+        prefs.setSourceWebRtcMitigation(42, SourceWebRtcMitigation.ENABLED)
+        val afterSource = prefs.webRtcMitigationRevision.value
+        assertTrue(afterSource > afterGlobal, "per-source mitigation setter must bump the revision")
+        assertTrue(prefs.isWebRtcMitigationEnabled(42))
+
+        // Setters that do not touch either mitigation key keep the revision unchanged.
+        prefs.setWebViewTunneling(false)
+        prefs.setSourceMode(42, SourceVpnMode.DIRECT)
+        prefs.setEnabled(true)
+        prefs.setOnDemand(false)
+        assertEquals(afterSource, prefs.webRtcMitigationRevision.value)
+    }
 }

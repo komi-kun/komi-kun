@@ -87,6 +87,7 @@ import exh.log.EHLogLevel
 import exh.log.EnhancedFilePrinter
 import exh.log.XLogLogcatLogger
 import exh.log.xLogD
+import komikun.vpn.MainProcessDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -258,14 +259,12 @@ class App :
         // process (`:error_handler`) has no client traffic to route. Building the controller also
         // initializes the WG Tunnel backend runtime before any sticky `TunnelService` can run,
         // since Application.onCreate always runs first.
-        // getProcessName() needs API 28; below that the process identity cannot be checked, and
-        // installing there is harmless — a secondary process builds no clients and starts no
-        // tunnel.
-        val isMainProcess: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageName == getProcessName()
-        } else {
-            true
-        }
+        // MainProcessDetector resolves the real process name on every supported API (API 28+ via
+        // Application.getProcessName, API 26/27 via ActivityThread reflection and
+        // /proc/self/cmdline) and fails closed when it cannot tell, so the `:error_handler`
+        // crash process (or any other secondary process) never constructs VpnHost/WgTunnelRuntime
+        // or installs routing there.
+        val isMainProcess: Boolean = MainProcessDetector.isMainProcess(packageName)
         if (isMainProcess) {
             graph.vpnController.installRouting()
         }
