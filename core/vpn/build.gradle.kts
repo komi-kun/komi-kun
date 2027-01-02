@@ -16,6 +16,14 @@ plugins {
 
 android {
     namespace = "komikun.vpn"
+
+    // KUN -->
+    // Keep rules for the WG Tunnel reflection/JNI/serialization surface and our stored/state
+    // models, applied to consumers (the app's minified nightly/release builds).
+    defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
+    }
+    // KUN <--
 }
 
 dependencies {
