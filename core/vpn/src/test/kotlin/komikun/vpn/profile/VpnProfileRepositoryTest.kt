@@ -16,6 +16,11 @@ import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class VpnProfileRepositoryTest {
 
@@ -60,6 +65,19 @@ class VpnProfileRepositoryTest {
     /** Test-only blob storage backed by a map. */
     private class MapBlobStore : ProfileBlobStorage {
         val blobs = mutableMapOf<String, ByteArray>()
+        override fun write(id: String, bytes: ByteArray) {
+            blobs[id] = bytes
+        }
+        override fun read(id: String): ByteArray? = blobs[id]
+        override fun delete(id: String) {
+            blobs.remove(id)
+        }
+        override fun exists(id: String): Boolean = blobs.containsKey(id)
+    }
+
+    /** Thread-safe blob storage for the concurrency tests. */
+    private class ConcurrentBlobStore : ProfileBlobStorage {
+        val blobs = ConcurrentHashMap<String, ByteArray>()
         override fun write(id: String, bytes: ByteArray) {
             blobs[id] = bytes
         }
@@ -377,5 +395,96 @@ class VpnProfileRepositoryTest {
         val f = fixture()
         f.prefs.profilesMetadata.set("{not json")
         assertEquals(emptyList<komikun.vpn.profile.VpnProfileMetadata>(), f.repository.list())
+    }
+
+    @Test
+    fun `concurrent imports keep every profile and every blob`() {
+        val prefs = VpnPreferences(InMemoryPreferenceStore())
+        val blobs = ConcurrentBlobStore()
+        // A slow encrypt widens the read-modify-write window between readProfilesLocked() and
+        // persist(): without serialization concurrent imports overwrite each other's metadata.
+        val slowCipher = object : ProfileCipher {
+            override fun encrypt(plaintext: ByteArray): ByteArray {
+                Thread.sleep(5)
+                return plaintext
+            }
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        val repo = VpnProfileRepository(prefs, slowCipher, blobs)
+        val config = fixture().config()
+        val threadCount = 8
+        val perThread = 4
+        val ready = CountDownLatch(threadCount)
+        val go = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(threadCount)
+        try {
+            val futures = (0 until threadCount).map { thread ->
+                pool.submit {
+                    ready.countDown()
+                    go.await()
+                    repeat(perThread) { i ->
+                        repo.importConfig(rawText = config, displayName = "T$thread-$i")
+                    }
+                }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            go.countDown()
+            futures.forEach { it.get(30, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+
+        val profiles = repo.list()
+        val expectedCount = threadCount * perThread
+        assertEquals(expectedCount, profiles.size, "concurrent imports lost metadata")
+        assertEquals(expectedCount, profiles.map { it.id }.toSet().size)
+        assertEquals(expectedCount, profiles.map { it.name }.toSet().size)
+        assertEquals(profiles.map { it.id }.toSet(), blobs.blobs.keys, "blobs and metadata must match (no orphan)")
+    }
+
+    @Test
+    fun `concurrent delete and import never resurrect metadata or orphan a blob`() {
+        val prefs = VpnPreferences(InMemoryPreferenceStore())
+        val blobs = ConcurrentBlobStore()
+        val secondEncryptEntered = CountDownLatch(1)
+        val releaseSecondEncrypt = CountDownLatch(1)
+        val encryptCalls = AtomicInteger(0)
+        val cipher = object : ProfileCipher {
+            override fun encrypt(plaintext: ByteArray): ByteArray {
+                if (encryptCalls.incrementAndGet() >= 2) {
+                    secondEncryptEntered.countDown()
+                    releaseSecondEncrypt.await(5, TimeUnit.SECONDS)
+                }
+                return plaintext
+            }
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        val repo = VpnProfileRepository(prefs, cipher, blobs)
+        val config = fixture().config()
+        val existing = repo.importConfig(rawText = config, displayName = "Existing")
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val importer = pool.submit<ProfileImportResult> {
+                repo.importConfig(rawText = config, displayName = "New")
+            }
+            assertTrue(secondEncryptEntered.await(5, TimeUnit.SECONDS))
+            // The import is now inside encrypt (after reading the metadata snapshot). Delete runs
+            // concurrently; it must not be overwritten by the stale import snapshot.
+            val deleter = pool.submit<Boolean> { repo.delete(existing.profile.id) }
+            Thread.sleep(100)
+            releaseSecondEncrypt.countDown()
+            val imported = importer.get(10, TimeUnit.SECONDS)
+            assertTrue(deleter.get(10, TimeUnit.SECONDS))
+
+            val ids = repo.list().map { it.id }
+            assertFalse(ids.contains(existing.profile.id), "deleted metadata was resurrected")
+            assertEquals(listOf(imported.profile.id), ids)
+            assertFalse(blobs.exists(existing.profile.id), "deleted blob still present")
+            assertTrue(blobs.exists(imported.profile.id))
+            assertEquals(ids.toSet(), blobs.blobs.keys, "blobs and metadata must match (no orphan)")
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

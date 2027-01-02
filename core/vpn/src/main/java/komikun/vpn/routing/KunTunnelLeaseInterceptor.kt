@@ -12,6 +12,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
+import okio.Buffer
+import okio.Sink
+import okio.Socket
+import okio.Source
+import okio.Timeout
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -35,8 +40,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    registration time releases the lease and fails closed.
  *
  * Response handling:
- * - `101` (protocol upgrade): the request lease is released ONCE and the tracked handle is KEPT
- *   (never explicitly closed) so a later retire still cancels the upgraded call;
+ * - `101` (protocol upgrade): the request lease is released ONCE. OkHttp replaces the 101 body
+ *   with an unreadable stub and hands the raw upgraded stream to the caller via
+ *   `response.socket`; that socket is wrapped so the tracked handle is released exactly once when
+ *   the upgraded stream ends (EOF / error / close / cancel) and stays registered until then, so
+ *   repeated upgrades never accumulate tracked handles while a retire still cancels an in-flight
+ *   upgraded call;
  * - zero-length body: nothing to hold the lease for — release everything immediately;
  * - otherwise the body is wrapped: the lease and handle release exactly once when the body is
  *   done (closed / fully read to EOF / errored), so an idle close can never retire the tunnel
@@ -162,10 +171,28 @@ class KunTunnelLeaseInterceptor(
             }
         if (response.code == 101) {
             // Protocol upgrade: the request lease's job is done — release it ONCE. The tracked
-            // handle stays registered (nobody closes it here) so a retire still tears the
-            // upgraded call down when the tunnel dies.
+            // handle stays registered for the lifetime of the upgraded stream (a retire still
+            // tears the upgraded call down) and is released when that stream ends. OkHttp's 101
+            // body is an unreadable stub, so the raw upgraded stream is `response.socket`.
             runCatching { bound.lease.close() }
-            return response
+            val onUpgradeDone: () -> Unit = {
+                completed.set(true)
+                runCatching { handle.close() }
+            }
+            val socket = response.socket
+            if (socket != null) {
+                return response.newBuilder()
+                    .socket(ReleaseOnDoneSocket(socket, onUpgradeDone))
+                    .build()
+            }
+            val body = response.body
+            if (body == null) {
+                onUpgradeDone()
+                return response
+            }
+            return response.newBuilder()
+                .body(wrapResponseBodyOnce(body, onUpgradeDone))
+                .build()
         }
         val body = response.body
         if (body == null || body.contentLength() == 0L) {
@@ -184,5 +211,92 @@ class KunTunnelLeaseInterceptor(
                     runCatching { handle.close() }
                 },
             ).build()
+    }
+}
+
+/**
+ * Delegating [Socket] for a `101` upgrade that runs [onDone] exactly once when the upgraded
+ * stream ends: an EOF/error on the source, a close of the source or sink, or [cancel]. OkHttp's
+ * WebSocket uses `response.socket()` directly (its 101 body is unreadable), reading the source to
+ * EOF and closing both streams on teardown; a plain upgraded-call caller closes the socket's
+ * streams too. While the stream is alive nothing fires, so a tunnel retire can still cancel the
+ * in-flight call.
+ */
+private class ReleaseOnDoneSocket(
+    private val delegate: Socket,
+    private val onDone: () -> Unit,
+) : Socket {
+
+    private val released = AtomicBoolean(false)
+
+    private val wrappedSource: Source = object : Source {
+        override fun read(sink: Buffer, byteCount: Long): Long {
+            return try {
+                val read = delegate.source.read(sink, byteCount)
+                if (read == -1L) release()
+                read
+            } catch (t: Throwable) {
+                release()
+                throw t
+            }
+        }
+
+        override fun timeout(): Timeout = delegate.source.timeout()
+
+        override fun close() {
+            try {
+                delegate.source.close()
+            } finally {
+                release()
+            }
+        }
+    }
+
+    private val wrappedSink: Sink = object : Sink {
+        override fun write(source: Buffer, byteCount: Long) {
+            try {
+                delegate.sink.write(source, byteCount)
+            } catch (t: Throwable) {
+                release()
+                throw t
+            }
+        }
+
+        override fun flush() {
+            try {
+                delegate.sink.flush()
+            } catch (t: Throwable) {
+                release()
+                throw t
+            }
+        }
+
+        override fun timeout(): Timeout = delegate.sink.timeout()
+
+        override fun close() {
+            try {
+                delegate.sink.close()
+            } finally {
+                release()
+            }
+        }
+    }
+
+    override val source: Source get() = wrappedSource
+
+    override val sink: Sink get() = wrappedSink
+
+    override fun cancel() {
+        try {
+            delegate.cancel()
+        } finally {
+            release()
+        }
+    }
+
+    private fun release() {
+        if (released.compareAndSet(false, true)) {
+            runCatching { onDone() }
+        }
     }
 }

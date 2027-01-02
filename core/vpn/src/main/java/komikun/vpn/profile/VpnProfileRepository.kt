@@ -58,13 +58,20 @@ class VpnProfileRepository(
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Serializes every metadata read-modify-write (import/rename/delete/setActive) and the metadata
+    // reads so concurrent callers cannot lose each other's updates or leave an orphan blob. All
+    // public methods stay synchronous; the lock is reentrant so helpers can call each other.
+    private val mutationLock = Any()
+
     companion object {
         /** Hard cap on an imported config's size, measured in UTF-8 bytes (256 KiB). */
         const val MAX_IMPORT_BYTES = 256 * 1024
     }
 
     /** Profiles in creation/insertion order. Corrupt metadata JSON yields an empty list (never crashes). */
-    fun list(): List<VpnProfileMetadata> {
+    fun list(): List<VpnProfileMetadata> = synchronized(mutationLock) { readProfilesLocked() }
+
+    private fun readProfilesLocked(): List<VpnProfileMetadata> {
         val raw = prefs.profilesMetadata.get()
         if (raw.isBlank()) return emptyList()
         return try {
@@ -95,54 +102,56 @@ class VpnProfileRepository(
         // Sanitize first: a VpnConfigException here means nothing was written anywhere.
         val sanitized = komikun.vpn.config.ConfigProcessor.sanitizeAndParse(rawText)
 
-        val existing = list()
-        val id = java.util.UUID.randomUUID().toString()
-        val name = sanitizeName(displayName).take(komikun.vpn.prefs.VpnPreferences.PROFILE_NAME_MAX_LENGTH)
-            .takeIf { it.isNotBlank() }
-            ?: "Profile ${existing.size + 1}"
+        return synchronized(mutationLock) {
+            val existing = readProfilesLocked()
+            val id = java.util.UUID.randomUUID().toString()
+            val name = sanitizeName(displayName).take(komikun.vpn.prefs.VpnPreferences.PROFILE_NAME_MAX_LENGTH)
+                .takeIf { it.isNotBlank() }
+                ?: "Profile ${existing.size + 1}"
 
-        val metadata = VpnProfileMetadata(
-            id = id,
-            name = name,
-            createdAtEpochMs = clock(),
-            warnings = sanitized.warnings.toList(),
-        )
-
-        val ciphertext = try {
-            cipher.encrypt(sanitized.canonicalConfig.toByteArray(Charsets.UTF_8))
-        } catch (e: Exception) {
-            throw komikun.vpn.model.VpnProfileException(
-                komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
-                "Profile could not be encrypted; nothing was stored",
-                e,
+            val metadata = VpnProfileMetadata(
+                id = id,
+                name = name,
+                createdAtEpochMs = clock(),
+                warnings = sanitized.warnings.toList(),
             )
-        }
 
-        try {
-            storage.write(id, ciphertext)
-        } catch (e: Exception) {
-            // Roll back a partial write so no orphan ciphertext remains.
-            runCatching { storage.delete(id) }
-            throw komikun.vpn.model.VpnProfileException(
-                komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
-                "Profile blob could not be stored; nothing was stored",
-                e,
-            )
-        }
+            val ciphertext = try {
+                cipher.encrypt(sanitized.canonicalConfig.toByteArray(Charsets.UTF_8))
+            } catch (e: Exception) {
+                throw komikun.vpn.model.VpnProfileException(
+                    komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
+                    "Profile could not be encrypted; nothing was stored",
+                    e,
+                )
+            }
 
-        try {
-            persist(existing + metadata)
-        } catch (e: Exception) {
-            // Rollback the blob so no orphan ciphertext remains.
-            runCatching { storage.delete(id) }
-            throw komikun.vpn.model.VpnProfileException(
-                komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
-                "Profile metadata could not be persisted; the blob was rolled back",
-                e,
-            )
-        }
+            try {
+                storage.write(id, ciphertext)
+            } catch (e: Exception) {
+                // Roll back a partial write so no orphan ciphertext remains.
+                runCatching { storage.delete(id) }
+                throw komikun.vpn.model.VpnProfileException(
+                    komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
+                    "Profile blob could not be stored; nothing was stored",
+                    e,
+                )
+            }
 
-        return ProfileImportResult(profile = metadata, warnings = sanitized.warnings.toList())
+            try {
+                persist(existing + metadata)
+            } catch (e: Exception) {
+                // Rollback the blob so no orphan ciphertext remains.
+                runCatching { storage.delete(id) }
+                throw komikun.vpn.model.VpnProfileException(
+                    komikun.vpn.model.VpnFailure.PROFILE_STORAGE_ERROR,
+                    "Profile metadata could not be persisted; the blob was rolled back",
+                    e,
+                )
+            }
+
+            ProfileImportResult(profile = metadata, warnings = sanitized.warnings.toList())
+        }
     }
 
     /** Updates the display name. Returns false when [id] is unknown; invalid names throw. */
@@ -155,16 +164,18 @@ class VpnProfileRepository(
                     "${komikun.vpn.prefs.VpnPreferences.PROFILE_NAME_MAX_LENGTH} characters",
             )
         }
-        val existing = list()
-        val index = existing.indexOfFirst { it.id == id }
-        if (index < 0) return false
-        persist(existing.toMutableList().also { it[index] = existing[index].copy(name = clean) })
-        return true
+        return synchronized(mutationLock) {
+            val existing = readProfilesLocked()
+            val index = existing.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            persist(existing.toMutableList().also { it[index] = existing[index].copy(name = clean) })
+            true
+        }
     }
 
     /** Removes metadata + blob; clears the active profile when it was the deleted one. Idempotent. */
-    fun delete(id: String): Boolean {
-        val existing = list()
+    fun delete(id: String): Boolean = synchronized(mutationLock) {
+        val existing = readProfilesLocked()
         val hadMetadata = existing.any { it.id == id }
         val hadBlob = storage.exists(id)
         persist(existing.filterNot { it.id == id })
@@ -172,16 +183,16 @@ class VpnProfileRepository(
         if (prefs.activeProfileId.get() == id) {
             prefs.activeProfileId.set("")
         }
-        return hadMetadata || hadBlob
+        hadMetadata || hadBlob
     }
 
     /** Null/blank clears the active profile; a non-blank id must exist. */
-    fun setActive(id: String?) {
+    fun setActive(id: String?): Unit = synchronized(mutationLock) {
         if (id.isNullOrBlank()) {
             prefs.activeProfileId.set("")
-            return
+            return@synchronized
         }
-        if (list().none { it.id == id }) {
+        if (readProfilesLocked().none { it.id == id }) {
             throw komikun.vpn.model.VpnProfileException(
                 komikun.vpn.model.VpnFailure.PROFILE_NOT_FOUND,
                 "Profile '$id' does not exist",
@@ -190,12 +201,12 @@ class VpnProfileRepository(
         prefs.activeProfileId.set(id)
     }
 
-    fun activeProfileId(): String = prefs.activeProfileId.get()
+    fun activeProfileId(): String = synchronized(mutationLock) { prefs.activeProfileId.get() }
 
-    fun activeProfile(): VpnProfileMetadata? {
-        val id = activeProfileId()
-        if (id.isBlank()) return null
-        return list().firstOrNull { it.id == id }
+    fun activeProfile(): VpnProfileMetadata? = synchronized(mutationLock) {
+        val id = prefs.activeProfileId.get()
+        if (id.isBlank()) return@synchronized null
+        readProfilesLocked().firstOrNull { it.id == id }
     }
 
     fun hasStoredBlob(id: String): Boolean = storage.exists(id)

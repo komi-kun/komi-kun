@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.isAndroidChrome
 import eu.kanade.tachiyomi.util.lang.Hash
 import exh.log.EHLogLevel
+import komikun.network.KunDefaultProxySelector
 import komikun.network.KunNetworkRouting
 import komikun.network.KunRouteScope
 import komikun.network.KunRouteTarget
@@ -109,16 +110,27 @@ open /* SY <-- */ class NetworkHelper(
         // KMK -->
         if (EHLogLevel.isExtraLogging()) {
             // KMK <--
-            val httpLoggingInterceptor = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.HEADERS
-                if (preferences.redactSensitiveHeaders.get()) {
-                    redactHeader("Authorization")
-                    redactHeader("Auth")
-                }
-            }
+            // KUN -->
+            // Shared configuration (also used by the redaction test): HEADERS level and, when
+            // enabled, redaction of auth AND proxy-auth headers — the in-app VPN's loopback proxy
+            // adds `Proxy-Authorization` on the 407 retry path (LoopbackProxyAuthenticator), so
+            // logging it verbatim would leak the tunnel credentials into debug logs.
+            val httpLoggingInterceptor = HttpLoggingInterceptor()
+                .configureForNetworkHelper(redactSensitiveHeaders = preferences.redactSensitiveHeaders.get())
+            // KUN <--
             builder.addNetworkInterceptor(httpLoggingInterceptor)
         }
 
+        // KUN -->
+        // The `doh*` helpers construct their internal DoH bootstrap OkHttpClient from this
+        // builder mid-configuration, BEFORE the routing hook runs at the bottom.
+        // Pin the underlying system selector first so those helper clients can never capture the
+        // in-app VPN's process-default ProxySelector wrapper (which would route a DIRECT client's
+        // DoH bootstrap through the tunnel wrapper, or let a PROXY route race it). The routing
+        // hook below still overrides with the explicit loopback proxy for PROXY/FAIL routes.
+        // (Do not spell the hook call here: a wiring guard searches for its first occurrence.)
+        builder.proxySelector(KunDefaultProxySelector.systemProxySelector())
+        // KUN <--
         when (preferences.dohProvider.get()) {
             PREF_DOH_CLOUDFLARE -> builder.dohCloudflare()
             PREF_DOH_GOOGLE -> builder.dohGoogle()
@@ -145,6 +157,13 @@ open /* SY <-- */ class NetworkHelper(
     }
 
     // KUN -->
+    /**
+     * Test seam: the shared client stack for [scope], including the routing hook (production
+     * callers only add their Cloudflare interceptor on top). Never used by production code.
+     */
+    internal fun buildScopedClientBuilder(scope: KunRouteScope): OkHttpClient.Builder =
+        clientBuilder(scope = scope, applyScope = true)
+
     /**
      * A fresh scoped client with the same stack as [client] (cookie jar, timeouts, cache,
      * interceptors, Cloudflare, DoH) for a caller that needs its own [scope] (e.g. [HttpSource]
@@ -406,3 +425,30 @@ open /* SY <-- */ class NetworkHelper(
         // KMK <--
     }
 }
+
+// KUN -->
+/**
+ * Headers whose values must never reach an HTTP debug log: the app's auth headers plus the proxy
+ * credentials the in-app VPN's loopback proxy adds on the 407 retry path (`Proxy-Authorization`)
+ * and the proxy's challenge (`Proxy-Authenticate`).
+ */
+internal val SENSITIVE_HTTP_LOG_HEADERS: List<String> = listOf(
+    "Authorization",
+    "Auth",
+    "Proxy-Authorization",
+    "Proxy-Authenticate",
+)
+
+/** Redacts every header in [SENSITIVE_HTTP_LOG_HEADERS] from an [HttpLoggingInterceptor]'s output. */
+internal fun HttpLoggingInterceptor.redactSensitiveLogHeaders() {
+    SENSITIVE_HTTP_LOG_HEADERS.forEach { redactHeader(it) }
+}
+
+/** The exact logging-interceptor configuration [NetworkHelper] installs when extra logging is on. */
+internal fun HttpLoggingInterceptor.configureForNetworkHelper(
+    redactSensitiveHeaders: Boolean,
+): HttpLoggingInterceptor = apply {
+    level = HttpLoggingInterceptor.Level.HEADERS
+    if (redactSensitiveHeaders) redactSensitiveLogHeaders()
+}
+// KUN <--

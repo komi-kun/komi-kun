@@ -96,6 +96,25 @@ object ConfigProcessor {
 
     private val dnsTokenRegex = Regex("[\\s,]+")
 
+    // --- Warning-token hygiene ------------------------------------------------------------
+    //
+    // Warnings are persisted in profile metadata (`pref_vpn_profiles`) and shown in the UI, so
+    // they must never echo arbitrary line content. A directive key / section name is only echoed
+    // when it is a short, lexically safe token; anything else becomes the fixed `redacted` token.
+    // The length cap keeps a base64 WireGuard key (a 32-byte key is ~43 base64 chars) from being
+    // echoed even though base64 uses the same alphanumeric charset as a directive name.
+    private const val REDACTED_WARNING_TOKEN = "redacted"
+    private const val MAX_SAFE_WARNING_TOKEN_LENGTH = 32
+    private val safeWarningTokenPattern = Regex("[A-Za-z0-9_.-]{1,64}")
+
+    /** Echo [raw] only when it is a short safe token; otherwise return the fixed redaction marker. */
+    private fun safeWarningToken(raw: String): String =
+        if (raw.length <= MAX_SAFE_WARNING_TOKEN_LENGTH && safeWarningTokenPattern.matches(raw)) {
+            raw
+        } else {
+            REDACTED_WARNING_TOKEN
+        }
+
     // --- Sanitize ----------------------------------------------------------------------
 
     fun sanitizeAndParse(rawText: String): SanitizedConfig {
@@ -119,7 +138,7 @@ object ConfigProcessor {
                     }
                     header.equals("Peer", ignoreCase = true) -> Section.PEER
                     else -> {
-                        warnings += "ignored_section:$header"
+                        warnings += "ignored_section:${safeWarningToken(header)}"
                         Section.UNKNOWN
                     }
                 }
@@ -129,21 +148,30 @@ object ConfigProcessor {
                 return@forEach
             }
 
-            val hasKeyValue = line.contains('=')
-            val key = if (hasKeyValue) line.substringBefore('=').trim() else ""
-            val lowerKey = key.lowercase()
+            // A key/value line needs a non-blank key AND a value containing a real (non-'=')
+            // character. A bare base64 key line (32-byte or truncated, ending in one or two '='
+            // padding chars) has only padding after its first '='; classifying it as key/value
+            // would echo the key prefix as the directive name. Such lines warn without content.
+            val equalsIndex = line.indexOf('=')
+            val key = if (equalsIndex > 0) line.substring(0, equalsIndex).trim() else ""
+            val value = if (equalsIndex >= 0) line.substring(equalsIndex + 1).trim() else ""
+            val hasKeyValue = key.isNotEmpty() &&
+                value.isNotEmpty() &&
+                value.any { it != '=' }
+            val lowerKey = if (hasKeyValue) key.lowercase() else ""
+            val safeKey = if (hasKeyValue) safeWarningToken(key) else "malformed"
 
             when {
                 lowerKey in wgQuickDirectives -> {
-                    warnings += "ignored_wg_quick:$key"
+                    warnings += "ignored_wg_quick:${safeWarningToken(key)}"
                     return@forEach
                 }
                 lowerKey in appListDirectives -> {
-                    warnings += "ignored_app_list:$key"
+                    warnings += "ignored_app_list:${safeWarningToken(key)}"
                     return@forEach
                 }
                 lowerKey == "reserved" || lowerKey == "disallowedips" -> {
-                    warnings += "ignored_unsupported:$key"
+                    warnings += "ignored_unsupported:${safeWarningToken(key)}"
                     return@forEach
                 }
             }
@@ -151,7 +179,7 @@ object ConfigProcessor {
             when (section) {
                 Section.INTERFACE -> {
                     if (lowerKey !in supportedInterfaceKeys) {
-                        warnings += "ignored_unsupported:$key"
+                        warnings += "ignored_unsupported:$safeKey"
                         return@forEach
                     }
                     if (lowerKey == "dns") warnDnsHostnames(line, warnings)
@@ -159,17 +187,17 @@ object ConfigProcessor {
                 }
                 Section.PEER -> {
                     if (lowerKey !in supportedPeerKeys) {
-                        warnings += "ignored_unsupported:$key"
+                        warnings += "ignored_unsupported:$safeKey"
                         return@forEach
                     }
                     keptLines += line
                 }
                 Section.UNKNOWN -> return@forEach // whole section already warned + dropped
                 null -> {
-                    // Content outside any section: the parser drops it silently; warn by key so
-                    // nothing disappears without a trace. Malformed lines warn WITHOUT their
-                    // content (a bare line can be anything, including key material).
-                    warnings += if (hasKeyValue) "ignored_unsupported:$key" else "ignored_unsupported:malformed"
+                    // Content outside any section: the parser drops it silently; warn without
+                    // any content (an unsectioned line can be key material, and a truncated
+                    // base64 key can look like a short safe token).
+                    warnings += "ignored_unsupported:malformed"
                     return@forEach
                 }
             }
@@ -194,7 +222,7 @@ object ConfigProcessor {
             }
             val host = peer.host
             if (host != null && !isNumericIp(host.removeSurrounding("[", "]"))) {
-                warnings += "hostname_endpoint:$host"
+                warnings += "hostname_endpoint:${safeWarningToken(host)}"
             }
         }
 
@@ -218,7 +246,7 @@ object ConfigProcessor {
         val value = line.substringAfter('=').trim()
         dnsTokenRegex.split(value).filter { it.isNotEmpty() }.forEach { token ->
             if (!isNumericIp(token)) {
-                warnings += "dns_hostname_as_search_domain:$token"
+                warnings += "dns_hostname_as_search_domain:${safeWarningToken(token)}"
             }
         }
     }

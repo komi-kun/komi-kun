@@ -11,6 +11,11 @@ import komikun.vpn.model.VpnFailure
 import komikun.vpn.model.VpnRouteException
 import okhttp3.Request
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.Sink
+import okio.Socket
+import okio.Source
+import okio.Timeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -18,6 +23,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 class KunTunnelLeaseInterceptorTest {
 
@@ -201,11 +208,14 @@ class KunTunnelLeaseInterceptorTest {
     }
 
     @Test
-    fun `101 upgrade releases the lease once and keeps the tracked handle`() {
+    fun `101 upgrade releases the lease once and keeps the tracked handle until the stream ends`() {
         val gateway = proxyGateway()
+        val socket = FakeUpgradeSocket()
         val chain = TestChain(
             initialRequest = request(),
-            onProceed = { req -> okResponse(req, code = 101, body = "upgraded") },
+            onProceed = { req ->
+                okResponse(req, code = 101, body = "upgraded").newBuilder().socket(socket).build()
+            },
         )
         val interceptor = KunTunnelLeaseInterceptor(scope, gateway, tokenAtConfig = 5L)
 
@@ -221,6 +231,106 @@ class KunTunnelLeaseInterceptorTest {
             KunRequestRouteTag(KunRouteAction.PROXY),
             chain.lastRequest!!.tag(KunRequestRouteTag::class.java),
         )
+
+        // The upgraded stream ending releases the tracked handle exactly once.
+        response.socket!!.source.close()
+        assertEquals(1, handle.closeCount)
+        assertTrue(handle.closed)
+        assertTrue(socket.sourceClosed.get())
+    }
+
+    @Test
+    fun `repeated 101 upgrades release their tracked handles so the registry does not grow`() {
+        val base = proxyGateway()
+        val tracking = TrackingGateway(base)
+        val interceptor = KunTunnelLeaseInterceptor(scope, tracking, tokenAtConfig = 5L)
+
+        repeat(100) {
+            val socket = FakeUpgradeSocket()
+            val chain = TestChain(
+                initialRequest = request(),
+                onProceed = { req -> okResponse(req, code = 101, body = "").newBuilder().socket(socket).build() },
+            )
+            val response = interceptor.intercept(chain)
+            assertEquals(101, response.code)
+            // End the upgraded stream (WebSocket teardown closes its sink/source).
+            response.socket!!.sink.close()
+        }
+
+        assertEquals(100, tracking.registrations)
+        assertEquals(0, tracking.liveHandles.size, "tracked handles leaked across 101 upgrades")
+        assertTrue(base.trackedHandles.all { it.closed && it.closeCount == 1 })
+    }
+
+    @Test
+    fun `retire still cancels an in-flight upgraded call and the stream end releases the handle`() {
+        val base = proxyGateway()
+        val tracking = TrackingGateway(base)
+        val interceptor = KunTunnelLeaseInterceptor(scope, tracking, tokenAtConfig = 5L)
+        val socket = FakeUpgradeSocket()
+        val chain = TestChain(
+            initialRequest = request(),
+            onProceed = { req -> okResponse(req, code = 101, body = "").newBuilder().socket(socket).build() },
+        )
+
+        val response = interceptor.intercept(chain)
+        val handle = tracking.liveHandles.single()
+        assertFalse(chain.call.isCanceled())
+
+        handle.retire()
+        assertTrue(chain.call.isCanceled(), "a tunnel retire must cancel the in-flight upgraded call")
+        assertEquals(0, handle.closeCount)
+
+        response.socket!!.cancel()
+        assertTrue(handle.closed)
+        assertEquals(1, handle.closeCount)
+        assertEquals(0, tracking.liveHandles.size)
+    }
+
+    private class TrackingGateway(
+        private val base: TestRoutingGateway,
+    ) : KunRoutingGateway by base {
+        val liveHandles: MutableList<TrackedTestHandle> = Collections.synchronizedList(mutableListOf())
+        var registrations: Int = 0
+
+        override fun registerTrackedHandle(generation: Long, cancel: () -> Unit): AutoCloseable {
+            val handle = base.registerTrackedHandle(generation, cancel) as TrackedTestHandle
+            liveHandles += handle
+            registrations++
+            return AutoCloseable {
+                handle.close()
+                liveHandles.remove(handle)
+            }
+        }
+    }
+
+    private class FakeUpgradeSocket : Socket {
+        val sourceClosed = AtomicBoolean(false)
+        val sinkClosed = AtomicBoolean(false)
+
+        override val source: Source = object : Source {
+            override fun read(sink: Buffer, byteCount: Long): Long = -1L
+
+            override fun timeout(): Timeout = Timeout.NONE
+
+            override fun close() {
+                sourceClosed.set(true)
+            }
+        }
+
+        override val sink: Sink = object : Sink {
+            override fun write(source: Buffer, byteCount: Long) = Unit
+
+            override fun flush() = Unit
+
+            override fun timeout(): Timeout = Timeout.NONE
+
+            override fun close() {
+                sinkClosed.set(true)
+            }
+        }
+
+        override fun cancel() = Unit
     }
 
     @Test
