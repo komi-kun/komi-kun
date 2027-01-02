@@ -273,6 +273,12 @@ class CloudflareInterceptor(
         // unsupported WebView engine or a missing endpoint throws here and the request fails —
         // it never falls back to a direct WebView load. The session stays held until the hidden
         // WebView is destroyed below (and is closed on timeout/cancel/exception paths too).
+        // Trade-off (see docs/design/vpn.md §2.1/§10): an opposite-route WebView cannot be mixed
+        // with the hidden challenge because ProxyController is process-wide. The session manager
+        // waits a bounded time for a short-lived opposite session (e.g. another hidden challenge
+        // or a closing screen) and then throws the typed WEBVIEW_BUSY IOException surfaced to the
+        // source request; it never silently changes the route or loads the challenge direct while
+        // a tunneled session is reported active.
         val routeSession = try {
             acquireWebViewRouteSession(originalRequest)
         } catch (e: Exception) {

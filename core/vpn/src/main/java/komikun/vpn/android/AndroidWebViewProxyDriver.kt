@@ -3,18 +3,15 @@ package komikun.vpn.android
 
 import android.content.Context
 import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
+import komikun.network.KunWebViewProxyController
+import komikun.network.KunWebViewProxyOwner
 import komikun.vpn.routing.WebViewProxyDriver
 import komikun.vpn.routing.WebViewProxyDriverException
 import komikun.vpn.tunnel.ProxyEndpointStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -26,10 +23,12 @@ import kotlin.coroutines.resumeWithException
  *   no implicit direct rules are configured).
  * - The rule is `http://<host>:<port>` (IPv6 literals bracketed). A device whose WebView rejects
  *   the scheme throws and the manager fails closed (`WEBVIEW_PROXY_FAILED`).
- * - Every callback waits on a dedicated single-thread daemon executor with a fresh generation
- *   token and a bounded timeout; stale callbacks from a timed-out/previous operation are ignored,
- *   and all platform exceptions are wrapped in [WebViewProxyDriverException] (the driver never
- *   sees or logs credentials).
+ * - Every set/clear goes through the shared process-wide coordinator
+ *   (`KunWebViewProxyController`), which serializes it with the upstream direct-flow alignment
+ *   proxy: a direct clear can never clear an active VPN relay override and a pending direct
+ *   clear completes before the VPN override is applied. Each request carries a bounded timeout;
+ *   failures/timeouts are wrapped in [WebViewProxyDriverException] (the driver never sees or
+ *   logs credentials).
  */
 class AndroidWebViewProxyDriver(
     @Suppress("UNUSED_PARAMETER") context: Context,
@@ -38,18 +37,16 @@ class AndroidWebViewProxyDriver(
 
     companion object {
         const val DEFAULT_CALLBACK_TIMEOUT_MS: Long = 5_000L
-        private const val THREAD_NAME = "komikun-webview-proxy"
     }
 
-    private val callbackGeneration = AtomicLong(0L)
     private val closed = AtomicBoolean(false)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, THREAD_NAME).apply { isDaemon = true }
-    }
+
+    @Volatile
+    private var appliedEndpoint: Pair<String, Int>? = null
 
     override fun isSupported(): Boolean =
         try {
-            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+            KunWebViewProxyController.isSupported()
         } catch (_: Throwable) {
             false
         }
@@ -75,44 +72,53 @@ class AndroidWebViewProxyDriver(
         } catch (e: Exception) {
             throw WebViewProxyDriverException("The WebView proxy override could not be configured", e)
         }
-        awaitCallback("The WebView proxy override was not applied") { callback ->
-            ProxyController.getInstance().setProxyOverride(config, executor, callback)
+        appliedEndpoint = null
+        awaitCoordinator("The WebView proxy override was not applied") { onResult ->
+            KunWebViewProxyController.requestSet(KunWebViewProxyOwner.VPN_RELAY, config, onResult)
         }
+        appliedEndpoint = host to port
     }
 
     override suspend fun clearProxy() {
         if (closed.get()) {
             throw WebViewProxyDriverException("The WebView proxy driver is closed")
         }
-        awaitCallback("The WebView proxy override was not cleared") { callback ->
-            ProxyController.getInstance().clearProxyOverride(executor, callback)
+        appliedEndpoint = null
+        awaitCoordinator("The WebView proxy override was not cleared") { onResult ->
+            KunWebViewProxyController.requestClear(KunWebViewProxyOwner.VPN_RELAY, onResult)
         }
     }
+
+    override fun isProxyActive(host: String, port: Int): Boolean =
+        appliedEndpoint == (host to port) &&
+            try {
+                KunWebViewProxyController.isOwnerActive(KunWebViewProxyOwner.VPN_RELAY)
+            } catch (_: Throwable) {
+                false
+            }
 
     override fun close() {
-        if (closed.compareAndSet(false, true)) {
-            runCatching { executor.shutdownNow() }
-        }
+        closed.set(true)
     }
 
-    private suspend fun awaitCallback(
+    private suspend fun awaitCoordinator(
         failureMessage: String,
-        start: (Runnable) -> Unit,
+        start: ((Throwable?) -> Unit) -> Unit,
     ) {
-        val token = callbackGeneration.incrementAndGet()
         val completed = try {
             withTimeoutOrNull(callbackTimeoutMillis) {
                 suspendCancellableCoroutine<Unit> { continuation ->
-                    val callback = Runnable {
-                        if (callbackGeneration.get() == token && continuation.isActive) {
-                            runCatching { continuation.resume(Unit) }
-                        }
-                    }
-                    try {
-                        start(callback)
-                    } catch (t: Throwable) {
+                    start { failure ->
                         if (continuation.isActive) {
-                            runCatching { continuation.resumeWithException(t) }
+                            if (failure == null) {
+                                runCatching { continuation.resume(Unit) }
+                            } else {
+                                runCatching {
+                                    continuation.resumeWithException(
+                                        WebViewProxyDriverException(failureMessage, failure),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

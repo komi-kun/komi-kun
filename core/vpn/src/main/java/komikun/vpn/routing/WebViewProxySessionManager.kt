@@ -11,10 +11,8 @@ import komikun.vpn.model.VpnFailure
 import komikun.vpn.tunnel.ProxyEndpoint
 import komikun.vpn.tunnel.ProxyEndpointStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,6 +25,13 @@ interface WebViewProxyDriver {
     suspend fun setProxy(host: String, port: Int)
 
     suspend fun clearProxy()
+
+    /**
+     * Whether the platform override is currently installed for `[host]:[port]`, i.e. the VPN
+     * driver's last set is still what the shared coordinator (and therefore `ProxyController`)
+     * actually has applied. Used to verify/re-apply instead of trusting a cached boolean.
+     */
+    fun isProxyActive(host: String, port: Int): Boolean = false
 
     fun close() {}
 }
@@ -59,6 +64,14 @@ class WebViewProxyDriverException(
     cause: Throwable? = null,
 ) : Exception(message, cause)
 
+/**
+ * Global WebView proxy mode state, exposed for activation retry/reconcile callers:
+ * [INACTIVE] = deactivated (direct mode), [ACTIVE] = relay bound and override applied,
+ * [FAILED] = activation failed / uncertain (fail-closed until a later successful apply, or a
+ * confirmed clear when deactivating/direct).
+ */
+enum class WebViewGlobalModeStatus { INACTIVE, ACTIVE, FAILED }
+
 /** Pure seam the WebView session manager consults for routes/endpoint/lease. */
 interface WebViewTunnelDeps {
     fun route(sourceId: Long?): KunRouteInfo
@@ -71,37 +84,53 @@ interface WebViewTunnelDeps {
 }
 
 /**
- * Pure Option-C WebView session manager: stock WebView + androidx `PROXY_OVERRIDE` pointed at the
- * app-owned loopback HTTP relay ([WebViewProxyRelay]), which injects the tunnel HTTP proxy
+ * Pure global-only WebView session manager: stock WebView + androidx `PROXY_OVERRIDE` pointed at
+ * the app-owned loopback HTTP relay ([WebViewProxyRelay]), which injects the tunnel HTTP proxy
  * credentials — no WebView fork, no unauthenticated SOCKS listener.
  *
- * Lifecycle:
- * - DIRECT route: no proxy override, no tunnel lease, no relay; multiple direct sessions are
- *   allowed. A direct session conflicts (`WEBVIEW_BUSY`) with active proxy sessions, and a
- *   direct acquire waits for / drives a pending override clear (failing closed
- *   `WEBVIEW_PROXY_FAILED` when the clear cannot be confirmed).
- * - PROXY route: requires driver support, a current loopback HTTP endpoint and an up tunnel;
- *   acquires a session lease first, then starts the relay (if not running) and applies the
- *   override to the relay's real bound endpoint when it is the first proxy session, the
- *   endpoint's port generation changed, the override is not active or the relay was stopped.
- *   The relay is kept running while any proxy session is open and stopped synchronously when
- *   the last proxy session closes or the tunnel stops/fails ([onTunnelStopped]); a failed,
- *   timed-out or cancelled apply/clear also stops the relay and fails closed.
- * - FAIL route: throws the route's failure without touching the driver, relay or acquiring a lease.
+ * Why global-only: AndroidX WebKit's process-wide `ProxyController` override is global and extensions create plain
+ * `WebView(context)` instances the app cannot gate. While the feature is enabled and the global
+ * WebView tunneling setting is on, **all** WebViews in the process (app screens, login screens,
+ * the hidden Cloudflare challenge and extension-created WebViews) share the same global route.
+ * Per-source `DIRECT` is OkHttp-only for WebViews.
  *
- * Concurrency: [operationLock] serializes every driver operation and the session transitions that
- * drive it, including [close]; [close] marks the manager closed and waits for any in-flight
- * acquire/cleanup before tearing down, so a resumed acquire fails closed and cleans up its lease.
- * Session [KunWebViewSession.close] is synchronous: it only removes the session and stops the
- * relay under [stateLock] before scheduling cleanup, and the relay's stop closes its listener and
- * sockets without joining threads, so it never blocks. A pending cleanup job is awaited by every
- * new acquire before any relay start or driver call (and a cleanup that loses a race with a newly
- * created session checks state under the operation lock and becomes a no-op), so a new acquire can
- * never start a relay before prior cleanup/clear completes. A proxy session is registered under
- * the same [stateLock] block that decides whether the override needs applying, so a last-session
- * close racing an acquire can never stop the new session's relay. A monotonic
- * `appliedPortGeneration` re-applies the override after a port rotation; stale sessions turn
- * invalid.
+ * Lifecycle:
+ * - **Global mode** ([setGlobalMode]): while active (after a successful apply), the relay is
+ *   bound and the process-wide override is installed once for the WHOLE enabled period and kept
+ *   stable until global mode is deactivated. Before the tunnel is UP / with no active profile /
+ *   while the tunnel is down the relay stays bound and fails closed (502; no direct fallback, no
+ *   implicit direct rule, never a dead port another local app could claim). Tunnel stop does not
+ *   stop the relay or clear the override; only deactivation (feature off or WebView tunneling
+ *   off) clears the override (confirming the clear) and stops the relay. Apply/clear failure
+ *   stays fail-closed: a failed apply records the uncertain override state and marks direct
+ *   unsafe until a confirmed clear; the manager reports `FAILED` via [globalModeStatus] so the
+ *   host can retry activation with bounded backoff while the feature stays enabled.
+ * - **App WebView sessions** ([acquire]): still acquire a `WEBVIEW` session lease (keeps the
+ *   tunnel alive / starts it on demand for app WebViews), validate against the global route,
+ *   tunnel UP for the active profile and global override readiness, and release only that lease
+ *   on close. Closing the last app session never stops the global relay or clears the override.
+ * - **Extension WebViews** cannot be gated and hold no session/lease: they simply follow the
+ *   already-installed global override. While the tunnel is down they fail closed through the
+ *   bound relay's 502 (they never start the tunnel); retry becomes possible after an explicit
+ *   connect or an on-demand app request brings the tunnel UP.
+ * - **Direct mode** (global mode inactive: feature off or WebView tunneling off): the legacy
+ *   direct path works. A direct session is only opened when the VPN override is confirmed
+ *   cleared; if the override state is active/uncertain the manager drives a bounded clear first
+ *   (failing closed `WEBVIEW_PROXY_FAILED` when it cannot be confirmed). Multiple direct sessions
+ *   are allowed. The manager never clears the upstream direct-align owner's override (the shared
+ *   coordinator owns that precedence).
+ * - **FAIL route**: throws the route's failure without touching driver/relay/lease.
+ * - **Opposite-route conflicts** only exist while transitioning between global inactive (direct
+ *   WebViews) and global active (proxy): a bounded [busyWaitMillis] wait then typed
+ *   `WEBVIEW_BUSY`; the route is never silently changed.
+ *
+ * Concurrency: [operationLock] serializes every driver operation, global-mode transition and
+ * session transition, including [close]; [close] marks the manager closed and tears down under
+ * the lock. Session [KunWebViewSession.close] is synchronous: it only removes the session (and
+ * closes its lease) under [stateLock], so it never blocks. A global-mode activation or acquire
+ * waits behind any in-flight apply/clear, so no WebView is created/loaded while the override is
+ * still pending. A monotonic captured endpoint port generation invalidates stale proxy sessions
+ * when the tunnel endpoint rotates (the relay itself stays bound on the same port).
  */
 class WebViewProxySessionManager(
     private val driver: WebViewProxyDriver,
@@ -109,88 +138,76 @@ class WebViewProxySessionManager(
     private val relay: WebViewProxyRelay,
     private val appScope: CoroutineScope,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    private val busyWaitMillis: Long = DEFAULT_BUSY_WAIT_MS,
 ) {
 
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = 5_000L
+        const val DEFAULT_BUSY_WAIT_MS: Long = 2_000L
     }
 
     private val stateLock = Any()
     private val operationLock = Mutex()
+    private var sessionChangeSignal = CompletableDeferred<Unit>()
 
     private val proxySessions = mutableSetOf<ProxySession>()
     private val directSessions = mutableSetOf<DirectSession>()
 
+    private var globalState: WebViewGlobalModeStatus = WebViewGlobalModeStatus.INACTIVE
     private var overrideActive: Boolean = false
     private var overrideClearFailed: Boolean = false
-    private var appliedPortGeneration: Long? = null
     private var relayEndpoint: WebViewRelayEndpoint? = null
-    private var pendingCleanupJob: Job? = null
     private val closed = AtomicBoolean(false)
 
+    /** Current global proxy-mode state (for retry/reconcile callers, e.g. activation retry). */
+    val globalModeStatus: WebViewGlobalModeStatus
+        get() = synchronized(stateLock) { globalState }
+
+    // `appScope` is kept for API compatibility with callers/tests; session cleanup no longer
+    // schedules asynchronous work (closing an app session never tears down the global relay).
+    @Suppress("unused")
+    private val unusedScope = appScope
+
     /**
-     * Opens a WebView session for [sourceId] (null = the app-wide WebView route).
-     * Fails closed ([KunRouteException]) for FAIL routes, busy conflicts, unsupported engines,
-     * missing endpoints and driver apply/clear failures. Acquiring a PROXY session holds a
-     * session lease until [KunWebViewSession.close].
+     * Activates/deactivates global WebView routing. While active the process-wide override is
+     * applied to the bound loopback relay and stays installed for the whole enabled period
+     * (including while the tunnel is down / no profile is active, where the relay fails closed).
+     * Enabling returns only after the relay is bound and the override applied (or records a
+     * fail-closed state on unsupported/apply failure); disabling confirms the clear and stops the
+     * relay (a failed clear keeps direct WebViews blocked until a later confirmed clear).
      */
-    suspend fun acquire(sourceId: Long?): KunWebViewSession {
-        while (true) {
-            if (closed.get()) throw closedFailure()
-            val pending = synchronized(stateLock) { pendingCleanupJob }
-            if (pending != null) {
-                try {
-                    pending.join()
-                } catch (e: CancellationException) {
-                    throw e
-                }
-                continue
+    suspend fun setGlobalMode(active: Boolean) {
+        operationLock.withLock {
+            if (closed.get()) return
+            if (active) {
+                ensureGlobalModeActiveLocked()
+            } else {
+                deactivateGlobalModeLocked()
             }
-            val acquired = operationLock.withLock {
-                if (closed.get()) throw closedFailure()
-                val stillPending = synchronized(stateLock) { pendingCleanupJob }
-                if (stillPending != null) {
-                    null
-                } else {
-                    Acquired(acquireLocked(sourceId))
-                }
-            }
-            if (acquired != null) return acquired.session
         }
     }
 
-    /** Clears the override (when no proxy session is open) and stops the relay. Idempotent; does not close the driver (call [closeDriver]). */
+    /**
+     * Opens a WebView session for [sourceId] (null = the app-wide WebView route; the route itself
+     * is global and ignores the source). Fails closed ([KunRouteException]) for FAIL routes, busy
+     * conflicts, unsupported engines, missing endpoints and driver apply/clear failures. Acquiring
+     * a PROXY session holds a session lease until [KunWebViewSession.close]; closing it never
+     * stops the global relay or clears the override.
+     */
+    suspend fun acquire(sourceId: Long?): KunWebViewSession = operationLock.withLock {
+        if (closed.get()) throw closedFailure()
+        acquireLocked(sourceId)
+    }
+
+    /** Clears the override (confirmed where possible) and stops the relay. Idempotent; does not close the driver (call [closeDriver]). */
     suspend fun close() {
         if (!closed.compareAndSet(false, true)) return
-        try {
-            // Synchronize with any in-flight acquire/cleanup: once this lock is held no acquire
-            // can be mid-apply or register a session, and `closed` makes any queued/resumed
-            // acquire fail and clean up its lease/relay/override.
-            operationLock.withLock {
-                val proxies = synchronized(stateLock) { proxySessions.toList() }
-                val directs = synchronized(stateLock) { directSessions.toList() }
-                synchronized(stateLock) { stopRelayLocked() }
-                proxies.forEach { it.close() }
-                directs.forEach { it.close() }
-            }
-            while (true) {
-                val pending = synchronized(stateLock) { pendingCleanupJob } ?: break
-                try {
-                    pending.join()
-                } catch (e: CancellationException) {
-                    throw e
-                }
-            }
-            val stillNeedsClear = synchronized(stateLock) {
-                proxySessions.isEmpty() && (overrideActive || overrideClearFailed)
-            }
-            if (stillNeedsClear) {
-                operationLock.withLock {
-                    synchronized(stateLock) { stopRelayLocked() }
-                    clearOverrideLocked()
-                }
-            }
-        } finally {
+        operationLock.withLock {
+            val proxies = synchronized(stateLock) { proxySessions.toList() }
+            val directs = synchronized(stateLock) { directSessions.toList() }
+            proxies.forEach { it.close() }
+            directs.forEach { it.close() }
+            deactivateGlobalModeLocked()
             synchronized(stateLock) { stopRelayLocked() }
         }
     }
@@ -199,22 +216,7 @@ class WebViewProxySessionManager(
         runCatching { driver.close() }
     }
 
-    /**
-     * Tunnel stop/failure hook: stops the relay immediately (fail closed) so no active WebView
-     * stream can keep using a dead tunnel, and forces the next proxy acquire to restart the
-     * relay/re-apply the override. Re-checks the current tunnel state under [stateLock] so a
-     * stale callback can never stop a relay that a fresh UP tunnel just started. Idempotent and
-     * non-suspending.
-     */
-    fun onTunnelStopped() {
-        synchronized(stateLock) {
-            if (!safeTunnelUp()) stopRelayLocked()
-        }
-    }
-
     // --- Internals ----------------------------------------------------------------------
-
-    private class Acquired(val session: KunWebViewSession)
 
     private suspend fun acquireLocked(sourceId: Long?): KunWebViewSession {
         val route = deps.route(sourceId)
@@ -225,15 +227,152 @@ class WebViewProxySessionManager(
         }
     }
 
+    /**
+     * Ensures global mode is active: the relay is bound on one stable loopback port and the
+     * process-wide override is applied/verified against it. Records a fail-closed state on any
+     * failure and returns false (the caller fails closed). Never requires the tunnel to be up —
+     * the relay itself returns 502 while the tunnel is unavailable.
+     */
+    private suspend fun ensureGlobalModeActiveLocked(): Boolean {
+        if (!safeIsSupported()) {
+            synchronized(stateLock) {
+                // The platform override may have been installed by a previous activation: never
+                // erase that uncertainty (an unconfirmed clear keeps direct WebViews blocked).
+                val hadOverride = overrideMayExistLocked()
+                stopRelayLocked()
+                overrideActive = false
+                overrideClearFailed = hadOverride
+                globalState = WebViewGlobalModeStatus.FAILED
+            }
+            return false
+        }
+        val current = synchronized(stateLock) {
+            if (globalState == WebViewGlobalModeStatus.ACTIVE && overrideActive && relayEndpoint != null) {
+                relayEndpoint
+            } else {
+                null
+            }
+        }
+        if (current != null && driverIsActive(current)) {
+            return true
+        }
+        val started = synchronized(stateLock) {
+            val hadOverride = overrideMayExistLocked()
+            val bound = try {
+                relay.endpoint ?: relay.start()
+            } catch (_: Throwable) {
+                null
+            }
+            if (bound == null || !isValidRelayEndpoint(bound)) {
+                stopRelayLocked()
+                overrideActive = false
+                // Preserve a prior active/uncertain override: only a confirmed clear resolves it.
+                overrideClearFailed = hadOverride
+                globalState = WebViewGlobalModeStatus.FAILED
+                null
+            } else {
+                relayEndpoint = bound
+                bound
+            }
+        }
+        if (started == null) return false
+        return applyGlobalOverrideLocked(started)
+    }
+
+    /**
+     * True when a platform override may currently be installed (or its clear is unconfirmed).
+     * Computed before any state mutation so a failure path can never drop the clear-required
+     * state without a confirmed clear.
+     */
+    private fun overrideMayExistLocked(): Boolean =
+        overrideActive ||
+            overrideClearFailed ||
+            relayEndpoint != null ||
+            globalState == WebViewGlobalModeStatus.ACTIVE
+
+    private suspend fun applyGlobalOverrideLocked(endpoint: WebViewRelayEndpoint): Boolean {
+        val ok = try {
+            val completed = withTimeoutOrNull(timeoutMillis) {
+                driver.setProxy(endpoint.host, endpoint.port)
+                true
+            }
+            completed == true
+        } catch (e: CancellationException) {
+            // Cancelled mid-apply: stop the relay and record the conservative clear-required
+            // state before propagating cancellation.
+            synchronized(stateLock) {
+                stopRelayLocked()
+                overrideActive = false
+                overrideClearFailed = true
+                globalState = WebViewGlobalModeStatus.FAILED
+            }
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        return synchronized(stateLock) {
+            if (ok && relayEndpoint == endpoint) {
+                overrideActive = true
+                overrideClearFailed = false
+                globalState = WebViewGlobalModeStatus.ACTIVE
+                true
+            } else {
+                // Apply failed, timed out, was cancelled or the relay moved underneath: stop the
+                // relay and require a confirmed clear before any direct session can open.
+                stopRelayLocked()
+                overrideActive = false
+                overrideClearFailed = true
+                globalState = WebViewGlobalModeStatus.FAILED
+                false
+            }
+        }
+    }
+
+    /**
+     * Deactivates global mode. When any platform override may exist (active, uncertain or
+     * clear-required, including a prior FAILED state reached from an active override) a
+     * confirmed clear is required: the state only becomes INACTIVE after that clear succeeds;
+     * otherwise it stays FAILED with the uncertain flags set so direct sessions remain blocked.
+     * Returns true only when the override is confirmed cleared (or none could exist).
+     */
+    private suspend fun deactivateGlobalModeLocked(): Boolean {
+        val hadOverride = synchronized(stateLock) { overrideMayExistLocked() }
+        if (hadOverride) {
+            // clearOverrideLocked stops the relay and records a conservative still-blocking state
+            // when the clear cannot be confirmed.
+            val cleared = clearOverrideLocked()
+            synchronized(stateLock) {
+                globalState = if (cleared) {
+                    WebViewGlobalModeStatus.INACTIVE
+                } else {
+                    WebViewGlobalModeStatus.FAILED
+                }
+            }
+            return cleared
+        }
+        synchronized(stateLock) {
+            stopRelayLocked()
+            globalState = WebViewGlobalModeStatus.INACTIVE
+        }
+        return true
+    }
+
     private suspend fun acquireDirectLocked(sourceId: Long?): KunWebViewSession {
-        if (synchronized(stateLock) { proxySessions.isNotEmpty() }) {
+        if (!awaitOppositeSessionsLocked { proxySessions.isNotEmpty() }) {
             throw KunRouteException(
                 "Close the tunneled WebView before opening a direct one",
                 VpnFailure.WEBVIEW_BUSY.name,
             )
         }
+        // A wait (or a clear) suspends: verify the route still wants DIRECT before opening.
+        val routeNow = deps.route(sourceId)
+        if (routeNow.action != KunRouteAction.DIRECT) throw failureFor(routeNow)
         val needsClear = synchronized(stateLock) {
-            overrideActive || overrideClearFailed || relayEndpoint != null
+            overrideActive ||
+                overrideClearFailed ||
+                relayEndpoint != null ||
+                globalState == WebViewGlobalModeStatus.ACTIVE ||
+                globalState == WebViewGlobalModeStatus.FAILED
         }
         if (needsClear) {
             if (!clearOverrideLocked()) {
@@ -242,9 +381,14 @@ class WebViewProxySessionManager(
                     VpnFailure.WEBVIEW_PROXY_FAILED.name,
                 )
             }
+            synchronized(stateLock) {
+                if (!overrideActive && !overrideClearFailed && relayEndpoint == null) {
+                    globalState = WebViewGlobalModeStatus.INACTIVE
+                }
+            }
             // A clear suspends: verify the route still wants DIRECT before opening the session.
-            val routeNow = deps.route(sourceId)
-            if (routeNow.action != KunRouteAction.DIRECT) throw failureFor(routeNow)
+            val routeAfterClear = deps.route(sourceId)
+            if (routeAfterClear.action != KunRouteAction.DIRECT) throw failureFor(routeAfterClear)
         }
         val session = DirectSession(sourceId)
         val accepted = synchronized(stateLock) {
@@ -266,7 +410,7 @@ class WebViewProxySessionManager(
                 VpnFailure.WEBVIEW_PROXY_UNAVAILABLE.name,
             )
         }
-        if (synchronized(stateLock) { directSessions.isNotEmpty() }) {
+        if (!awaitOppositeSessionsLocked { directSessions.isNotEmpty() }) {
             throw KunRouteException(
                 "Close the direct WebView before opening a tunneled one",
                 VpnFailure.WEBVIEW_BUSY.name,
@@ -312,32 +456,21 @@ class WebViewProxySessionManager(
                     VpnFailure.WEBVIEW_PROXY_UNAVAILABLE.name,
                 )
             }
-            val session = ProxySession(sourceId, lease, endpoint.portGeneration)
-            val needsApply = synchronized(stateLock) {
-                if (closed.get()) throw closedFailure()
-                val needs = proxySessions.isEmpty() ||
-                    !overrideActive ||
-                    appliedPortGeneration != endpoint.portGeneration ||
-                    relayEndpoint == null
-                // Register the session under the same lock that computes `needsApply`, so a
-                // concurrent last-session close never observes an empty set while this acquire is
-                // starting the relay and applying the override.
-                proxySessions += session
-                reservedSession = session
-                needs
-            }
-            if (needsApply && !applyOverrideLocked(endpoint)) {
+            // The global override/relay must be installed and confirmed before any WebView can be
+            // created or loaded; this also waits for a pending startup/runtime apply.
+            if (!ensureGlobalModeActiveLocked()) {
                 throw KunRouteException(
                     "The WebView proxy override could not be applied",
                     VpnFailure.WEBVIEW_PROXY_FAILED.name,
                 )
             }
+            val session = ProxySession(sourceId, lease, endpoint.portGeneration)
             val accepted = synchronized(stateLock) {
                 if (closed.get()) {
-                    proxySessions.remove(session)
-                    reservedSession = null
                     false
                 } else {
+                    proxySessions += session
+                    reservedSession = session
                     true
                 }
             }
@@ -355,84 +488,12 @@ class WebViewProxySessionManager(
         }
     }
 
-    private suspend fun applyOverrideLocked(endpoint: ProxyEndpoint): Boolean {
-        val relayTarget = synchronized(stateLock) {
-            val current = deps.endpoint()
-            val usable = safeTunnelUp() &&
-                current != null &&
-                isValidEndpoint(current) &&
-                current.portGeneration == endpoint.portGeneration
-            if (!usable) {
-                val hadOverride = overrideActive || overrideClearFailed
-                stopRelayLocked()
-                overrideActive = false
-                overrideClearFailed = hadOverride
-                appliedPortGeneration = null
-                return@synchronized null
-            }
-            val started = try {
-                relay.endpoint ?: relay.start()
-            } catch (_: Throwable) {
-                null
-            }
-            if (started == null || !isValidRelayEndpoint(started)) {
-                val hadOverride = overrideActive || overrideClearFailed
-                stopRelayLocked()
-                overrideActive = false
-                overrideClearFailed = hadOverride
-                appliedPortGeneration = null
-                null
-            } else {
-                relayEndpoint = started
-                started
-            }
-        }
-        if (relayTarget == null) return false
-
-        val ok = try {
-            val completed = withTimeoutOrNull(timeoutMillis) {
-                driver.setProxy(relayTarget.host, relayTarget.port)
-                true
-            }
-            completed == true
-        } catch (e: CancellationException) {
-            // Cancelled mid-apply: stop the relay and record the conservative clear-required
-            // state before propagating cancellation.
-            synchronized(stateLock) {
-                stopRelayLocked()
-                overrideActive = false
-                overrideClearFailed = true
-                appliedPortGeneration = null
-            }
-            throw e
-        } catch (_: Throwable) {
-            false
-        }
-        return synchronized(stateLock) {
-            if (ok && relayEndpoint == relayTarget && safeTunnelUp()) {
-                overrideActive = true
-                overrideClearFailed = false
-                appliedPortGeneration = endpoint.portGeneration
-                true
-            } else {
-                // Apply failed, timed out, was cancelled or the tunnel/relay moved underneath:
-                // stop the relay and require a confirmed clear before any direct session opens.
-                stopRelayLocked()
-                overrideActive = false
-                overrideClearFailed = true
-                appliedPortGeneration = null
-                false
-            }
-        }
-    }
-
     private suspend fun clearOverrideLocked(): Boolean {
         if (!safeIsSupported()) {
             synchronized(stateLock) {
                 stopRelayLocked()
                 overrideActive = true
                 overrideClearFailed = true
-                appliedPortGeneration = null
             }
             return false
         }
@@ -449,7 +510,6 @@ class WebViewProxySessionManager(
                 stopRelayLocked()
                 overrideActive = true
                 overrideClearFailed = true
-                appliedPortGeneration = null
             }
             throw e
         } catch (_: Throwable) {
@@ -460,42 +520,12 @@ class WebViewProxySessionManager(
             if (ok) {
                 overrideActive = false
                 overrideClearFailed = false
-                appliedPortGeneration = null
             } else {
                 overrideActive = true
                 overrideClearFailed = true
-                appliedPortGeneration = null
             }
         }
         return ok
-    }
-
-    private suspend fun runCleanup() {
-        operationLock.withLock {
-            val needsClear = synchronized(stateLock) {
-                proxySessions.isEmpty() && (overrideActive || overrideClearFailed)
-            }
-            if (needsClear) {
-                clearOverrideLocked()
-            } else {
-                synchronized(stateLock) {
-                    // Only stop the relay when no proxy session owns it: a concurrent acquire may
-                    // have started a fresh relay after this cleanup was scheduled.
-                    if (proxySessions.isEmpty()) stopRelayLocked()
-                }
-            }
-        }
-    }
-
-    private fun scheduleCleanupLocked(): Job {
-        val job = appScope.launch(start = CoroutineStart.LAZY) { runCleanup() }
-        job.invokeOnCompletion {
-            synchronized(stateLock) {
-                if (pendingCleanupJob === job) pendingCleanupJob = null
-            }
-        }
-        pendingCleanupJob = job
-        return job
     }
 
     private fun closedFailure(): KunRouteException =
@@ -503,6 +533,70 @@ class WebViewProxySessionManager(
             "The WebView proxy session manager is closed",
             VpnFailure.WEBVIEW_PROXY_FAILED.name,
         )
+
+    /**
+     * Waits a bounded [busyWaitMillis] for a short-lived opposite-route session (a hidden
+     * Cloudflare challenge or a screen that is closing) to end. Returns true once
+     * [oppositeExists] is false, or false when the bound expires and the opposite session is
+     * still open — the caller then fails closed with `WEBVIEW_BUSY`; the route is never silently
+     * changed. Uses the session change signal (no polling) and re-checks under [stateLock].
+     */
+    private suspend fun awaitOppositeSessionsLocked(oppositeExists: () -> Boolean): Boolean {
+        if (!synchronized(stateLock) { oppositeExists() }) return true
+        if (busyWaitMillis <= 0L) return false
+        val cleared = withTimeoutOrNull(busyWaitMillis) {
+            var done = false
+            while (!done) {
+                val signal = synchronized(stateLock) {
+                    if (!oppositeExists()) {
+                        done = true
+                        null
+                    } else {
+                        sessionChangeSignal
+                    }
+                }
+                if (signal != null) signal.await()
+            }
+            true
+        }
+        return cleared ?: !synchronized(stateLock) { oppositeExists() }
+    }
+
+    private fun signalSessionChangeLocked() {
+        sessionChangeSignal.complete(Unit)
+        sessionChangeSignal = CompletableDeferred()
+    }
+
+    /** True while global mode is active with the relay bound and the driver still has the override. */
+    private fun globalProxyReady(): Boolean {
+        val endpoint = synchronized(stateLock) {
+            if (globalState == WebViewGlobalModeStatus.ACTIVE && overrideActive && relayEndpoint != null) {
+                relayEndpoint
+            } else {
+                null
+            }
+        } ?: return false
+        return driverIsActive(endpoint)
+    }
+
+    /**
+     * True only when the VPN override is confirmed cleared and global mode is inactive. Any
+     * uncertain/failed state (a failed or unconfirmed clear, an active/uncertain override or a
+     * non-INACTIVE global state) keeps direct sessions blocked.
+     */
+    private fun directRouteSafe(): Boolean = synchronized(stateLock) {
+        !overrideActive &&
+            !overrideClearFailed &&
+            relayEndpoint == null &&
+            globalState == WebViewGlobalModeStatus.INACTIVE
+    }
+
+    private fun driverIsActive(endpoint: WebViewRelayEndpoint): Boolean =
+        try {
+            driver.isProxyActive(endpoint.host, endpoint.port)
+        } catch (_: Throwable) {
+            false
+        }
 
     private fun safeIsSupported(): Boolean =
         try {
@@ -559,23 +653,18 @@ class WebViewProxySessionManager(
                 !closed.get() &&
                     runCatching { deps.route(sourceId).action == KunRouteAction.PROXY }.getOrDefault(false) &&
                     runCatching { deps.endpoint()?.portGeneration == capturedPortGeneration }.getOrDefault(false) &&
-                    runCatching { deps.isTunnelUpForActiveProfile() }.getOrDefault(false)
+                    runCatching { deps.isTunnelUpForActiveProfile() }.getOrDefault(false) &&
+                    globalProxyReady()
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            var cleanupJob: Job? = null
+            // Closing an app session releases only its lease and session registration; the global
+            // relay and process-wide override stay installed for the whole enabled period.
             synchronized(stateLock) {
                 proxySessions.remove(this)
-                if (proxySessions.isEmpty()) {
-                    // Close the relay synchronously as soon as the last tunneled session ends,
-                    // and register the pending cleanup under the same lock so a concurrent
-                    // acquire cannot start a new relay before the override clear completes.
-                    stopRelayLocked()
-                    cleanupJob = scheduleCleanupLocked()
-                }
+                signalSessionChangeLocked()
             }
             runCatching { lease.close() }
-            cleanupJob?.start()
         }
     }
 
@@ -590,11 +679,15 @@ class WebViewProxySessionManager(
         override val isValid: Boolean
             get() =
                 !closed.get() &&
-                    runCatching { deps.route(sourceId).action == KunRouteAction.DIRECT }.getOrDefault(false)
+                    runCatching { deps.route(sourceId).action == KunRouteAction.DIRECT }.getOrDefault(false) &&
+                    directRouteSafe()
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            synchronized(stateLock) { directSessions.remove(this) }
+            synchronized(stateLock) {
+                directSessions.remove(this)
+                signalSessionChangeLocked()
+            }
         }
     }
 }

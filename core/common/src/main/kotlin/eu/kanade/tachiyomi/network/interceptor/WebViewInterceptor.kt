@@ -99,6 +99,13 @@ abstract class WebViewInterceptor(
      * Runs on the intercepting OkHttp thread (the session acquisition is suspend, bridged here
      * with [runBlocking]); it must never be called on the main thread. The caller must keep the
      * returned session open until the hidden WebView is destroyed.
+     *
+     * Opposite-route conflicts (a hidden challenge needing the proxy while a direct WebView is
+     * open, or needing direct while a tunneled WebView is open) are not a silent route change:
+     * the session manager waits a bounded time for a short-lived opposite session to close and
+     * otherwise throws a typed `WEBVIEW_BUSY` [KunRouteException] (an IOException), which the
+     * Cloudflare interceptor surfaces to the source request. An open opposite WebView makes the
+     * hidden challenge fail closed rather than loading through the wrong route.
      */
     protected fun acquireWebViewRouteSession(request: Request): KunWebViewSession {
         val tag = request.tag(KunRequestRouteTag::class.java)

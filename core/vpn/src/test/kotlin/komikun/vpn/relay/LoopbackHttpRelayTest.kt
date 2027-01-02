@@ -28,6 +28,7 @@ import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -1269,5 +1270,432 @@ class LoopbackHttpRelayTest {
         } finally {
             relay.stop()
         }
+    }
+
+    @Test
+    fun `stop returns promptly without waiting for a stalled accept thread and clears the endpoint`() {
+        val relay = newRelay(endpointProvider = { null })
+        val hookEntered = CountDownLatch(1)
+        val releaseHook = CountDownLatch(1)
+        relay.acceptLoopTestHook = {
+            hookEntered.countDown()
+            releaseHook.await(5, TimeUnit.SECONDS)
+        }
+        val endpoint = relay.start()
+        try {
+            assertTrue(hookEntered.await(2, TimeUnit.SECONDS), "accept loop did not start")
+            val began = System.nanoTime()
+            relay.stop()
+            val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+            assertNull(relay.endpoint)
+            assertTrue(
+                elapsedMillis < 250,
+                "stop() must not join a stalled accept thread (took ${elapsedMillis}ms)",
+            )
+            // The NIO channel close already closed the listening fd synchronously.
+            assertThrows(IOException::class.java, {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", endpoint.port), 500) }
+            }, "the listener must be closed as soon as stop() returns")
+            relay.stop() // idempotent while the accept thread is still stalled
+        } finally {
+            releaseHook.countDown()
+            relay.stop()
+        }
+    }
+
+    @Test
+    fun `concurrent stop calls are idempotent and close active connections once`() {
+        val proxy = startAuthenticatedProxy(expectedAuth = { expectedBasic() }) { _, input, output, _ ->
+            echoAfterHead(input, output)
+        }
+        val relay = newRelay(endpointProvider = { endpoint(proxy.port) })
+        val relayEndpoint = relay.start()
+        val client = RawClient(relayEndpoint.port)
+        try {
+            client.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            assertEquals("HTTP/1.1 200 Connection Established", client.readHead().firstLine)
+            client.send("ping")
+            assertEquals("ping", String(client.readExactly(4), Charsets.ISO_8859_1))
+
+            val go = CountDownLatch(1)
+            val errors = Collections.synchronizedList(mutableListOf<Throwable>())
+            val stoppers = List(8) { index ->
+                Thread({
+                    go.await(2, TimeUnit.SECONDS)
+                    try {
+                        relay.stop()
+                    } catch (t: Throwable) {
+                        errors += t
+                    }
+                }, "relay-stop-$index").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            val began = System.nanoTime()
+            go.countDown()
+            stoppers.forEach { it.join(2_000) }
+            val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+            assertTrue(errors.isEmpty(), "concurrent stop calls threw: $errors")
+            assertTrue(elapsedMillis < 1_000, "concurrent stop calls stalled for ${elapsedMillis}ms")
+            assertNull(relay.endpoint)
+            assertThrows(IOException::class.java, {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", relayEndpoint.port), 500) }
+            })
+            client.socket.soTimeout = 1_000
+            val afterStop = try {
+                client.input.read()
+            } catch (_: IOException) {
+                -1
+            }
+            assertEquals(-1, afterStop, "the active connection must be closed after concurrent stop")
+        } finally {
+            client.close()
+            relay.stop()
+            proxy.close()
+        }
+    }
+
+    @Test
+    fun `rapid start stop cycles do not stall and leave no listening port`() {
+        val relay = newRelay(endpointProvider = { null })
+        var previous = relay.start()
+        var maxStopMillis = 0L
+        try {
+            repeat(30) {
+                val began = System.nanoTime()
+                relay.stop()
+                maxStopMillis = maxOf(
+                    maxStopMillis,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began),
+                )
+                assertNull(relay.endpoint)
+                val closedPort = previous.port
+                assertThrows(IOException::class.java, {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", closedPort), 200) }
+                }, "the previous listener must be closed immediately after stop")
+                previous = relay.start()
+            }
+        } finally {
+            relay.stop()
+        }
+        assertTrue(maxStopMillis < 250, "a stop in a rapid start/stop sequence took ${maxStopMillis}ms")
+    }
+
+    @Test
+    fun `silent idle connection times out at the handshake deadline and releases capacity`() {
+        val relay = newRelay(
+            endpointProvider = { null },
+            handshakeTimeoutMillis = 300,
+            maxConnections = 1,
+        )
+        try {
+            val relayEndpoint = relay.start()
+            val idle = RawClient(relayEndpoint.port)
+            try {
+                idle.socket.soTimeout = 2_000
+                val began = System.nanoTime()
+                assertEquals("HTTP/1.1 400 Bad Request", idle.readHead().firstLine)
+                val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+                assertTrue(
+                    elapsedMillis in 200..1_500,
+                    "an idle connection must time out at the handshake deadline (took ${elapsedMillis}ms)",
+                )
+                assertEquals(-1, idle.input.read(), "the idle connection must be closed after the failure")
+            } finally {
+                idle.close()
+            }
+            // The single worker slot was released: a real request now succeeds.
+            awaitRelayRecovery(relayEndpoint.port) { client ->
+                client.send("GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\n\r\n")
+            }
+        } finally {
+            relay.stop()
+        }
+    }
+
+    @Test
+    fun `a trickling request head is cut off at the total handshake deadline`() {
+        val relay = newRelay(
+            endpointProvider = { null },
+            handshakeTimeoutMillis = 400,
+            maxConnections = 1,
+        )
+        val trickle = AtomicBoolean(true)
+        try {
+            val relayEndpoint = relay.start()
+            val client = RawClient(relayEndpoint.port)
+            val sender = Thread({
+                var next = 'A'.code
+                try {
+                    while (trickle.get()) {
+                        client.output.write(next)
+                        client.output.flush()
+                        next = if (next == 'Z'.code) 'A'.code else next + 1
+                        Thread.sleep(150)
+                    }
+                } catch (_: Exception) {
+                }
+            }, "relay-trickle-sender").apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                client.socket.soTimeout = 1_000
+                val began = System.nanoTime()
+                val head = client.readHead()
+                val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+                assertEquals("HTTP/1.1 400 Bad Request", head.firstLine)
+                assertTrue(
+                    elapsedMillis < 1_000,
+                    "a trickling request head extended the relay deadline (${elapsedMillis}ms)",
+                )
+                assertEquals(-1, client.input.read())
+            } finally {
+                trickle.set(false)
+                client.close()
+                sender.join(1_000)
+            }
+        } finally {
+            relay.stop()
+        }
+    }
+
+    @Test
+    fun `an idle CONNECT splice times out at the stream idle timeout and releases capacity`() {
+        val proxy = startAuthenticatedProxy(expectedAuth = { expectedBasic() }) { _, input, output, _ ->
+            output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            try {
+                input.read()
+            } catch (_: Exception) {
+            }
+        }
+        val relay = newRelay(
+            endpointProvider = { endpoint(proxy.port) },
+            handshakeTimeoutMillis = 2_000,
+            streamIdleTimeoutMillis = 300,
+            maxConnections = 1,
+        )
+        try {
+            val relayEndpoint = relay.start()
+            val client = RawClient(relayEndpoint.port)
+            try {
+                client.socket.soTimeout = 2_000
+                client.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+                assertEquals("HTTP/1.1 200 Connection Established", client.readHead().firstLine)
+                val began = System.nanoTime()
+                val next = try {
+                    client.input.read()
+                } catch (_: IOException) {
+                    -1
+                }
+                val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+                assertEquals(-1, next, "an idle splice must be closed at the stream idle timeout")
+                assertTrue(
+                    elapsedMillis in 200..1_800,
+                    "idle splice closed after ${elapsedMillis}ms, expected the stream idle timeout",
+                )
+            } finally {
+                client.close()
+            }
+            // The worker/splice slot was released: a fresh tunneled request is served.
+            awaitRelayRecovery(relayEndpoint.port, expectedFirstLine = "HTTP/1.1 200 Connection Established") {
+                it.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            }
+        } finally {
+            relay.stop()
+            proxy.close()
+        }
+    }
+
+    @Test
+    fun `upstream normal close ends the tunnel while the client stays open and releases capacity`() {
+        val proxy = startAuthenticatedProxy(expectedAuth = { expectedBasic() }) { _, _, output, _ ->
+            // Send the CONNECT response head and close normally (upstream EOF) while the client
+            // never closes its socket.
+            output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+        }
+        val relay = newRelay(
+            endpointProvider = { endpoint(proxy.port) },
+            handshakeTimeoutMillis = 2_000,
+            streamIdleTimeoutMillis = 30_000,
+            maxConnections = 1,
+        )
+        try {
+            val relayEndpoint = relay.start()
+            val client = RawClient(relayEndpoint.port)
+            try {
+                client.socket.soTimeout = 2_000
+                client.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+                assertEquals("HTTP/1.1 200 Connection Established", client.readHead().firstLine)
+                val began = System.nanoTime()
+                // The client keeps its write side open; the relay must still end the tunnel
+                // promptly after upstream EOF instead of waiting for the 30s idle timeout.
+                val next = try {
+                    client.input.read()
+                } catch (_: IOException) {
+                    -1
+                }
+                val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+                assertEquals(-1, next, "the tunnel must end after upstream EOF even with an open client")
+                assertTrue(
+                    elapsedMillis < 2_000,
+                    "upstream EOF must end the tunnel promptly, took ${elapsedMillis}ms",
+                )
+            } finally {
+                client.close()
+            }
+            // The single worker/splice slot was released: the next connection is served.
+            awaitRelayRecovery(
+                relayEndpoint.port,
+                expectedFirstLine = "HTTP/1.1 200 Connection Established",
+            ) {
+                it.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            }
+        } finally {
+            relay.stop()
+            proxy.close()
+        }
+    }
+
+    @Test
+    fun `a non-reading client with upstream writing is closed at the stream idle timeout and capacity recovers`() {
+        val flood = ByteArray(64 * 1024) { 'z'.code.toByte() }
+        val proxy = startAuthenticatedProxy(expectedAuth = { expectedBasic() }) { head, _, output, _ ->
+            if (head.method.equals("CONNECT", ignoreCase = true)) {
+                output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+                try {
+                    while (true) {
+                        output.write(flood)
+                        output.flush()
+                    }
+                } catch (_: Exception) {
+                }
+            } else {
+                writeResponse(
+                    output,
+                    "HTTP/1.1 200 OK",
+                    listOf("Connection" to "close"),
+                    "ok".toByteArray(Charsets.ISO_8859_1),
+                )
+            }
+        }
+        val relay = newRelay(
+            endpointProvider = { endpoint(proxy.port) },
+            handshakeTimeoutMillis = 2_000,
+            streamIdleTimeoutMillis = 400,
+            maxConnections = 1,
+        )
+        try {
+            val relayEndpoint = relay.start()
+            val client = RawClient(relayEndpoint.port)
+            try {
+                client.socket.soTimeout = 2_000
+                client.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+                assertEquals("HTTP/1.1 200 Connection Established", client.readHead().firstLine)
+                // Do not read while upstream floods: the relay's client write blocks. The
+                // activity watchdog must close both sockets after the stream idle timeout.
+                Thread.sleep(400L + 600L)
+                client.socket.soTimeout = 1_000
+                val buffer = ByteArray(16 * 1024)
+                var bytes = 0L
+                var closed = false
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (System.nanoTime() < deadline) {
+                    val n = try {
+                        client.input.read(buffer)
+                    } catch (_: IOException) {
+                        -1
+                    }
+                    if (n < 0) {
+                        closed = true
+                        break
+                    }
+                    bytes += n
+                    if (bytes > 4L * 1024 * 1024) break
+                }
+                assertTrue(
+                    closed,
+                    "a non-reading client must be closed at the idle timeout (read $bytes bytes without EOF)",
+                )
+            } finally {
+                client.close()
+            }
+            // The worker/splice slot was released: a plain request is served on the single slot.
+            awaitRelayRecovery(
+                relayEndpoint.port,
+                expectedFirstLine = "HTTP/1.1 200 OK",
+            ) {
+                it.send("GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\n\r\n")
+            }
+        } finally {
+            relay.stop()
+            proxy.close()
+        }
+    }
+
+    @Test
+    fun `client half-close keeps upstream sending until it finishes within the idle timeout`() {
+        val proxy = startAuthenticatedProxy(expectedAuth = { expectedBasic() }) { _, input, output, _ ->
+            output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            val received = readUntilEof(input)
+            assertEquals("client-half", String(received, Charsets.ISO_8859_1))
+            // Upstream keeps sending after the client half-closed, with a gap under the idle
+            // timeout; both chunks must arrive before the upstream closes.
+            Thread.sleep(300)
+            output.write("late-1".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            Thread.sleep(300)
+            output.write("late-2".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+        }
+        val relay = newRelay(
+            endpointProvider = { endpoint(proxy.port) },
+            handshakeTimeoutMillis = 2_000,
+            streamIdleTimeoutMillis = 2_000,
+        )
+        try {
+            val relayEndpoint = relay.start()
+            RawClient(relayEndpoint.port).use { client ->
+                client.socket.soTimeout = 3_000
+                client.send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+                assertEquals("HTTP/1.1 200 Connection Established", client.readHead().firstLine)
+                client.send("client-half")
+                client.socket.shutdownOutput()
+                assertEquals(
+                    "late-1late-2",
+                    String(client.readUntilEof(), Charsets.ISO_8859_1),
+                )
+            }
+        } finally {
+            relay.stop()
+            proxy.close()
+        }
+    }
+
+    private fun awaitRelayRecovery(
+        port: Int,
+        expectedFirstLine: String = "HTTP/1.1 502 Bad Gateway",
+        send: (RawClient) -> Unit,
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (System.nanoTime() < deadline) {
+            try {
+                RawClient(port).use { client ->
+                    client.socket.soTimeout = 1_000
+                    send(client)
+                    if (client.readHead().firstLine == expectedFirstLine) return
+                }
+            } catch (_: IOException) {
+            }
+            Thread.sleep(30)
+        }
+        org.junit.jupiter.api.fail(
+            "the relay did not recover to $expectedFirstLine within the deadline",
+        )
     }
 }

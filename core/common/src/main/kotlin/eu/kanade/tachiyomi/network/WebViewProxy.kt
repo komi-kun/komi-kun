@@ -6,9 +6,11 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import exh.log.xLogE
+import komikun.network.KunDefaultProxySelector
+import komikun.network.KunWebViewProxyController
+import komikun.network.KunWebViewProxyOwner
 import okhttp3.Dns
 import okhttp3.Interceptor
 import uy.kohesive.injekt.Injekt
@@ -20,7 +22,6 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
@@ -157,10 +158,27 @@ object WebViewProxy {
         val config = ProxyConfig.Builder()
             .addProxyRule(server.address, ProxyConfig.MATCH_HTTPS)
             .build()
+        // KUN -->
+        // Route the process-wide override through the shared coordinator: the VPN relay override
+        // takes precedence, so a direct clear can never clear an active VPN override and this
+        // direct apply can never replace one (it is deferred until the VPN releases, and the
+        // callback still marks ready so holders never hang). The callback may arrive on the
+        // coordinator thread, so state stays main-thread-only via mainExecutor.
         try {
-            ProxyController.getInstance().setProxyOverride(config, mainExecutor) {
-                // A stop and a start may have happened before this override was applied
-                if (this.server === server) markReady()
+            KunWebViewProxyController.requestSet(
+                KunWebViewProxyOwner.DIRECT_ALIGNMENT,
+                config,
+            ) { result ->
+                mainExecutor.execute {
+                    // A stop and a start may have happened before this override was applied
+                    if (this.server !== server) return@execute
+                    if (result != null) {
+                        xLogE("Failed to set the WebView proxy override", result)
+                        this.server = null
+                        server.close()
+                    }
+                    markReady()
+                }
             }
         } catch (e: Exception) {
             xLogE("Failed to set the WebView proxy override", e)
@@ -168,23 +186,36 @@ object WebViewProxy {
             server.close()
             markReady()
         }
+        // KUN <--
     }
 
     private fun stop() {
         isReady = false
         val server = server ?: return
         this.server = null
+        // KUN -->
+        // Through the shared coordinator: a stale direct clear is dropped while the VPN owns the
+        // override (the VPN relay stays applied), and any pending clear completes before a VPN
+        // override is considered active.
         try {
-            ProxyController.getInstance().clearProxyOverride(mainExecutor) {
-                // Requests started before the override was cleared still go through the proxy, from WebViews that
-                // don't hold it too, so let their tunnels finish
-                server.stopAccepting()
-                mainHandler.postDelayed({ server.close() }, TUNNEL_GRACE_MS)
+            KunWebViewProxyController.requestClear(KunWebViewProxyOwner.DIRECT_ALIGNMENT) { result ->
+                mainExecutor.execute {
+                    if (result != null) {
+                        xLogE("Failed to clear the WebView proxy override", result)
+                        server.close()
+                    } else {
+                        // Requests started before the override was cleared still go through the proxy, from WebViews
+                        // that don't hold it too, so let their tunnels finish
+                        server.stopAccepting()
+                        mainHandler.postDelayed({ server.close() }, TUNNEL_GRACE_MS)
+                    }
+                }
             }
         } catch (e: Exception) {
             xLogE("Failed to clear the WebView proxy override", e)
             server.close()
         }
+        // KUN <--
     }
 
     /**
@@ -196,10 +227,13 @@ object WebViewProxy {
         val networkProxy = Injekt.get<Application>().getSystemService(ConnectivityManager::class.java)?.defaultProxy
         val hasNetworkProxy = networkProxy != null &&
             (!networkProxy.host.isNullOrEmpty() || networkProxy.pacFileUrl != Uri.EMPTY)
+        // KUN -->
+        // Ignore the in-app VPN's process-default proxy selector wrapper: a tunneled VPN relay
+        // is not a system proxy; only the underlying system selector counts.
         hasNetworkProxy ||
-            ProxySelector.getDefault()?.select(URI("https://example.com"))
-                .orEmpty()
+            KunDefaultProxySelector.selectSystemProxies(URI("https://example.com"))
                 .any { it.type() != Proxy.Type.DIRECT }
+        // KUN <--
     } catch (e: Exception) {
         xLogE("Failed to check the system proxy", e)
         false

@@ -12,15 +12,23 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.channels.AsynchronousCloseException
+import java.nio.channels.ClosedChannelException
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * App-owned loopback HTTP relay for tunneled WebViews.
@@ -51,9 +59,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Established tunnels pump each direction on daemon threads from a separate bounded splice pool of
  * the same size, so connection workers and splice tasks can never starve each other. No call
  * blocks the main thread and nothing uses `runBlocking`. `stop()` is idempotent and non-blocking:
- * it closes the listener and every active client/upstream socket so blocked reads unblock
- * immediately, then waits (bounded) for the daemon accept thread to exit so the listener is
- * closed before `stop()` returns; worker/splice pools are shut down and not joined.
+ * it closes the NIO server channel (which wakes its blocked accept immediately and closes the
+ * listening fd synchronously) and every active client/upstream socket so blocked reads unblock
+ * immediately; it never joins the accept thread or the worker/splice pools, so it is safe while
+ * a caller holds a lock or on the main thread. Request heads share one total handshake deadline
+ * (a slow-trickling local socket cannot pin a slot), and spliced tunnels are bounded by the
+ * stream idle timeout. Excess connections over the cap are rejected fail-closed.
  */
 class LoopbackHttpRelay(
     private val endpointProvider: () -> ProxyEndpoint?,
@@ -73,7 +84,6 @@ class LoopbackHttpRelay(
         const val DEFAULT_MAX_CONNECTIONS: Int = 64
 
         private const val BACKLOG = 50
-        private const val ACCEPTOR_JOIN_TIMEOUT_MS = 1_000L
         private const val BUFFER_SIZE = 16 * 1024
         private const val MAX_LINE_BYTES = 8 * 1024
         private const val MAX_HEADER_BYTES = 64 * 1024
@@ -82,20 +92,25 @@ class LoopbackHttpRelay(
     }
 
     private class RelaySession(
-        val server: ServerSocket,
+        val server: ServerSocketChannel,
         val pool: ExecutorService,
         val splicePool: ExecutorService,
+        val scheduler: ScheduledExecutorService,
     ) {
         val stopped = AtomicBoolean(false)
         val sockets: MutableSet<Socket> = Collections.synchronizedSet(mutableSetOf())
-
-        @Volatile
-        var acceptThread: Thread? = null
     }
 
     private val lifecycleLock = Any()
     private var session: RelaySession? = null
     private var boundEndpoint: WebViewRelayEndpoint? = null
+
+    /**
+     * Test-only seam invoked once at the start of the accept loop before the first `accept()`.
+     * Production code leaves it null; it lets tests hold the accept thread so they can observe
+     * that [stop] never joins or waits on it.
+     */
+    internal var acceptLoopTestHook: (() -> Unit)? = null
 
     override val endpoint: WebViewRelayEndpoint?
         get() = synchronized(lifecycleLock) { boundEndpoint }
@@ -104,26 +119,42 @@ class LoopbackHttpRelay(
     override fun start(): WebViewRelayEndpoint = synchronized(lifecycleLock) {
         boundEndpoint?.let { return it }
         val server = try {
-            // Explicit loopback literal only: never a wildcard/all-interfaces listener.
-            ServerSocket(0, BACKLOG, InetAddress.getByName(LOOPBACK_HOST))
+            // Explicit loopback literal only: never a wildcard/all-interfaces listener. A
+            // blocking NIO channel is used instead of a plain ServerSocket because closing an
+            // InterruptibleChannel wakes a blocked accept immediately on another thread, so the
+            // listener fd is closed synchronously without any join in stop().
+            ServerSocketChannel.open().apply {
+                configureBlocking(true)
+                bind(InetSocketAddress(InetAddress.getByName(LOOPBACK_HOST), 0), BACKLOG)
+            }
         } catch (e: IOException) {
             throw IllegalStateException("The WebView HTTP relay could not bind loopback", e)
         }
-        val endpoint = WebViewRelayEndpoint(LOOPBACK_HOST, server.localPort)
+        val endpoint = WebViewRelayEndpoint(
+            LOOPBACK_HOST,
+            (server.localAddress as InetSocketAddress).port,
+        )
         val pool = boundedPool("$threadNamePrefix-worker")
         val splicePool = boundedPool("$threadNamePrefix-splice")
-        val newSession = RelaySession(server, pool, splicePool)
+        val scheduler = ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "$threadNamePrefix-timeout").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+        val newSession = RelaySession(server, pool, splicePool, scheduler)
         val acceptor = Thread({ acceptLoop(newSession) }, "$threadNamePrefix-accept").apply {
             isDaemon = true
         }
-        newSession.acceptThread = acceptor
         session = newSession
         boundEndpoint = endpoint
         acceptor.start()
         endpoint
     }
 
-    /** Stops the listener and closes every active connection immediately. Idempotent. */
+    /**
+     * Stops the listener and closes every active connection immediately. Idempotent and
+     * non-blocking: closing the NIO channel wakes its blocked `accept()` (interruptible channel)
+     * and closes the listening fd synchronously, so this never joins the accept thread and can
+     * safely be called while a caller holds a lock or from the main thread.
+     */
     override fun stop() {
         val oldSession: RelaySession?
         synchronized(lifecycleLock) {
@@ -133,13 +164,6 @@ class LoopbackHttpRelay(
         }
         oldSession?.stopped?.set(true)
         runCatching { oldSession?.server?.close() }
-        try {
-            // JDK close() can return while the blocked accept still holds the listening fd open;
-            // join it (bounded) so the listener is closed before stop() returns.
-            oldSession?.acceptThread?.join(ACCEPTOR_JOIN_TIMEOUT_MS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
         val sockets = oldSession?.let { active ->
             synchronized(active.sockets) {
                 active.sockets.toList().also { active.sockets.clear() }
@@ -148,6 +172,7 @@ class LoopbackHttpRelay(
         sockets.forEach { runCatching { it.close() } }
         runCatching { oldSession?.pool?.shutdownNow() }
         runCatching { oldSession?.splicePool?.shutdownNow() }
+        runCatching { oldSession?.scheduler?.shutdownNow() }
     }
 
     private fun boundedPool(name: String): ExecutorService {
@@ -168,21 +193,23 @@ class LoopbackHttpRelay(
 
     private fun acceptLoop(session: RelaySession) {
         val server = session.server
-        while (!server.isClosed) {
-            val client = try {
+        runCatching { acceptLoopTestHook?.invoke() }
+        while (server.isOpen) {
+            val channel = try {
                 server.accept()
             } catch (_: IOException) {
                 break
             } catch (_: Exception) {
                 break
-            }
+            } ?: continue
+            val client = channel.socket()
             if (session.stopped.get()) {
                 runCatching { client.close() }
                 break
             }
             session.sockets += client
             try {
-                session.pool.execute { handleClient(client, session) }
+                session.pool.execute { handleClient(channel, client, session) }
             } catch (_: Exception) {
                 session.sockets -= client
                 runCatching { client.close() }
@@ -190,23 +217,36 @@ class LoopbackHttpRelay(
         }
     }
 
-    private fun handleClient(client: Socket, session: RelaySession) {
+    private fun handleClient(channel: SocketChannel, client: Socket, session: RelaySession) {
         var upstream: Socket? = null
         try {
             if (session.stopped.get()) return
-            client.soTimeout = handshakeTimeoutMillis
-            val clientIn = BufferedInputStream(client.getInputStream(), BUFFER_SIZE)
-            val clientOut = client.getOutputStream()
+            runCatching { channel.configureBlocking(true) }
+            // Do NOT use SocketAdaptor's input/output streams here: their read/write paths
+            // synchronize on the channel's shared blockingLock for the whole blocking call, so a
+            // bidirectional splice deadlocks (the reader holds the lock while blocked and the
+            // writer can never acquire it). These direct channel streams touch only the channel's
+            // per-direction locks; deadlines are enforced by shutting down the input side.
+            val clientReader = ChannelReadStream(channel, session.scheduler)
+            val clientIn = BufferedInputStream(clientReader, BUFFER_SIZE)
+            val clientOut = ChannelWriteStream(channel)
+            clientReader.absoluteDeadlineNanos = System.nanoTime() +
+                TimeUnit.MILLISECONDS.toNanos(handshakeTimeoutMillis.toLong())
             val request = try {
                 readRequest(clientIn)
             } catch (_: Exception) {
                 null
+            } finally {
+                clientReader.absoluteDeadlineNanos = null
             }
             if (request == null) {
                 runCatching { writeSimpleError(clientOut, 400, "Bad Request") }
                 return
             }
             if (request.method.equals("CONNECT", ignoreCase = true)) {
+                // CONNECT has no request body and its spliced tunnel must not time out on an idle
+                // client read (the upstream side carries the stream idle timeout instead).
+                clientReader.idleTimeoutMillis = 0
                 if (!validConnectAuthority(request.target)) {
                     writeSimpleError(clientOut, 400, "Bad Request")
                     return
@@ -225,6 +265,7 @@ class LoopbackHttpRelay(
                 socket.soTimeout = handshakeTimeoutMillis
                 forwardConnect(session, client, clientIn, clientOut, socket, request, endpoint)
             } else {
+                clientReader.idleTimeoutMillis = streamIdleTimeoutMillis
                 val endpoint = currentUpstreamEndpoint(session)
                 if (endpoint == null) {
                     writeSimpleError(clientOut, 502, "Bad Gateway")
@@ -237,7 +278,16 @@ class LoopbackHttpRelay(
                 }
                 upstream = socket
                 socket.soTimeout = handshakeTimeoutMillis
-                forwardPlainHttp(session, client, clientIn, clientOut, socket, request, endpoint)
+                forwardPlainHttp(
+                    session = session,
+                    client = client,
+                    clientReader = clientReader,
+                    clientIn = clientIn,
+                    clientOut = clientOut,
+                    upstream = socket,
+                    request = request,
+                    endpoint = endpoint,
+                )
             }
         } catch (_: Exception) {
             // Fail closed: the sockets close in `finally`; nothing is logged (credentials are
@@ -316,8 +366,7 @@ class LoopbackHttpRelay(
             writeResponseHead(clientOut, response)
             val code = response.statusCode
             if (code in 200..299 || code == 101) {
-                client.soTimeout = 0
-                upstream.soTimeout = 0
+                upstream.soTimeout = streamIdleTimeoutMillis
                 upstreamOut.flush()
                 splice(session, client, clientIn, clientOut, upstream, upstreamIn, upstreamOut)
                 return
@@ -360,6 +409,7 @@ class LoopbackHttpRelay(
     private fun forwardPlainHttp(
         session: RelaySession,
         client: Socket,
+        clientReader: ChannelReadStream,
         clientIn: InputStream,
         clientOut: OutputStream,
         upstream: Socket,
@@ -385,17 +435,17 @@ class LoopbackHttpRelay(
                 writeResponseHead(clientOut, response)
                 val code = response.statusCode
                 if (code == 101) {
-                    client.soTimeout = 0
-                    upstream.soTimeout = 0
+                    clientReader.idleTimeoutMillis = 0
+                    upstream.soTimeout = streamIdleTimeoutMillis
                     splice(session, client, clientIn, clientOut, upstream, upstreamIn, upstreamOut)
                     return
                 }
                 if (code in 100..199) {
                     if (code == 100) {
-                        client.soTimeout = streamIdleTimeoutMillis
                         forwardRequestBody(clientIn, upstreamOut, request)
                         upstreamOut.flush()
-                        client.soTimeout = 0
+                        // Request body done: a spliced tunnel must not idle-timeout client reads.
+                        clientReader.idleTimeoutMillis = 0
                         relayResponse(
                             session,
                             client,
@@ -418,10 +468,10 @@ class LoopbackHttpRelay(
                 return
             }
         }
-        client.soTimeout = streamIdleTimeoutMillis
         forwardRequestBody(clientIn, upstreamOut, request)
         upstreamOut.flush()
-        client.soTimeout = 0
+        // Request body done: disable the client-read idle timeout before response/upgrade splice.
+        clientReader.idleTimeoutMillis = 0
         relayResponse(session, client, clientIn, clientOut, upstream, upstreamIn, upstreamOut, request.method)
     }
 
@@ -455,8 +505,7 @@ class LoopbackHttpRelay(
             writeResponseHead(clientOut, response)
             val code = response.statusCode
             if (code == 101) {
-                client.soTimeout = 0
-                upstream.soTimeout = 0
+                upstream.soTimeout = streamIdleTimeoutMillis
                 splice(session, client, clientIn, clientOut, upstream, upstreamIn, upstreamOut)
                 return
             }
@@ -581,11 +630,53 @@ class LoopbackHttpRelay(
         upstreamIn: InputStream,
         upstreamOut: OutputStream,
     ) {
+        // Idle splices (attacker-held CONNECT/upgrade sockets) and blocked writes must not pin
+        // worker/splice slots forever. The upstream `soTimeout` bounds a silent upstream read,
+        // and an activity watchdog closes BOTH sockets after `streamIdleTimeoutMillis` with no
+        // progress in EITHER direction (progress = a chunk read from one side and fully written
+        // to the other), which bounds a non-reading client while upstream keeps writing and a
+        // client that keeps its socket open after the upstream end; a blocked `write` cannot be
+        // bounded by a socket read timeout alone.
+        //
+        // The client side uses direct SocketChannel streams (never SocketAdaptor / Channels
+        // streams, whose blockingLock is shared by a blocked read and every write, deadlocking a
+        // concurrent bidirectional splice); the caller has disabled the client-read idle timeout
+        // for the spliced lifetime.
+        upstream.soTimeout = streamIdleTimeoutMillis
+        val lastActivityNanos = AtomicLong(System.nanoTime())
+        val idleTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(streamIdleTimeoutMillis.toLong())
+        val watchdog = if (streamIdleTimeoutMillis > 0) {
+            val checkIntervalMillis = (streamIdleTimeoutMillis / 4).toLong().coerceIn(10L, 1_000L)
+            try {
+                session.scheduler.scheduleAtFixedRate(
+                    {
+                        if (System.nanoTime() - lastActivityNanos.get() >= idleTimeoutNanos) {
+                            runCatching { client.close() }
+                            runCatching { upstream.close() }
+                        }
+                    },
+                    checkIntervalMillis,
+                    checkIntervalMillis,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val onProgress = { lastActivityNanos.set(System.nanoTime()) }
         val upstreamToClient = try {
             session.splicePool.submit {
                 try {
-                    pump(upstreamIn, clientOut)
+                    pump(upstreamIn, clientOut, onProgress)
+                    // Upstream EOF ends the tunnel in BOTH directions: signal the client, then
+                    // close both sockets so the main client->upstream pump (whose client-read
+                    // idle timeout is disabled for the splice) unblocks promptly instead of
+                    // pinning the worker/splice slots on a client that keeps its socket open.
                     runCatching { client.shutdownOutput() }
+                    runCatching { client.close() }
+                    runCatching { upstream.close() }
                 } catch (_: Throwable) {
                     runCatching { client.close() }
                     runCatching { upstream.close() }
@@ -593,27 +684,34 @@ class LoopbackHttpRelay(
             }
         } catch (_: Exception) {
             // The bounded splice pool is full or shut down: fail closed.
+            watchdog?.cancel(false)
             runCatching { client.close() }
             runCatching { upstream.close() }
             return
         }
         try {
-            pump(clientIn, upstreamOut)
-            runCatching { upstream.shutdownOutput() }
-        } catch (_: Throwable) {
-            runCatching { client.close() }
-            runCatching { upstream.close() }
-        }
-        try {
-            upstreamToClient.get()
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } catch (_: Exception) {
-            // The pump task closed the sockets on failure; nothing else to propagate.
+            try {
+                pump(clientIn, upstreamOut, onProgress)
+                // Client EOF preserves the half-close: the upstream output is half-closed while
+                // the upstream->client direction may keep delivering until its own EOF/idle.
+                runCatching { upstream.shutdownOutput() }
+            } catch (_: Throwable) {
+                runCatching { client.close() }
+                runCatching { upstream.close() }
+            }
+            try {
+                upstreamToClient.get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: Exception) {
+                // The pump task closed the sockets on failure; nothing else to propagate.
+            }
+        } finally {
+            watchdog?.cancel(false)
         }
     }
 
-    private fun pump(input: InputStream, output: OutputStream) {
+    private fun pump(input: InputStream, output: OutputStream, onProgress: () -> Unit = {}) {
         val buffer = ByteArray(BUFFER_SIZE)
         while (true) {
             val read = input.read(buffer)
@@ -621,6 +719,9 @@ class LoopbackHttpRelay(
             if (read == 0) continue
             output.write(buffer, 0, read)
             output.flush()
+            // Progress is a chunk delivered to the other side: a read whose write then blocks
+            // must not refresh the idle watchdog.
+            onProgress()
         }
     }
 
@@ -794,6 +895,129 @@ class LoopbackHttpRelay(
             out.write(cr)
             out.write(lf)
             out.flush()
+        }
+    }
+
+    /**
+     * Direct blocking-read stream over an accepted [SocketChannel]. It deliberately avoids
+     * `SocketAdaptor`/`Channels.newInputStream` (both synchronize on the channel's shared
+     * `blockingLock()` for the whole blocking read, which deadlocks against a concurrent write
+     * that needs the same lock in the opposite splice direction).
+     *
+     * Deadlines are enforced by a watchdog task that shuts down the channel's input side:
+     * - [absoluteDeadlineNanos] bounds the WHOLE request head (a trickling peer cannot extend it);
+     * - [idleTimeoutMillis] bounds each read while reading a request body.
+     */
+    private class ChannelReadStream(
+        private val channel: SocketChannel,
+        private val scheduler: ScheduledExecutorService,
+    ) : InputStream() {
+
+        @Volatile
+        var absoluteDeadlineNanos: Long? = null
+
+        @Volatile
+        var idleTimeoutMillis: Int = 0
+
+        @Volatile
+        private var timedOut: Boolean = false
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            val n = read(one, 0, 1)
+            return if (n <= 0) -1 else one[0].toInt() and 0xff
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            val deadline = absoluteDeadlineNanos
+            val timeoutMillis = if (deadline != null) {
+                val remainingNanos = deadline - System.nanoTime()
+                if (remainingNanos <= 0L) {
+                    throw SocketTimeoutException("The relay request head deadline elapsed")
+                }
+                TimeUnit.NANOSECONDS.toMillis(remainingNanos)
+                    .coerceAtLeast(1L)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
+            } else {
+                idleTimeoutMillis
+            }
+            val watchdog = if (timeoutMillis > 0) {
+                try {
+                    scheduler.schedule(
+                        {
+                            timedOut = true
+                            runCatching { channel.shutdownInput() }
+                        },
+                        timeoutMillis.toLong(),
+                        TimeUnit.MILLISECONDS,
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            try {
+                val buffer = ByteBuffer.wrap(b, off, len)
+                while (true) {
+                    val n = try {
+                        channel.read(buffer)
+                    } catch (_: AsynchronousCloseException) {
+                        -1
+                    } catch (_: ClosedChannelException) {
+                        -1
+                    }
+                    if (timedOut) throw SocketTimeoutException("The relay read deadline elapsed")
+                    if (n < 0) return -1
+                    if (n > 0) return n
+                    if (!channel.isOpen) return -1
+                    // A blocking channel read should not return 0; loop on a spurious wakeup.
+                }
+            } finally {
+                watchdog?.cancel(false)
+            }
+        }
+
+        override fun close() {
+            runCatching { channel.close() }
+        }
+    }
+
+    /**
+     * Direct blocking-write stream over an accepted [SocketChannel]; avoids
+     * `Channels.newOutputStream` (which takes the channel's shared `blockingLock()` on every
+     * write and therefore deadlocks against a concurrent blocking read in the splice).
+     */
+    private class ChannelWriteStream(
+        private val channel: SocketChannel,
+    ) : OutputStream() {
+
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len == 0) return
+            val buffer = ByteBuffer.wrap(b, off, len)
+            while (buffer.hasRemaining()) {
+                val n = try {
+                    channel.write(buffer)
+                } catch (e: ClosedChannelException) {
+                    throw IOException("The relay client channel is closed", e)
+                }
+                if (n < 0) throw IOException("The relay client write failed")
+                if (n == 0 && !channel.isOpen) {
+                    throw IOException("The relay client channel is closed")
+                }
+            }
+        }
+
+        override fun flush() = Unit
+
+        override fun close() {
+            runCatching { channel.close() }
         }
     }
 
