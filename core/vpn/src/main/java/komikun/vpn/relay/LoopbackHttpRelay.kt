@@ -58,11 +58,15 @@ import java.util.concurrent.atomic.AtomicLong
  * configured connection cap); excess connections are rejected and closed fail-closed.
  * Established tunnels pump each direction on daemon threads from a separate bounded splice pool of
  * the same size, so connection workers and splice tasks can never starve each other. No call
- * blocks the main thread and nothing uses `runBlocking`. `stop()` is idempotent and non-blocking:
- * it closes the NIO server channel (which wakes its blocked accept immediately and closes the
- * listening fd synchronously) and every active client/upstream socket so blocked reads unblock
- * immediately; it never joins the accept thread or the worker/splice pools, so it is safe while
- * a caller holds a lock or on the main thread. Request heads share one total handshake deadline
+ * blocks the main thread and nothing uses `runBlocking`. `stop()` is idempotent: it closes the NIO
+ * server channel and every active client/upstream socket so blocked reads unblock immediately.
+ * When no `accept()` is blocked the channel close closes the listening fd synchronously; when an
+ * `accept()` IS blocked, the JDK's blocking-mode channel close only signals that thread and
+ * defers the fd close until the woken `accept()` returns, so `stop()` waits (bounded) for that
+ * in-flight accept to finish before returning — the listener is then really closed when `stop()`
+ * returns. `stop()` never waits on a stalled accept loop that has not entered `accept()`, nor on
+ * the worker/splice pools, so it is safe while a caller holds a lock or on the main thread.
+ * Request heads share one total handshake deadline
  * (a slow-trickling local socket cannot pin a slot), and spliced tunnels are bounded by the
  * stream idle timeout. Excess connections over the cap are rejected fail-closed.
  */
@@ -84,6 +88,13 @@ class LoopbackHttpRelay(
         const val DEFAULT_MAX_CONNECTIONS: Int = 64
 
         private const val BACKLOG = 50
+
+        /**
+         * Upper bound for `stop()` to wait for the woken accept thread to finish closing the
+         * listening fd when an `accept()` was blocked (the signal wakes it immediately in
+         * practice; this only bounds the wait, it never waits on a stalled accept loop).
+         */
+        private const val ACCEPTOR_JOIN_TIMEOUT_MS = 500L
         private const val BUFFER_SIZE = 16 * 1024
         private const val MAX_LINE_BYTES = 8 * 1024
         private const val MAX_HEADER_BYTES = 64 * 1024
@@ -99,6 +110,12 @@ class LoopbackHttpRelay(
     ) {
         val stopped = AtomicBoolean(false)
         val sockets: MutableSet<Socket> = Collections.synchronizedSet(mutableSetOf())
+
+        /** True only while the accept thread is blocked in (or entering) `server.accept()`. */
+        val acceptInFlight = AtomicBoolean(false)
+
+        @Volatile
+        var acceptThread: Thread? = null
     }
 
     private val lifecycleLock = Any()
@@ -120,9 +137,10 @@ class LoopbackHttpRelay(
         boundEndpoint?.let { return it }
         val server = try {
             // Explicit loopback literal only: never a wildcard/all-interfaces listener. A
-            // blocking NIO channel is used instead of a plain ServerSocket because closing an
-            // InterruptibleChannel wakes a blocked accept immediately on another thread, so the
-            // listener fd is closed synchronously without any join in stop().
+            // blocking NIO channel wakes a blocked accept immediately on another thread when
+            // closed, and closes the listening fd synchronously when no accept is in flight (an
+            // in-flight accept's fd close is deferred by the JDK until that accept returns; stop()
+            // waits bounded for it, see ACCEPTOR_JOIN_TIMEOUT_MS).
             ServerSocketChannel.open().apply {
                 configureBlocking(true)
                 bind(InetSocketAddress(InetAddress.getByName(LOOPBACK_HOST), 0), BACKLOG)
@@ -143,6 +161,7 @@ class LoopbackHttpRelay(
         val acceptor = Thread({ acceptLoop(newSession) }, "$threadNamePrefix-accept").apply {
             isDaemon = true
         }
+        newSession.acceptThread = acceptor
         session = newSession
         boundEndpoint = endpoint
         acceptor.start()
@@ -150,10 +169,13 @@ class LoopbackHttpRelay(
     }
 
     /**
-     * Stops the listener and closes every active connection immediately. Idempotent and
-     * non-blocking: closing the NIO channel wakes its blocked `accept()` (interruptible channel)
-     * and closes the listening fd synchronously, so this never joins the accept thread and can
-     * safely be called while a caller holds a lock or from the main thread.
+     * Stops the listener and closes every active connection immediately. Idempotent: closing the
+     * NIO channel wakes a blocked `accept()` immediately and closes the listening fd synchronously
+     * when no accept is in flight. When an `accept()` IS blocked, the JDK defers the listening-fd
+     * close until the woken accept returns, so this waits (bounded, [ACCEPTOR_JOIN_TIMEOUT_MS])
+     * for that in-flight accept to finish and the listener to be really closed before returning;
+     * it never waits on a stalled accept loop that has not entered `accept()` or on the
+     * worker/splice pools, and is safe on the main thread.
      */
     override fun stop() {
         val oldSession: RelaySession?
@@ -164,6 +186,16 @@ class LoopbackHttpRelay(
         }
         oldSession?.stopped?.set(true)
         runCatching { oldSession?.server?.close() }
+        if (oldSession?.acceptInFlight?.get() == true) {
+            try {
+                // The close above only signalled the blocked accept thread; the JDK closes the
+                // listening fd when that accept returns. Wait bounded so the listener is closed
+                // before stop() returns (a connect right after stop must be refused).
+                oldSession.acceptThread?.join(ACCEPTOR_JOIN_TIMEOUT_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
         val sockets = oldSession?.let { active ->
             synchronized(active.sockets) {
                 active.sockets.toList().also { active.sockets.clear() }
@@ -196,11 +228,14 @@ class LoopbackHttpRelay(
         runCatching { acceptLoopTestHook?.invoke() }
         while (server.isOpen) {
             val channel = try {
+                session.acceptInFlight.set(true)
                 server.accept()
             } catch (_: IOException) {
                 break
             } catch (_: Exception) {
                 break
+            } finally {
+                session.acceptInFlight.set(false)
             } ?: continue
             val client = channel.socket()
             if (session.stopped.get()) {

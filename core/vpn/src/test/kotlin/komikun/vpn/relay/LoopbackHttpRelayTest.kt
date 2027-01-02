@@ -1292,7 +1292,8 @@ class LoopbackHttpRelayTest {
                 elapsedMillis < 250,
                 "stop() must not join a stalled accept thread (took ${elapsedMillis}ms)",
             )
-            // The NIO channel close already closed the listening fd synchronously.
+            // No accept is in flight (the hook holds the loop before its first accept), so the NIO
+            // channel close closed the listening fd synchronously.
             assertThrows(IOException::class.java, {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", endpoint.port), 500) }
             }, "the listener must be closed as soon as stop() returns")

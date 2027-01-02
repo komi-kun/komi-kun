@@ -200,8 +200,10 @@ profile; the rest of the device is untouched. Module internals live in
   mode is off.
 - **Relay hardening and localhost exposure.** The relay is loopback-only via a blocking NIO channel
   with direct `SocketChannel` read/write streams (deliberately avoiding `SocketAdaptor`/`Channels`
-  streams, whose shared `blockingLock` deadlocks a bidirectional splice); `stop()` is non-blocking
-  NIO and never joins threads. A per-session scheduler/watchdog bounds the **whole** request head
+  streams, whose shared `blockingLock` deadlocks a bidirectional splice); `stop()` wakes a blocked
+  `accept()` immediately and waits bounded for that in-flight accept to close the listening fd
+  (the JDK defers the fd close until it returns), never waiting on a stalled accept loop or the
+  worker/splice pools. A per-session scheduler/watchdog bounds the **whole** request head
   with one total deadline, bounds request-body idle time, and closes both sides of a splice after a
   full-duplex stream-idle watchdog (immediate close on upstream EOF; half-close preserved on
   client EOF); connection/splice pools are capped with fail-closed 400/502 responses and excess
@@ -251,7 +253,7 @@ profile; the rest of the device is untouched. Module internals live in
 | `core/vpn/src/main/java/komikun/vpn/{model,prefs,config,profile,policy}/` | Pure Kotlin: failure codes, `VpnPreferences`/`SourceVpnMode`/`SourceWebRtcMitigation`, `ConfigProcessor`/`PreparedTunnelSpec`/`TunnelDnsResolution`, `DohProviderCatalog`, `VpnProfileRepository`/`ProfilePayloadFraming`, `RoutePolicy`/`RouteDecision`/`SystemVpnPolicy`, `DefaultProxyRoutePolicy`/`ExtensionRelayEndpoint`, `LocalNetworkPolicy` (`LocalNetworkPermissionState`/`LocalNetworkAccess`/`LocalNetworkHostKind`; pure Android 17 API 37 Local Network Protection classification, loopback exemption and enforcement decision), `LocalNetworkRuntimePolicy` (pure resolver/backend-start/attempt/awaitReady/runtime-loss permission-failure mapping). |
 | `core/vpn/src/main/java/komikun/vpn/tunnel/` | Pure tunnel core: `TunnelPhase`/`VpnTunnelState`, `TunnelRuntime`/`VpnEnvironment`, `VpnTunnelManager` (control-intent supersession, `SupersedeKind`, pre-STARTING `preparingStart`, stale-live retire, atomic post-start recheck + UP publication), `LeaseRegistry`, `TunnelReadinessPolicy`, `ProxyEndpointStore`, `HttpProxyProbe`, `HostResolver`. |
 | `core/vpn/src/main/java/komikun/vpn/routing/` | Pure routing: `KunRoutingGateway`, `KunRoutedClientFactory` (fresh immutable `KunFixedRouteProxySelector` per built client/generation, `builder.proxy(null)` then selector; DIRECT delegates live to the real system selector, PROXY fixed endpoint, FAIL dead `127.0.0.1:1`), `KunFixedRouteProxySelector`, `ClientRouteSnapshotPolicy`, `KunTunnelLeaseInterceptor` (101 tracked-handle release via wrapped socket), `KunDirectRouteGuardInterceptor`, `LoopbackProxyAuthenticator`, `RoutingTokenPolicy`, `RequestRouteTag`, `ResponseBodyRelease`, `EndpointNetworkRestartPolicy`, `WebViewProxySessionManager` (global-only WebView mode: relay/override lifecycle for the whole enabled period, app session leases, confirmed-clear direct mode, `isProxyActive` verify/re-apply, bounded opposite-route transition wait), `WebViewGlobalModeRetryPolicy` (bounded 2 s→30 s capped ×6 retry of a FAILED activation), `ExtensionProxyRelayManager`, `ExtensionProxyWiring`, `WeakConnectionPoolRegistry`. |
-| `core/vpn/src/main/java/komikun/vpn/relay/` | App-owned loopback HTTP relay (`LoopbackHttpRelay`, `WebViewProxyRelay`): binds `127.0.0.1` ephemeral via a blocking NIO channel with direct `SocketChannel` read/write streams (no `SocketAdaptor`/`Channels` blockingLock deadlock), per-session scheduler/watchdog for the whole request-head deadline, body idle timeout and full-duplex splice idle watchdog (closing both sides, immediate close on upstream EOF, half-close preserved on client EOF), bounded pools/connection cap, non-blocking `stop()` (never joins), injects tunnel Basic credentials, forwards CONNECT/plain HTTP/Upgrade with streaming and fail-closed 400/502. One instance for all WebViews (bound for the whole enabled period once applied), a second (`threadNamePrefix = komikun-extension-relay`) for the extension relay. |
+| `core/vpn/src/main/java/komikun/vpn/relay/` | App-owned loopback HTTP relay (`LoopbackHttpRelay`, `WebViewProxyRelay`): binds `127.0.0.1` ephemeral via a blocking NIO channel with direct `SocketChannel` read/write streams (no `SocketAdaptor`/`Channels` blockingLock deadlock), per-session scheduler/watchdog for the whole request-head deadline, body idle timeout and full-duplex splice idle watchdog (closing both sides, immediate close on upstream EOF, half-close preserved on client EOF), bounded pools/connection cap, `stop()` with a bounded wait for an in-flight `accept()` to close the listening fd (never joins a stalled accept loop or the pools), injects tunnel Basic credentials, forwards CONNECT/plain HTTP/Upgrade with streaming and fail-closed 400/502. One instance for all WebViews (bound for the whole enabled period once applied), a second (`threadNamePrefix = komikun-extension-relay`) for the extension relay. |
 | `core/vpn/src/main/java/komikun/vpn/android/` | Android layer: `VpnHost` (feature graph + `KunNetworkRoutingProvider` + default-proxy provider install; owns WebView relay/global-mode sync/startup restore/bounded activation retry/driver/manager, extension relay/manager/snapshot, `WeakConnectionPoolRegistry` pools), `WgTunnelRuntime` (`TunnelRuntime` over WG Tunnel `Backend`/`TunnelBackend`, HTTP-only `ProxyConfig`), `WgApplicationProvider`, `AndroidVpnEnvironment` + `AndroidNetworkMonitor`, `AndroidLocalNetworkPermission` (`ACCESS_LOCAL_NETWORK` probe; API/target < 37 never gated), `AndroidKeyStoreProfileCipher` (shared key-creation lock + `ProfileKeyProvider` seam), `AndroidProfileBlobStorage`, `AndroidWebViewProxyDriver` (coordinator-backed, `isProxyActive` verify, global mode), `VpnNotificationStrings`, `VpnRuntimeHolder`, `VpnActionReceiver`. |
 | `app/src/main/java/komikun/vpn/` | App side: `VpnController` (`@SingleIn(AppScope)` entry point; `setEnabled`/suspend `setWebViewTunneling` await the global WebView sync), `MainProcessDetector` (real process-name resolution on every API; API 26/27 fail-closed), `AndroidVpnNotificationStrings`, `webview/VpnWebViewGate` (incl. `rememberVpnWebRtcMitigationEnabled` + background release that releases only the app session lease) and `VpnWebViewBackgroundReleasePolicy`, `ui/SettingsVpnScreen` (incl. local-network permission status/Request/Settings flow, mitigation status row, extension-clients limitation), `ui/VpnSourceSection`, `ui/VpnUiStrings`. |
 | `app/src/main/AndroidManifest.xml` | Removes WG Tunnel's `com.wgtunnel.backend.service.VpnService` and `VpnCompanionService` with `tools:node="remove"`; keeps the AAR's special-use `TunnelService` (the persistent notification) and declares `FOREGROUND_SERVICE_SPECIAL_USE`; explicitly declares `ACCESS_LOCAL_NETWORK` (API 37 LNP; the AAR also merges it; no `USE_LOOPBACK_INTERFACE` because loopback is exempt). App targets SDK 37. Verified merged manifest: no `VpnService` / `BIND_VPN_SERVICE` declarations, `targetSdkVersion=37` + `ACCESS_LOCAL_NETWORK`, and only `TunnelService` special-use (`0x40000000`). |
@@ -1048,10 +1050,13 @@ out-of-repository console action for the release owner; it is not enforced by co
     proxy.
 - **`LoopbackHttpRelay`** (app-owned, pure JVM):
   - Binds **only** `127.0.0.1` on an OS-assigned ephemeral port (`start()` idempotent) through a
-    blocking `ServerSocketChannel` (closing it wakes a blocked `accept()` immediately and closes
-    the listening fd synchronously). `stop()` is idempotent and **non-blocking NIO-aware**: it
-    closes the channel and every active client/upstream socket and never joins the accept thread
-    or the bounded worker/splice pools, so it is safe under a caller lock or on the main thread.
+    blocking `ServerSocketChannel` (closing it wakes a blocked `accept()` immediately and, when no
+    accept is in flight, closes the listening fd synchronously; when an `accept()` is blocked the
+    JDK defers the fd close until that accept returns). `stop()` is idempotent: it closes the
+    channel and every active client/upstream socket and waits **bounded** (500 ms) for an
+    in-flight `accept()` to finish and the listener to be really closed; it never waits on a
+    stalled accept loop that has not entered `accept()` or on the bounded worker/splice pools, so
+    it is safe under a caller lock or on the main thread.
     Connection and splice pools are separately bounded (excess connections rejected fail-closed).
     The accepted socket's blocking streams are **direct `SocketChannel` read/write streams** —
     deliberately not `SocketAdaptor`/`Channels` streams, whose shared `blockingLock` deadlocks a
@@ -2512,7 +2517,7 @@ static build/mapping checks, not device validation of the minified APK.
   streams avoiding the splice `blockingLock` deadlock, one request per plain connection, forced
   `Connection: close`, total request-head deadline, body idle timeout, full-duplex splice idle
   watchdog closing both sides, immediate upstream-EOF close, half-close, connection cap,
-  non-blocking stop, fail-closed 400/502) applies to both relays. This wider exposure is an
+  bounded stop, fail-closed 400/502) applies to both relays. This wider exposure is an
   accepted trade-off of covering extension-created clients and is stated in the settings copy
   (`vpn_limitation_extension_clients`).
 - **Bootstrap DNS underlay**: hostname peer endpoints are resolved on the host/underlying network
