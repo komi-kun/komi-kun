@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.model.TrackSearch
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -31,7 +32,11 @@ class Kavita(id: Long) : BaseTracker(id, "Kavita"), EnhancedTracker {
     var authentications: OAuth? = null
 
     private val interceptor by lazy { KavitaInterceptor(this) }
-    val api by lazy { KavitaApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<KavitaApi>()
+    val api: KavitaApi
+        get() = apiCache.get(client) { KavitaApi(id, it, interceptor) }
+    // KUN <--
 
     private val sourceManager: SourceManager by lazy { appGraph.sourceManager }
 

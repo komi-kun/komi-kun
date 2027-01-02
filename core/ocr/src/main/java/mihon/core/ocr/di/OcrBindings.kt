@@ -7,6 +7,7 @@ import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.network.NetworkHelper
+import komikun.network.KunRouteTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.Json
 import mihon.core.metro.AppCoroutineScope
@@ -90,7 +91,18 @@ object OcrBindings {
         // KUN -->
         dictionaryOcr: DictionaryOcrPreferences,
         // KUN <--
-    ): ModelDownloader = ModelDownloader(context, networkHelper.client, json, preferences, dictionaryOcr)
+    ): ModelDownloader = ModelDownloader(
+        context = context,
+        // KUN -->
+        // OCR model downloads follow the OCR_MODELS VPN target route (default direct; generation-aware).
+        clientProvider = { networkHelper.targetClient(KunRouteTarget.OCR_MODELS) },
+        // KUN <--
+        json = json,
+        preferences = preferences,
+        // KUN -->
+        dictionaryOcr = dictionaryOcr,
+        // KUN <--
+    )
 
     @Provides
     @SingleIn(AppScope::class)

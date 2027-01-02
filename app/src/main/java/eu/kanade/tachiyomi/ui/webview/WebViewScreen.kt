@@ -54,6 +54,11 @@ fun WebViewScreen(
         onShare = { viewModel.shareWebpage(context, it) },
         onOpenInBrowser = { viewModel.openInBrowser(context, it) },
         onClearCookies = viewModel::clearCookies,
+        // KUN -->
+        // Pass the source id so the VPN WebView gate acquires the session for this source's route
+        // (null = app-wide route).
+        sourceId = route.sourceId,
+        // KUN <--
     )
 
     // KMK -->

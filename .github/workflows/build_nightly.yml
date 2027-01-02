@@ -194,7 +194,7 @@ jobs:
       # KUN <--
 
       - name: Build app
-        run: ./gradlew assembleNightly -Pdist=ci ${{ steps.opt_secrets.outputs.telemetry_flag }}
+        run: ./gradlew assembleNightly -Pdist=ci ${{ steps.opt_secrets.outputs.telemetry_flag }} :app:verifyVpnR8
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest

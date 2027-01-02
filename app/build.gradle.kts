@@ -258,6 +258,24 @@ androidComponents {
         )
     }
 }
+
+// Smoke gate for the minified (R8) nightly: prove the WG Tunnel parser/backend/serializers and
+// the komikun.vpn models/routing classes survive shrinking. Runs scripts/verify-vpn-r8.sh against
+// the built nightly APK + mapping; skipped when code shrinking is explicitly disabled.
+tasks.register<Exec>("verifyVpnR8") {
+    group = "verification"
+    description = "Verifies the minified nightly APK/mapping still contains the VPN keep-rule classes."
+    dependsOn("assembleNightly")
+    val codeShrinkEnabled = Config.enableCodeShrink
+    onlyIf("code shrinking is enabled") { codeShrinkEnabled }
+    val repoRoot = rootDir
+    val script = File(repoRoot, "scripts/verify-vpn-r8.sh")
+    inputs.file(script)
+    inputs.file(layout.buildDirectory.file("outputs/mapping/nightly/mapping.txt"))
+    inputs.dir(layout.buildDirectory.dir("outputs/apk/nightly"))
+    workingDir(repoRoot)
+    commandLine("bash", script.absolutePath)
+}
 // KUN <--
 
 kotlin {
@@ -315,6 +333,7 @@ dependencies {
     // KUN -->
     implementation(projects.core.dictionary)
     implementation(projects.core.ocr)
+    implementation(projects.core.vpn)
     // KUN <--
     implementation(projects.coreMetadata)
     implementation(projects.sourceApi)

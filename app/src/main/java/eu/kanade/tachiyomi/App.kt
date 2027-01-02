@@ -87,6 +87,7 @@ import exh.log.EHLogLevel
 import exh.log.EnhancedFilePrinter
 import exh.log.XLogLogcatLogger
 import exh.log.xLogD
+import komikun.vpn.MainProcessDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -110,6 +111,7 @@ import mihon.core.migration.nextMigrationTarget
 import mihon.core.ocr.cache.OcrJob
 import mihon.dictionary.host.DictionarySessionOwner
 import mihon.telemetry.TelemetryConfig
+import okhttp3.Call
 import org.conscrypt.Conscrypt
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.DictionaryOcrPreferences
@@ -250,6 +252,22 @@ class App :
         // KUN -->
         // Drop MyAnimeList tokens issued to a different OAuth client before any tracker work starts.
         graph.trackerManager.myAnimeList.invalidateOAuthIfClientChanged()
+        // In-app VPN: register the routing provider so every OkHttp client built from here on is
+        // scoped — the interceptor and dedicated pool attach even while the feature is off, so a
+        // client cached before enabling still routes afterwards. This is the userspace WG Tunnel
+        // proxy (no OS-level VPN slot or VPN service). Main process only: the crash-handler
+        // process (`:error_handler`) has no client traffic to route. Building the controller also
+        // initializes the WG Tunnel backend runtime before any sticky `TunnelService` can run,
+        // since Application.onCreate always runs first.
+        // MainProcessDetector resolves the real process name on every supported API (API 28+ via
+        // Application.getProcessName, API 26/27 via ActivityThread reflection and
+        // /proc/self/cmdline) and fails closed when it cannot tell, so the `:error_handler`
+        // crash process (or any other secondary process) never constructs VpnHost/WgTunnelRuntime
+        // or installs routing there.
+        val isMainProcess: Boolean = MainProcessDetector.isMainProcess(packageName)
+        if (isMainProcess) {
+            graph.vpnController.installRouting()
+        }
         // KUN <--
         Injekt.importModule(injektMetroInteropModule)
         // KUN -->
@@ -460,7 +478,14 @@ class App :
 
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(this).apply {
-            val callFactoryLazy = lazy { networkHelper.value.client }
+            // KUN -->
+            // Dynamic Call.Factory: resolves the current app-default client per request, so a
+            // routing-generation rollover (a source-mode / profile / tunnel change) is picked up
+            // without rebuilding the image loader. Source-owned fetchers still prefer their
+            // source's client; everything else rides the AppDefault route.
+            val callFactory = Call.Factory { request -> networkHelper.value.client.newCall(request) }
+            val callFactoryLazy: Lazy<Call.Factory> = lazyOf(callFactory)
+            // KUN <--
             val coverCache = coverCache.value
             val sourceManager = sourceManager.value
             // KUN -->

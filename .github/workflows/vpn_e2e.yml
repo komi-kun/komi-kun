@@ -1,0 +1,239 @@
+name: VPN E2E
+
+# Real-device end-to-end run of the in-app VPN on an API 37 (Android 17) 16 KB
+# x86_64 emulator backed by a Docker WireGuard lab. It is an advisory check
+# (not a required status), driven entirely by the committed runner
+# `scripts/vpn-e2e/run-e2e.sh` that local dev uses as well.
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'core/vpn/**'
+      - 'core/common/src/main/kotlin/komikun/**'
+      - 'core/common/src/main/kotlin/eu/kanade/tachiyomi/network/**'
+      - 'core/dictionary/**'
+      - 'core/ocr/**'
+      - 'source-api/**'
+      - 'app/**'
+      - 'buildSrc/**'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - 'scripts/vpn-e2e/**'
+      - '.github/workflows/vpn_e2e.yml'
+      - 'LICENSES/**'
+      - 'NOTICE'
+  push:
+    branches:
+      - master
+    paths:
+      - 'core/vpn/**'
+      - 'core/common/src/main/kotlin/komikun/**'
+      - 'core/common/src/main/kotlin/eu/kanade/tachiyomi/network/**'
+      - 'core/dictionary/**'
+      - 'core/ocr/**'
+      - 'source-api/**'
+      - 'app/**'
+      - 'buildSrc/**'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - 'scripts/vpn-e2e/**'
+      - '.github/workflows/vpn_e2e.yml'
+      - 'LICENSES/**'
+      - 'NOTICE'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Separate build job so the emulator job only downloads the two APKs it needs
+  # (and never has to run Gradle). No secrets, no telemetry flags.
+  build:
+    name: Build debug and test APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Provision native toolchain
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.31.0"
+
+      - name: Set up gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Build debug and androidTest APKs
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vpn-e2e-apks
+          path: |
+            app/build/outputs/apk/debug/app-x86_64-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  e2e:
+    name: VPN E2E (API 37 16 KB emulator)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Download APKs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vpn-e2e-apks
+          path: artifacts
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -f || true
+          df -h
+
+      - name: Install host prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # gcc/libc6-dev only matter if Docker were rootless (the runner-compiled
+          # LD_PRELOAD DNS shim); harmless on the rootful runner image.
+          # libpulse0/libnss3/libgbm1/libasound2t64 are runtime deps of the Android
+          # emulator binaries; libpulse0 is absent from the runner image and makes
+          # qemu-system-x86_64 fail to start ("libpulse.so.0: cannot open shared object").
+          sudo apt-get install -y --no-install-recommends wireguard-tools gcc libc6-dev \
+            libpulse0 libnss3 libgbm1 libasound2t64
+          docker --version
+          wg --version
+          python3 --version
+          openssl version
+          # adb may not exist until the SDK provisioning step below; check it
+          # there once platform-tools is installed.
+          if command -v adb >/dev/null 2>&1; then
+            adb version
+          elif [ -x "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb" ]; then
+            "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb" version
+          else
+            echo "adb not provisioned yet; checking it after the SDK provisioning step"
+          fi
+
+      - name: Provision Android SDK
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          # ubuntu-24.04 ships cmdline-tools 12.0, which writes `target=android-0` into the
+          # AVD ini for Major.Minor images (android-37.0). The emulator then skips the API 37
+          # graphics setup and SurfaceFlinger crash-loops on
+          # `!rcEnc->featureInfo()->hasReadColorBufferDma`. Install latest cmdline-tools
+          # (>= 20.0 parses Major.Minor correctly); sdkmanager installs beside the existing
+          # dir as latest-2, so move it into place.
+          yes | "$SDKMANAGER" --install "cmdline-tools;latest" > /dev/null || true
+          if [ -d "$ANDROID_HOME/cmdline-tools/latest-2" ]; then
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            mv "$ANDROID_HOME/cmdline-tools/latest-2" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          grep Pkg.Revision "$ANDROID_HOME/cmdline-tools/latest/source.properties"
+          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-37.0;google_apis_playstore_ps16k;x86_64" "build-tools;35.0.0"
+          for dir in "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator"; do
+            echo "$dir" >> "$GITHUB_PATH"
+          done
+          adb version
+          "$ANDROID_HOME/emulator/emulator" -version | head -n 2 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd || true
+
+      # Give the runner user read/write access to /dev/kvm so the emulator can
+      # use hardware acceleration (the runner user is not in the kvm group).
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # Prefer kernel WireGuard in the lab; the lab entrypoint falls back to
+      # wireguard-go when the module cannot be loaded, so this step is advisory
+      # and never fails the job.
+      - name: Ensure kernel WireGuard module
+        run: |
+          set -euo pipefail
+          if sudo modprobe wireguard; then
+            echo "wireguard kernel module available"
+          else
+            echo "modprobe wireguard failed; trying linux-modules-extra"
+            sudo apt-get update || true
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe wireguard || true
+          fi
+          if sudo ip link add wg-probe type wireguard; then
+            echo "kernel WireGuard probe interface created"
+            sudo ip link del wg-probe || true
+          else
+            echo "kernel WireGuard unavailable; lab will fall back to wireguard-go"
+          fi
+
+      # The runner boots a disposable AVD itself (no AVD caching; cold boot) so
+      # it controls the lab DNS address the emulator must use. It also installs
+      # the APKs and the lab CA, runs every phase and prints a PASS/FAIL summary,
+      # exiting nonzero on failure.
+      - name: Run VPN E2E
+        run: |
+          set -euo pipefail
+          APK="$(find artifacts -name 'app-x86_64-debug.apk' | head -1)"
+          TEST_APK="$(find artifacts -name 'app-debug-androidTest.apk' | head -1)"
+          if [ -z "$APK" ] || [ -z "$TEST_APK" ]; then
+            echo "::error::APK or test APK missing from the vpn-e2e-apks artifact"
+            find artifacts -type f || true
+            exit 1
+          fi
+          ./scripts/vpn-e2e/run-e2e.sh --apk "$APK" --test-apk "$TEST_APK" --logs-dir build/vpn-e2e-logs
+
+      - name: Upload E2E logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vpn-e2e-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/vpn-e2e-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # The runner cleans up its own lab/emulator in a trap; this is
+      # belt-and-suspenders for a hard kill or a failure before the trap is set.
+      - name: Cleanup
+        if: always()
+        run: |
+          docker ps -aq --filter label=komi-kun.vpn-e2e.lab | xargs -r docker rm -f || true
+          docker network ls -q --filter label=komi-kun.vpn-e2e.lab | xargs -r docker network rm || true
+          pkill -f qemu-system || true
+          rm -rf artifacts

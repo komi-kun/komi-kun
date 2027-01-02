@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The in-app VPN module's own manifest surface: ONE non-exported receiver (the notification's
+  Disconnect action). No permissions, no services, no activities live here — the feature is a
+  userspace loopback proxy with no OS-level VPN slot. The permissions/services the WG Tunnel
+  AAR merges in are the app layer's concern (see docs/design/vpn.md and the Phase-2 app manifest
+  contract).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <receiver
+            android:name="komikun.vpn.android.VpnActionReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>

@@ -5,6 +5,7 @@ import eu.kanade.domain.track.model.toDbTrack
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.anilist.dto.ALOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
@@ -37,7 +38,11 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
 
     private val interceptor by lazy { AnilistInterceptor(this, getPassword()) }
 
-    private val api by lazy { AnilistApi(id, client, interceptor, json) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<AnilistApi>()
+    private val api: AnilistApi
+        get() = apiCache.get(client) { AnilistApi(id, it, interceptor, json) }
+    // KUN <--
 
     override val supportsReadingDates: Boolean = true
 

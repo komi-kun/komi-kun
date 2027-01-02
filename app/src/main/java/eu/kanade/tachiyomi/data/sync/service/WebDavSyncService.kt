@@ -10,6 +10,9 @@ import exh.log.xLogD
 import exh.log.xLogE
 import exh.log.xLogI
 import exh.log.xLogW
+import komikun.network.KunRouteScope
+import komikun.network.KunRouteTarget
+import komikun.network.KunScopedClientCache
 import komikun.sync.InvalidStagedBackupException
 import komikun.sync.MAX_SYNC_WIRE_BYTES
 import komikun.sync.StagedBackup
@@ -53,14 +56,20 @@ internal class WebDavSyncService(
         return if (folder.isNotEmpty()) "$cleanBase/$folder/$fileName" else "$cleanBase/$fileName"
     }
 
-    private val client: OkHttpClient by lazy {
+    // KUN -->
+    // WebDAV is a named VPN route target: generation-aware, default direct; with its tunnel toggle
+    // on it uses the authenticated loopback proxy and fails closed when unavailable.
+    private val clientCache = KunScopedClientCache(KunRouteScope.Target(KunRouteTarget.SYNC_WEBDAV)) {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-            .build()
     }
+
+    private val client: OkHttpClient
+        get() = clientCache.get()
+    // KUN <--
 
     private fun validateSettings(): Boolean {
         if (url.isEmpty() || !url.startsWith("http")) {

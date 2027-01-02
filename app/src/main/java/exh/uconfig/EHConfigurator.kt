@@ -9,6 +9,8 @@ import exh.log.xLogD
 import exh.source.EH_SOURCE_ID
 import exh.source.EXH_SOURCE_ID
 import exh.source.ExhPreferences
+import komikun.network.KunRouteScope
+import komikun.network.KunScopedClientCache
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,9 +25,16 @@ class EHConfigurator(
     private val sourceManager: SourceManager,
 ) {
 
-    private val configuratorClient = OkHttpClient.Builder()
-        .maybeInjectEHLogger()
-        .build()
+    // KUN -->
+    // In-app VPN: app-default traffic; generation-aware (rebuilt when the route/port token moves).
+    private val configuratorClientCache = KunScopedClientCache(KunRouteScope.AppDefault) {
+        OkHttpClient.Builder()
+            .maybeInjectEHLogger()
+    }
+
+    private val configuratorClient: OkHttpClient
+        get() = configuratorClientCache.get()
+    // KUN <--
 
     private fun EHentai.requestWithCreds(sp: Int = 1) =
         Request.Builder()

@@ -6,7 +6,13 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget as KotlinJvmTarget
 object AndroidConfig {
     // Minor API level form, mirrors mihon/main's `android-sdk-compile = "37.2"`.
     const val COMPILE_SDK = "37.2"
-    const val TARGET_SDK = 36
+    // KUN -->
+    // Android 17 (API 37) Local Network Protection (LNP): the in-app VPN is a userspace
+    // loopback proxy whose underlay connects to the WireGuard peer; targeting 37 enforces LNP
+    // on local-network peer endpoints, gated at runtime by LocalNetworkPolicy and
+    // ACCESS_LOCAL_NETWORK (see VpnTunnelManager / WgTunnelRuntime).
+    const val TARGET_SDK = 37
+    // KUN <--
     const val MIN_SDK = 26
 
     // https://youtrack.jetbrains.com/issue/KT-66995/JvmTarget-and-JavaVersion-compatibility-for-easier-JVM-version-setup

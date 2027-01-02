@@ -67,6 +67,18 @@ SEAM_FILES=(
   "core/common/src/main/kotlin/tachiyomi/core/common/preference/DictionaryOcrPreferences.kt"
   "app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderOcrTogglePolicy.kt"
   "app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderOcrOverlayPolicy.kt"
+  # The in-app VPN's routing seam: every app HTTP client-creation site funnels through it, and
+  # it must stay GPL-free (it is the only bridge the Apache-2.0 `:core:vpn` module gets to the
+  # rest of the app). Guard it explicitly so it can never gain a GPL reference.
+  "core/common/src/main/kotlin/komikun/network/KunNetworkRouting.kt"
+  "core/common/src/main/kotlin/komikun/network/KunScopedClientCache.kt"
+  # Shared serialized WebView proxy-override coordinator + its Android ProxyController binding
+  # (used by upstream WebViewProxy and :core:vpn's driver; GPL-free).
+  "core/common/src/main/kotlin/komikun/network/KunWebViewProxyCoordinator.kt"
+  "core/common/src/main/kotlin/komikun/network/KunWebViewProxyController.kt"
+  # Process-default ProxySelector seam (extension-created OkHttp/URLConnection fallback): the
+  # only production ProxySelector.setDefault call site; must stay GPL-free.
+  "core/common/src/main/kotlin/komikun/network/KunDefaultProxySelector.kt"
 )
 
 # Created by a later wave; absent until then. (Empty: every seam file exists today — `54.sqm`

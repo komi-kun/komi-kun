@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
 import eu.kanade.presentation.components.UpIcon
 import eu.kanade.presentation.more.settings.Preference
+import komikun.vpn.ui.SettingsVpnScreen
 import kotlinx.coroutines.flow.collectLatest
 import mihon.core.navigation.LocalBackButtonVisibility
 import mihon.core.navigation.LocalNavigator
@@ -297,6 +298,7 @@ private val settingScreens = listOf(
     SettingsDictionaryPopupScreen,
     SettingsAnkiScreen,
     SettingsOcrScreen,
+    SettingsVpnScreen,
     // KUN <--
 )
 

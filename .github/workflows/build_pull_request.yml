@@ -116,11 +116,11 @@ jobs:
 
       - name: Build app
         if: github.repository == github.event.pull_request.head.repo.full_name
-        run: ./gradlew assembleNightly -Pdist=ci ${{ steps.opt_secrets.outputs.telemetry_flag }}
+        run: ./gradlew assembleNightly -Pdist=ci ${{ steps.opt_secrets.outputs.telemetry_flag }} :app:verifyVpnR8
 
       - name: Build app
         if: github.repository != github.event.pull_request.head.repo.full_name
-        run: ./gradlew assembleNightly
+        run: ./gradlew assembleNightly :app:verifyVpnR8
 
       - name: Run unit tests
         id: unit_tests

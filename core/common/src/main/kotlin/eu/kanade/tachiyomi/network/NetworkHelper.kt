@@ -11,6 +11,11 @@ import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.isAndroidChrome
 import eu.kanade.tachiyomi.util.lang.Hash
 import exh.log.EHLogLevel
+import komikun.network.KunDefaultProxySelector
+import komikun.network.KunNetworkRouting
+import komikun.network.KunRouteScope
+import komikun.network.KunRouteTarget
+import komikun.network.KunScopedClientCache
 import kotlinx.coroutines.CoroutineScope
 import logcat.LogPriority
 import mihon.core.metro.AppCoroutineScope
@@ -26,6 +31,7 @@ import tachiyomi.core.common.preference.DictionaryOcrPreferences
 import tachiyomi.core.common.util.system.logcat
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
@@ -48,6 +54,19 @@ open /* SY <-- */ class NetworkHelper(
 
     /* SY --> */ open /* SY <-- */val cookieJar = AndroidCookieJar()
 
+    // KUN -->
+    // ONE shared OkHttp cache per NetworkHelper: every client stack (app-default/scoped/source/
+    // target) now builds concurrently, and multiple Cache instances over the same directory can
+    // corrupt each other. Proxy/FAIL clients still clear the cache on their own builder (see
+    // KunRoutedClientFactory); direct clients share this single object.
+    private val networkCache: Cache by lazy {
+        Cache(
+            directory = File(context.cacheDir, "network_cache"),
+            maxSize = 5L * 1024 * 1024, // 5 MiB
+        )
+    }
+    // KUN <--
+
     /**
      * Timeout in unit of seconds.
      */
@@ -57,6 +76,10 @@ open /* SY <-- */ class NetworkHelper(
         readTimeout: Long = 30,
         callTimeout: Long = 120,
         // KMK <--
+        // KUN -->
+        scope: KunRouteScope = KunRouteScope.AppDefault,
+        applyScope: Boolean = true,
+        // KUN <--
     ): OkHttpClient.Builder = run {
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
@@ -65,12 +88,7 @@ open /* SY <-- */ class NetworkHelper(
             .readTimeout(readTimeout.seconds)
             .callTimeout(callTimeout.seconds)
             // KMK <--
-            .cache(
-                Cache(
-                    directory = File(context.cacheDir, "network_cache"),
-                    maxSize = 5L * 1024 * 1024, // 5 MiB
-                ),
-            )
+            .cache(networkCache)
             .addInterceptor(UncaughtExceptionInterceptor())
             // KMK -->
             // Adds MangaDexUserAgentInterceptor ahead of UserAgentInterceptor.
@@ -92,16 +110,27 @@ open /* SY <-- */ class NetworkHelper(
         // KMK -->
         if (EHLogLevel.isExtraLogging()) {
             // KMK <--
-            val httpLoggingInterceptor = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.HEADERS
-                if (preferences.redactSensitiveHeaders.get()) {
-                    redactHeader("Authorization")
-                    redactHeader("Auth")
-                }
-            }
+            // KUN -->
+            // Shared configuration (also used by the redaction test): HEADERS level and, when
+            // enabled, redaction of auth AND proxy-auth headers — the in-app VPN's loopback proxy
+            // adds `Proxy-Authorization` on the 407 retry path (LoopbackProxyAuthenticator), so
+            // logging it verbatim would leak the tunnel credentials into debug logs.
+            val httpLoggingInterceptor = HttpLoggingInterceptor()
+                .configureForNetworkHelper(redactSensitiveHeaders = preferences.redactSensitiveHeaders.get())
+            // KUN <--
             builder.addNetworkInterceptor(httpLoggingInterceptor)
         }
 
+        // KUN -->
+        // The `doh*` helpers construct their internal DoH bootstrap OkHttpClient from this
+        // builder mid-configuration, BEFORE the routing hook runs at the bottom.
+        // Pin the underlying system selector first so those helper clients can never capture the
+        // in-app VPN's process-default ProxySelector wrapper (which would route a DIRECT client's
+        // DoH bootstrap through the tunnel wrapper, or let a PROXY route race it). The routing
+        // hook below still overrides with the explicit loopback proxy for PROXY/FAIL routes.
+        // (Do not spell the hook call here: a wiring guard searches for its first occurrence.)
+        builder.proxySelector(KunDefaultProxySelector.systemProxySelector())
+        // KUN <--
         when (preferences.dohProvider.get()) {
             PREF_DOH_CLOUDFLARE -> builder.dohCloudflare()
             PREF_DOH_GOOGLE -> builder.dohGoogle()
@@ -117,23 +146,91 @@ open /* SY <-- */ class NetworkHelper(
             PREF_DOH_SHECAN -> builder.dohShecan()
             else -> builder
         }
+
+        // KUN -->
+        // In-app VPN routing hook: attach the scope's fixed proxy/connection policy and routing
+        // interceptor as the last step, after the cache/interceptors/DoH setup. DoH stays
+        // configured on direct routes; proxy routes resolve the target host through the fixed
+        // loopback proxy. No-op (builder untouched) while no provider is installed.
+        if (applyScope) KunNetworkRouting.scopeClient(builder, scope) else builder
+        // KUN <--
     }
 
-    /* SY --> */ open /* SY <-- */ val client /* KMK --> */ by lazy /* KMK <-- */ {
-        clientBuilder()
+    // KUN -->
+    /**
+     * Test seam: the shared client stack for [scope], including the routing hook (production
+     * callers only add their Cloudflare interceptor on top). Never used by production code.
+     */
+    internal fun buildScopedClientBuilder(scope: KunRouteScope): OkHttpClient.Builder =
+        clientBuilder(scope = scope, applyScope = true)
+
+    /**
+     * A fresh scoped client with the same stack as [client] (cookie jar, timeouts, cache,
+     * interceptors, Cloudflare, DoH) for a caller that needs its own [scope] (e.g. [HttpSource]
+     * caching one client per source). [configure] runs before the routing hook, which is always
+     * applied last.
+     */
+    fun scopedClient(
+        scope: KunRouteScope,
+        configure: OkHttpClient.Builder.() -> OkHttpClient.Builder = { this },
+    ): OkHttpClient {
+        val builder = clientBuilder(applyScope = false)
+            .addInterceptor(
+                CloudflareInterceptor(
+                    context,
+                    cookieJar,
+                    this.scope,
+                    ::defaultUserAgentProvider,
+                    ::androidUserAgentProvider,
+                ),
+            )
+            .configure()
+        return KunNetworkRouting.scopeClient(builder, scope).build()
+    }
+
+    /**
+     * A generation-aware client for one named [target] (dedicated cache/pool per target). Built
+     * from the same stack as [client]; rebuilt when the target's routing token changes (master
+     * enable/disable, target toggle, profile/port change).
+     */
+    fun targetClient(target: KunRouteTarget): OkHttpClient {
+        val cache = targetClientCaches.computeIfAbsent(target) {
+            KunScopedClientCache(KunRouteScope.Target(target)) {
+                clientBuilder(applyScope = false)
+                    .addInterceptor(
+                        CloudflareInterceptor(
+                            context,
+                            cookieJar,
+                            scope,
+                            ::defaultUserAgentProvider,
+                            ::androidUserAgentProvider,
+                        ),
+                    )
+            }
+        }
+        return cache.get()
+    }
+
+    private val targetClientCaches = ConcurrentHashMap<KunRouteTarget, KunScopedClientCache>()
+
+    private val appDefaultClientCache = KunScopedClientCache(KunRouteScope.AppDefault) {
+        clientBuilder(applyScope = false)
             .addInterceptor(
                 CloudflareInterceptor(
                     context,
                     cookieJar,
                     scope,
                     ::defaultUserAgentProvider,
-                    // KMK -->
                     ::androidUserAgentProvider,
-                    // KMK <--
                 ),
             )
-            .build()
     }
+    // KUN <--
+
+    // KUN -->
+    /* SY --> */ open /* SY <-- */ val client: OkHttpClient
+        get() = appDefaultClientCache.get()
+    // KUN <--
 
     // KMK -->
     /**
@@ -328,3 +425,30 @@ open /* SY <-- */ class NetworkHelper(
         // KMK <--
     }
 }
+
+// KUN -->
+/**
+ * Headers whose values must never reach an HTTP debug log: the app's auth headers plus the proxy
+ * credentials the in-app VPN's loopback proxy adds on the 407 retry path (`Proxy-Authorization`)
+ * and the proxy's challenge (`Proxy-Authenticate`).
+ */
+internal val SENSITIVE_HTTP_LOG_HEADERS: List<String> = listOf(
+    "Authorization",
+    "Auth",
+    "Proxy-Authorization",
+    "Proxy-Authenticate",
+)
+
+/** Redacts every header in [SENSITIVE_HTTP_LOG_HEADERS] from an [HttpLoggingInterceptor]'s output. */
+internal fun HttpLoggingInterceptor.redactSensitiveLogHeaders() {
+    SENSITIVE_HTTP_LOG_HEADERS.forEach { redactHeader(it) }
+}
+
+/** The exact logging-interceptor configuration [NetworkHelper] installs when extra logging is on. */
+internal fun HttpLoggingInterceptor.configureForNetworkHelper(
+    redactSensitiveHeaders: Boolean,
+): HttpLoggingInterceptor = apply {
+    level = HttpLoggingInterceptor.Level.HEADERS
+    if (redactSensitiveHeaders) redactSensitiveLogHeaders()
+}
+// KUN <--

@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
+import eu.kanade.tachiyomi.data.track.ClientBoundApi
 import eu.kanade.tachiyomi.data.track.DeletableTracker
 import eu.kanade.tachiyomi.data.track.hikka.dto.HKOAuth
 import eu.kanade.tachiyomi.data.track.model.TrackMangaMetadata
@@ -34,7 +35,11 @@ class Hikka(id: Long) : BaseTracker(id, "Hikka"), DeletableTracker {
 
     private val interceptor by lazy { HikkaInterceptor(this) }
 
-    private val api by lazy { HikkaApi(id, client, interceptor) }
+    // KUN -->
+    private val apiCache = ClientBoundApi<HikkaApi>()
+    private val api: HikkaApi
+        get() = apiCache.get(client) { HikkaApi(id, it, interceptor) }
+    // KUN <--
 
     override val supportsReadingDates: Boolean = true
 

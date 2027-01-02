@@ -61,6 +61,7 @@ import exh.pref.DelegateSourcePreferences
 import exh.source.ExhPreferences
 import komikun.download.FilteredDownloadCleanupService
 import komikun.titlefilter.TitleFilterPreferences
+import komikun.vpn.VpnController
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import mihon.core.dictionary.di.DictionaryBindings
@@ -264,6 +265,11 @@ interface AppGraph : ViewModelGraph {
     // Search-title filtering (browse/search, tracker search, the manga long-press menu) shares one
     // graph-scoped instance so every call site reads the same global and per-source preferences.
     val titleFilterPreferences: TitleFilterPreferences
+
+    // The in-app VPN feature graph (tunnel manager, profiles, routing provider). App.onCreate
+    // installs its routing once, main process only; the settings screens reach it through
+    // `context.appGraph` like every other feature singleton.
+    val vpnController: VpnController
     // KUN <--
 
     val json: Json

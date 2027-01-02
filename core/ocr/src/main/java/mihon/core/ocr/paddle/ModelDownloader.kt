@@ -90,7 +90,11 @@ sealed interface ModelDownloadState {
  */
 class ModelDownloader(
     context: Context,
-    private val httpClient: OkHttpClient,
+    // KUN -->
+    // Resolved per request so the OCR_MODELS VPN target route (default direct) is followed even
+    // on a long-lived downloader instance, and rebuilt when its routing token changes.
+    private val clientProvider: () -> OkHttpClient,
+    // KUN <--
     private val json: Json,
     private val preferences: OcrPreferences,
     // KUN -->
@@ -98,6 +102,16 @@ class ModelDownloader(
     private val dictionaryOcr: DictionaryOcrPreferences,
     // KUN <--
 ) {
+    // KUN -->
+    /** Fixed-client constructor kept for existing callers/tests. */
+    constructor(
+        context: Context,
+        httpClient: OkHttpClient,
+        json: Json,
+        preferences: OcrPreferences,
+        dictionaryOcr: DictionaryOcrPreferences,
+    ) : this(context, { httpClient }, json, preferences, dictionaryOcr)
+    // KUN <--
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -284,7 +298,9 @@ class ModelDownloader(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder().url("${target.baseUrl}/$MANIFEST_NAME").build()
-                httpClient.newCall(request).execute().use { response ->
+                // KUN --> per-request client from the OCR_MODELS target provider
+                clientProvider().newCall(request).execute().use { response ->
+                    // KUN <--
                     check(response.isSuccessful) { "Manifest download failed: HTTP ${response.code}" }
                     val body = response.body.string()
                     val manifest = json.decodeFromString<OcrModelManifest>(body)
@@ -467,7 +483,9 @@ class ModelDownloader(
         temp.parentFile?.mkdirs()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            // KUN --> per-request client from the OCR_MODELS target provider
+            clientProvider().newCall(request).execute().use { response ->
+                // KUN <--
                 check(response.isSuccessful) { "Download failed for ${entry.name}: HTTP ${response.code}" }
                 response.body.byteStream().use { input ->
                     FileOutputStream(temp).use { output -> input.copyTo(output) }

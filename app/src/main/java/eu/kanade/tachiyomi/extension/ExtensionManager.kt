@@ -26,6 +26,7 @@ import exh.source.EHENTAI_EXT_SOURCES
 import exh.source.EXHENTAI_EXT_SOURCES
 import exh.source.ExhPreferences
 import exh.source.MERGED_SOURCE_ID
+import komikun.vpn.VpnController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -84,6 +86,9 @@ class ExtensionManager(
     // KMK -->
     private val exhPreferences: ExhPreferences,
     // KMK <--
+    // KUN -->
+    private val vpnController: VpnController,
+    // KUN <--
 ) {
 
     private val isInitialized = MutableStateFlow(false)
@@ -126,7 +131,15 @@ class ExtensionManager(
     private var stores = emptyList<ExtensionStore>()
 
     private val loadedExtensionMapFlow = MutableStateFlow(emptyMap<String, Extension.Loaded>())
-    val loadedExtensionsFlow = loadedExtensionMapFlow.mapExtensionsWhenInitialized()
+    // KUN -->
+    // Bumped when a VPN source-route reload returns an equal map (e.g. no installed extensions),
+    // so AndroidSourceManager still rebuilds its fresh in-repo/delegated sources. Normally the map
+    // update itself is the emission.
+    private val loadedExtensionsRevision = MutableStateFlow(0L)
+    val loadedExtensionsFlow = combine(loadedExtensionMapFlow, loadedExtensionsRevision) { extensions, _ -> extensions }
+        .onStart { isInitialized.first { it } }
+        .map { it.values.toList() }
+    // KUN <--
 
     // KUN -->
     /** Synchronous snapshot of the currently loaded installed extensions. */
@@ -170,12 +183,23 @@ class ExtensionManager(
             ExtensionInstallReceiver(InstallationListener(), scope).register(context)
 
             // Everything the load decision rests on can change while running, so decide again
+            // KUN -->
             merge(
-                trustExtension.changes(),
-                preferences.enabledContentWarnings.changes().distinctUntilChanged().drop(1).map {},
-                preferences.applyContentWarningsToInstalled.changes().distinctUntilChanged().drop(1).map {},
+                trustExtension.changes().map { false },
+                preferences.enabledContentWarnings.changes().distinctUntilChanged().drop(1).map { false },
+                preferences.applyContentWarningsToInstalled.changes().distinctUntilChanged().drop(1).map { false },
+                // In-app VPN: a source-route change (master switch, per-source mode, port rotation)
+                // must rebuild every extension source so its client/source objects are fresh.
+                vpnController.sourceRouteGeneration.drop(1).map { true },
             )
-                .collectLatest { loadExtensions() }
+                .collectLatest { forceReload ->
+                    if (forceReload) {
+                        loadExtensions(forceReload = true)
+                    } else {
+                        loadExtensions()
+                    }
+                }
+            // KUN <--
         }
 
         // Extensions are only reloaded when the set of signing keys changes, which misses a store being
@@ -241,15 +265,27 @@ class ExtensionManager(
      * again, so one can move between loaded and not loaded in either direction, while extensions
      * that still pass keep the instances they already had.
      */
-    private suspend fun loadExtensions() = loadMutex.withLock {
+    private suspend fun loadExtensions(forceReload: Boolean = false) = loadMutex.withLock {
         try {
-            val extensions = ExtensionLoader.loadExtensions(context, loadedExtensionMapFlow.value)
+            // KUN -->
+            // A route-change reload passes an empty already-loaded map so ExtensionLoader
+            // re-instantiates every extension (and therefore every source) from scratch.
+            val alreadyLoaded = if (forceReload) emptyMap() else loadedExtensionMapFlow.value
+            // KUN <--
+            val extensions = ExtensionLoader.loadExtensions(context, alreadyLoaded)
 
-            loadedExtensionMapFlow.update {
-                extensions
-                    .filterIsInstance<Extension.Loaded>()
-                    .associateBy { it.pkgName }
+            // KUN -->
+            val loaded = extensions
+                .filterIsInstance<Extension.Loaded>()
+                .associateBy { it.pkgName }
+            val previousLoaded = loadedExtensionMapFlow.value
+            loadedExtensionMapFlow.value = loaded
+            if (forceReload && loaded == previousLoaded) {
+                // Equal maps are conflated by StateFlow; bump the revision so source managers
+                // still rebuild their fresh in-repo/delegated source instances.
+                loadedExtensionsRevision.update { it + 1 }
             }
+            // KUN <--
 
             notLoadedExtensionMapFlow.update {
                 extensions

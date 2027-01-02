@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.util.storage.getUriCompat
 import eu.kanade.tachiyomi.util.system.isPackageInstalled
 import eu.kanade.tachiyomi.util.system.startActivityOrToast
 import eu.kanade.tachiyomi.util.system.toast
+import komikun.network.KunRouteTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -48,7 +49,9 @@ class ExtensionInstaller(
     @AppCoroutineScope private val scope: CoroutineScope,
     private val context: Context,
     basePreferences: BasePreferences,
-    networkHelper: NetworkHelper,
+    // KUN -->
+    private val networkHelper: NetworkHelper,
+    // KUN <--
 ) {
 
     // KMK -->
@@ -57,7 +60,12 @@ class ExtensionInstaller(
     // KMK <--
     private val extensionInstaller = basePreferences.extensionInstaller
 
-    private val httpClient: OkHttpClient by lazy { networkHelper.client }
+    // KUN -->
+    // Extension downloads follow the EXTENSION_UPDATES VPN target route (default proxy when the
+    // feature is on; dedicated generation-aware target cache, rebuilt on token change).
+    private val httpClient: OkHttpClient
+        get() = networkHelper.targetClient(KunRouteTarget.EXTENSION_UPDATES)
+    // KUN <--
 
     /**
      * Adds the given extension to the downloads queue and returns an observable containing its

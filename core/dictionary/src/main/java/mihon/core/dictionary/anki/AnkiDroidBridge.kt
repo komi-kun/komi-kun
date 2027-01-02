@@ -16,19 +16,22 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
+import komikun.network.KunRouteScope
+import komikun.network.KunScopedClientCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigInteger
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /** The card bridge the builder talks to; faked in tests (plan 05 §B7 step 6). */
 interface AnkiCardBridge {
@@ -95,6 +98,19 @@ class AnkiDroidBridge(private val context: Context) : AnkiCardBridge {
         private const val MEDIA_PREFERRED_NAME = "preferred_name"
 
         internal const val FIELD_SEPARATOR = "\u001f"
+
+        // KUN -->
+        // Media downloads use the app's OkHttp stack under the AppDefault routing scope, never a
+        // raw URLConnection: route/token changes pick up a new client and proxy routes fail
+        // closed when the tunnel is unavailable.
+        private val mediaHttpClientCache = KunScopedClientCache(KunRouteScope.AppDefault) {
+            OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+        }
+        // KUN <--
 
         // ======================================================================
         // Pure helpers (JVM-testable; no Context/org.json/android.text.Html)
@@ -366,23 +382,16 @@ class AnkiDroidBridge(private val context: Context) : AnkiCardBridge {
         storeMedia(filename, Base64.decode(base64, Base64.NO_WRAP))
 
     suspend fun storeMediaFromUrl(filename: String, urlString: String): String = withContext(Dispatchers.IO) {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 30_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-        }
-        try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) throw Exception("HTTP ${conn.responseCode}")
+        val request = Request.Builder().url(urlString).get().build()
+        mediaHttpClientCache.get().newCall(request).execute().use { response ->
+            if (response.code != 200) throw Exception("HTTP ${response.code}")
             val buffer = ByteArrayOutputStream()
-            conn.inputStream.use { input ->
+            response.body.byteStream().use { input ->
                 val buf = ByteArray(8192)
                 var r: Int
                 while (input.read(buf).also { r = it } != -1) buffer.write(buf, 0, r)
             }
             saveMediaBytes(filename, buffer.toByteArray())
-        } finally {
-            conn.disconnect()
         }
     }
 
